@@ -8,6 +8,8 @@
 #   Freefall.AppImage client [flags]   run only the client
 #   Freefall.AppImage stop             stop the running client (works on every
 #                                      desktop; bind it to a key)
+#   Freefall.AppImage prompt           the prompt window (GTK 4, system
+#                                      Python); its own brain on a free port
 #
 # Client flags: freefall-linux --help. Dry-run is the default mode; full
 # screen is the default capture, --private NAME binds one app instead.
@@ -124,6 +126,11 @@ case "${1:-}" in
   # (the client binary still needs PipeWire's library to load).
   stop) shift; need_pipewire; exec "$CLIENT" stop "$@" ;;
   --help|-h) need_pipewire; exec "$CLIENT" "$@" ;;
+  prompt)
+    need_pipewire
+    unset FREEFALL_OWNER_TOKEN FREEFALL_OWNER_BRAIN
+    export FREEFALL_PY="$PY" FREEFALL_CLIENT="$CLIENT"
+    exec /usr/bin/python3 "$HERE/usr/share/freefall/prompt.py" ;;
 esac
 
 need_pipewire
