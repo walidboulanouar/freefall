@@ -1040,6 +1040,11 @@ final class AppState: ObservableObject {
         if let session, status == .connected, disclosureAccepted {
             session.sendText(t, replay: replay)  // also resumes input after a stop
         } else {
+            // The brain handles one request at a time. Keep a second submission in the Ask field.
+            guard pendingText.isEmpty else {
+                showProblem("A request is still waiting for the brain. Try again after it finishes.")
+                return
+            }
             // Sent once the session is up (the brain may take a few seconds to start).
             pendingText.append(PendingText(text: t, replay: replay))
             if status != .connecting { connect() }

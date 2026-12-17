@@ -1,8 +1,8 @@
 import Foundation
-import FreefallClient
-import FreefallCore
 import Testing
 @testable import FreefallApp
+@testable import FreefallClient
+@testable import FreefallCore
 
 /// A request made while Freefall.app lacks a grant is not queued or sent: the
 /// answer card names the missing grant, and the status for `freefall-client doctor` is
@@ -106,4 +106,45 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     s.quietSessions = true
     #expect(s.checkReadiness(for: .typed) == nil)
     #expect(recorded().count == 1)
+}
+
+@MainActor @Test func aSecondAskWhileConnectingStaysInTheDraft() {
+    let (state, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .allowed))
+    state.session = nil
+    state.status = .off
+    state.autoStartBrain = true
+    state.brainURL = "ws://127.0.0.1:8765/v1/session"
+    var launches = 0
+    state.ensureBrain = { _, _ in launches += 1 }  // leave the first request waiting; no real brain
+
+    state.draft = "Read the report total"
+    state.ask(state.draft)
+    #expect(state.status == .connecting)
+    #expect(state.pendingText.map(\.text) == ["Read the report total"])
+    #expect(state.draft.isEmpty)
+
+    state.draft = "Find the invoice date"
+    state.ask(state.draft)
+    #expect(launches == 1)
+    #expect(state.pendingText.map(\.text) == ["Read the report total"])
+    #expect(state.draft == "Find the invoice date")
+    #expect(state.answerIsProblem)
+    #expect(state.answer?.contains("still waiting for the brain") == true)
+
+    let session = ClientSession(config: SessionConfig())
+    var requests: [String] = []
+    session.connection.sentTap = {
+        if $0.type == EventType.inputTextAppend, let text = $0.data["text"]?.string { requests.append(text) }
+    }
+    state.session = session
+    state.wire(session)
+    session.events.connected(SessionCreated(session: "fixture"))
+    #expect(requests == ["Read the report total"])
+    #expect(state.pendingText.isEmpty)
+    #expect(state.draft == "Find the invoice date")
+
+    // On the idle connection, the retained draft is available to submit again.
+    state.ask(state.draft)
+    #expect(requests == ["Read the report total", "Find the invoice date"])
+    #expect(state.draft.isEmpty)
 }
