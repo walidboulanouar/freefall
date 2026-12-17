@@ -315,11 +315,16 @@ public enum BrainLaunch {
     }
 
     public static func provider(named name: String, custom: CustomProvider? = nil) -> Provider {
+        // Built-in providers always win over a custom slot with the same label
+        // (a saved custom name can become a built-in in a later release).
+        if let builtIn = providers.first(where: { $0.name.lowercased() == name.lowercased() }) {
+            return builtIn
+        }
         if let custom, name.caseInsensitiveCompare(custom.displayName) == .orderedSame
             || name.caseInsensitiveCompare(CustomProvider.vendor) == .orderedSame {
             return custom.provider
         }
-        return providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
+        return providers[0]
     }
 
     /// What to run once before the Local model works: the exact `ollama pull`

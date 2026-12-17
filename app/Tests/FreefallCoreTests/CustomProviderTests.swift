@@ -140,6 +140,38 @@ import Testing
             == "Groq")
     }
 
+    @Test func aSavedNameThatBecomesBuiltinDoesNotShadowIt() throws {
+        // Upgrade scenario: an older release let the slot be saved as a label
+        // a newer release now has as a built-in ("OpenAI" stands in for the
+        // future built-in here). The built-in must win for the saved selection,
+        // its key account and its disclosure; the custom slot is kept under a
+        // distinct label and the repair is persisted.
+        let name = "ai.freefall.tests.custom.upgrade.\(UUID().uuidString)"
+        let d = try #require(UserDefaults(suiteName: name))
+        defer { d.removePersistentDomain(forName: name) }
+        let legacy = CustomProvider(name: "OpenAI", baseURL: "https://api.example.com/v1", defaultModel: "m")
+        d.set(try JSONEncoder().encode(legacy), forKey: CustomProvider.defaultsKey)
+
+        let loaded = try #require(CustomProvider.load(from: d))
+        #expect(loaded.name == "OpenAI (custom)" && loaded.displayName == "OpenAI (custom)")
+        #expect(CustomProvider.load(from: d)?.name == "OpenAI (custom)", "the migration is persisted")
+        // The saved provider label "OpenAI" resolves to the built-in, not the slot.
+        let selected = BrainLaunch.provider(named: "OpenAI", custom: loaded)
+        #expect(!selected.custom && selected.vendor == "openai" && selected.keyAccount == "OPENAI_API_KEY")
+        #expect(BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "", custom: loaded)
+            == ["OPENAI_API_KEY"])
+        #expect(Disclosure.recipients(provider: "OpenAI", model: "gpt-6-luna", liveProvider: nil, openAIKey: false,
+                                      custom: loaded) == ["OpenAI"])
+        // The renamed slot is still selectable, without duplicating the built-in name.
+        let renamed = BrainLaunch.provider(named: "OpenAI (custom)", custom: loaded)
+        #expect(renamed.custom && renamed.vendor == CustomProvider.vendor)
+        #expect(renamed.keyAccount == CustomProvider.keyAccount)
+        let names = BrainLaunch.providers(custom: loaded).map(\.name)
+        #expect(names.filter { $0 == "OpenAI" }.count == 1 && names.contains("OpenAI (custom)"))
+        #expect(Disclosure.recipients(provider: "OpenAI (custom)", model: "m", liveProvider: nil, openAIKey: false,
+                                      custom: loaded) == ["OpenAI (custom) (api.example.com)"])
+    }
+
     @Test func theSlotIsPersistedInUserDefaults() throws {
         let name = "ai.freefall.tests.custom.\(UUID().uuidString)"
         let d = try #require(UserDefaults(suiteName: name))

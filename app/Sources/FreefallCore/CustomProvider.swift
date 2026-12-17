@@ -27,10 +27,33 @@ public struct CustomProvider: Codable, Equatable, Sendable {
         self.defaultModel = defaultModel
     }
 
-    /// The name the UI and UserDefaults use ("Custom" when left blank).
+    /// The name the UI and UserDefaults use ("Custom" when left blank). A
+    /// saved slot whose label later becomes a built-in provider (a newer
+    /// release adds "Doubao") is renamed "Doubao (custom)" so it never shadows
+    /// the built-in in lookups, pickers, the Keychain account or disclosure.
     public var displayName: String {
         let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? Self.defaultName : t
+        let candidate = t.isEmpty ? Self.defaultName : t
+        return Self.collidesWithBuiltin(candidate) ? Self.migratedName(candidate) : candidate
+    }
+
+    static func collidesWithBuiltin(_ name: String) -> Bool {
+        BrainLaunch.providers.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    static func migratedName(_ candidate: String) -> String {
+        func fitted(_ suffix: String) -> String {
+            let stem = candidate.count + suffix.count <= 40
+                ? candidate : String(candidate.prefix(max(0, 40 - suffix.count))).trimmingCharacters(in: .whitespaces)
+            return stem + suffix
+        }
+        var unique = fitted(" (custom)")
+        var n = 2
+        while collidesWithBuiltin(unique) {
+            unique = fitted(" (custom \(n))")
+            n += 1
+        }
+        return unique
     }
 
     public var host: String? {
@@ -75,7 +98,7 @@ public struct CustomProvider: Codable, Equatable, Sendable {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if n.count > 40 { return "Name must be 40 characters or fewer." }
         let display = n.isEmpty ? defaultName : n
-        if BrainLaunch.providers.contains(where: { $0.name.caseInsensitiveCompare(display) == .orderedSame }) {
+        if collidesWithBuiltin(display) {
             return "\(display) is a built-in provider. Pick another name."
         }
         let base = normalizeBaseURL(baseURL)
@@ -108,10 +131,20 @@ public struct CustomProvider: Codable, Equatable, Sendable {
         return CustomProvider(name: n, baseURL: normalizeBaseURL(baseURL), defaultModel: m)
     }
 
-    /// The saved slot, nil when none is configured.
+    /// The saved slot, nil when none is configured. A legacy label that now
+    /// collides with a built-in provider is renamed in place (and saved), so
+    /// the built-in selection and its key/recipient win after an upgrade.
     public static func load(from defaults: UserDefaults) -> CustomProvider? {
-        guard let data = defaults.data(forKey: defaultsKey) else { return nil }
-        return try? JSONDecoder().decode(CustomProvider.self, from: data)
+        guard let data = defaults.data(forKey: defaultsKey),
+              var cp = try? JSONDecoder().decode(CustomProvider.self, from: data) else { return nil }
+        let raw = cp.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidate = raw.isEmpty ? defaultName : raw
+        let resolved = cp.displayName
+        if resolved != candidate {
+            cp.name = resolved
+            cp.save(to: defaults)
+        }
+        return cp
     }
 
     public func save(to defaults: UserDefaults) {
