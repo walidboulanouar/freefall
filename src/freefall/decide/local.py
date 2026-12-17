@@ -211,7 +211,12 @@ def risky(text: str) -> bool:
 
 
 def imperative(text: str) -> bool:
-    return bool(IMPERATIVE.search(text) or IMPERATIVE_I18N.search(text) or IMPERATIVE_I18N_PLAIN.search(text))
+    # The word lists hold composed words, and the speech pipeline can hand
+    # over decomposed text ("öffne" as o + combining diaeresis), which no
+    # regex flag can match: fold through `normalize` first, the same read
+    # the risk check gives its lists.
+    n = normalize(text)
+    return bool(IMPERATIVE.search(n) or IMPERATIVE_I18N.search(n) or IMPERATIVE_I18N_PLAIN.search(n))
 
 
 def risk_level(text: str, levels: int = 5) -> float:

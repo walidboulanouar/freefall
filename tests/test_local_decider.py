@@ -1,6 +1,7 @@
 """The offline decider the safety gate falls back to when the remote one is slow or down."""
 
 import asyncio
+import unicodedata
 
 import pytest
 
@@ -68,6 +69,17 @@ def test_addressed_to_agent_follows_imperative_words():
     assert decide(q, text="please open the browser")[0].probability == 0.85
     assert decide(q, text="freefall, what is this")[0].probability == 0.85
     assert decide(q, text="nice weather today")[0].probability == 0.3
+
+
+def test_addressed_to_agent_follows_decomposed_imperative_words():
+    # A speech pipeline can hand over NFD text; the word lists hold composed
+    # words, so the imperative check folds through `normalize` first — the
+    # same read the risk check gives its lists.
+    q = Question("addressed_to_agent", "predicate", "Is this for the agent?")
+    for word in ("Öffne Safari", "s'il vous plaît, ouvre Safari"):
+        for form in ("NFC", "NFD"):
+            text = unicodedata.normalize(form, word)
+            assert decide(q, text=text)[0].probability == 0.85, (form, word)
 
 
 def test_other_predicates_have_fixed_answers():
