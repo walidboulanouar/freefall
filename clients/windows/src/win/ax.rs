@@ -19,6 +19,7 @@ use freefall_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
     IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
@@ -283,5 +284,98 @@ impl Accessibility for WinAx {
         }
         .map_err(err("act"))?;
         Ok(act.via())
+    }
+}
+
+/// Type `text` into the bound target's editable control through UI Automation.
+/// Needs no foreground window and posts no messages, so it reaches controls that
+/// ignore `WM_CHAR` (#1966). The control is found in the target's own tree, not
+/// from the system focus: the user's focus is somewhere else, which is the point.
+pub fn insert_into_focused(target: TargetBinding, text: &str) -> Result<&'static str, String> {
+    if probe::start_time(target.pid) != Some(target.start_time) {
+        return Err("uia: the target app exited".into());
+    }
+    // SAFETY: COM is initialized (MTA) by win::init; only the bound process is read
+    // and written, and every element comes from that process's own window.
+    unsafe {
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+            .map_err(err("CUIAutomation"))?;
+        let everything = uia.CreateTrueCondition().map_err(err("true condition"))?;
+        let cache = self_free_cache(&uia)?;
+        let windows = probe::windows();
+        let classes: Vec<(isize, String)> = winlist::paint_order(&windows, target)
+            .into_iter()
+            .rev()
+            .map(|(hwnd, _)| (hwnd, probe::class_name(probe::hwnd(hwnd))))
+            .collect();
+        let classes: Vec<(isize, &str)> = classes.iter().map(|(h, c)| (*h, c.as_str())).collect();
+        for hwnd in winlist::ax_windows(&classes) {
+            let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
+            if pid != target.pid {
+                continue;
+            }
+            let Ok(root) = uia.ElementFromHandleBuildCache(probe::hwnd(root), &cache) else {
+                continue;
+            };
+            let Ok(all) = root.FindAll(TreeScope_Subtree, &everything) else {
+                continue;
+            };
+            // Prefer the field that already has the caret inside the target; with
+            // none, take the largest editable area. The address bar is short and
+            // wide, a chat box or document is not (#1966).
+            let mut best: Option<(bool, i64, IUIAutomationValuePattern, String)> = None;
+            for i in 0..all.Length().unwrap_or(0) {
+                let Ok(e) = all.GetElement(i) else { continue };
+                let Ok(kind) = e.CurrentControlType() else { continue };
+                if kind != UIA_EditControlTypeId && kind != UIA_DocumentControlTypeId {
+                    continue;
+                }
+                let Ok(pattern) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                else {
+                    continue;
+                };
+                if pattern.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true) {
+                    continue;
+                }
+                let focused = e.CurrentHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false);
+                let area = e
+                    .CurrentBoundingRectangle()
+                    .map(|r| (r.right - r.left) as i64 * (r.bottom - r.top) as i64)
+                    .unwrap_or(0);
+                let current = pattern.CurrentValue().map(|v| v.to_string()).unwrap_or_default();
+                let better = match &best {
+                    None => true,
+                    Some((best_focused, best_area, _, _)) => match (focused, *best_focused) {
+                        (true, false) => true,
+                        (false, true) => false,
+                        _ => area > *best_area,
+                    },
+                };
+                if better {
+                    best = Some((focused, area, pattern, current));
+                }
+            }
+            if let Some((_, _, pattern, current)) = best {
+                pattern
+                    .SetValue(&BSTR::from(format!("{current}{text}").as_str()))
+                    .map_err(err("set value"))?;
+                return Ok("ax-insert");
+            }
+        }
+    }
+    Err(
+        "text not delivered: no writable text field was found in the target window. \
+         Open a document or click into its text area once."
+            .into(),
+    )
+}
+
+/// A plain subtree cache request for the search above.
+fn self_free_cache(uia: &IUIAutomation) -> Result<IUIAutomationCacheRequest, String> {
+    // SAFETY: a cache request on this thread's UIA client.
+    unsafe {
+        let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
+        cache.SetTreeScope(TreeScope_Subtree).map_err(err("tree scope"))?;
+        Ok(cache)
     }
 }
