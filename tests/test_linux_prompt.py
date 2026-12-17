@@ -28,6 +28,7 @@ def test_brain_uses_loopback_and_codex():
     assert argv[argv.index("--host") + 1] == "127.0.0.1"
     assert argv[argv.index("--port") + 1] == "5000"
     assert argv[argv.index("--provider") + 1] == "chatgpt:gpt-6-luna"
+    assert "--only-named-hosted" in argv
 
 
 def test_client_is_dry_run_full_screen():
@@ -35,6 +36,81 @@ def test_client_is_dry_run_full_screen():
     assert argv[argv.index("--brain") + 1] == "ws://127.0.0.1:5000/v1/session"
     assert argv[argv.index("--text") + 1] == "What text is on this screen?"
     assert "--mode" not in argv and "--private" not in argv  # the client defaults: dry-run, full screen
+    assert "--yes" not in argv  # never passed unless the user clicked Accept
+
+    with_yes = prompt.client_argv("/app/freefall-linux", 5000, "Hi", yes=True)
+    assert "--yes" in with_yes
+
+    probe = prompt.client_argv("/app/freefall-linux", 5000)
+    assert probe == ["/app/freefall-linux", "--brain", "ws://127.0.0.1:5000/v1/session"]
+
+
+def test_recipients_from_disclosure_matches_core_format():
+    single = (
+        "session s1 with freefall/0.3\n"
+        "brain verified: it is the brain this launch started\n"
+        "hosted services the brain sends screen, text or audio to: OpenAI (planner)\n"
+        "connected, no screen sent\n"
+    )
+    assert (
+        prompt.disclosure_line(single)
+        == "hosted services the brain sends screen, text or audio to: OpenAI (planner)"
+    )
+    assert prompt.recipients_from_disclosure(single) == ["OpenAI"]
+
+    routed = (
+        "hosted services the brain sends screen, text or audio to: "
+        "OpenRouter (Google model) (planner); Anthropic (safety check, speech-to-text)\n"
+    )
+    assert prompt.recipients_from_disclosure(routed) == ["OpenRouter (Google model)", "Anthropic"]
+
+    local = "hosted services: none, the brain's planner, safety check and speech-to-text stay on this computer\n"
+    assert prompt.recipients_from_disclosure(local) == []
+    assert prompt.recipients_from_disclosure("session s1 with freefall/0.3\n") is None
+
+
+def test_needs_consent_tracks_client_consent_json(tmp_path):
+    path = tmp_path / ".freefall" / "client-consent.json"
+    # Before first acceptance: always ask, even for an empty (local-only) list or unknown disclosure.
+    assert prompt.needs_consent(["OpenAI"], path)
+    assert prompt.needs_consent([], path)
+    assert prompt.needs_consent(None, path)
+
+    path.parent.mkdir()
+    path.write_text('{"accepted": ["OpenAI"]}', encoding="utf-8")
+    assert not prompt.needs_consent(["OpenAI"], path)
+    assert not prompt.needs_consent([], path)
+    assert prompt.needs_consent(["OpenAI", "Anthropic"], path)
+    assert prompt.needs_consent(None, path)
+
+    # Corrupted file fails closed.
+    path.write_text("{not json", encoding="utf-8")
+    assert prompt.needs_consent(["OpenAI"], path)
+
+
+def test_consent_question_and_error_detection():
+    q = prompt.consent_question(["OpenAI"], None)
+    assert "OpenAI" in q and "No screen is sent before you accept" in q
+    q_new = prompt.consent_question(["OpenAI", "Anthropic"], {"OpenAI"})
+    assert "New since you last accepted: Anthropic" in q_new
+    assert "no hosted service" in prompt.consent_question([], None)
+    assert prompt.consent_required(
+        "error: no screen sent: Freefall needs your yes before the first frame, and no one could answer (no terminal)."
+    )
+    assert not prompt.consent_required("error: screen permission denied")
+
+
+def test_brain_client_env_carries_owner_token(monkeypatch):
+    monkeypatch.setenv("FREEFALL_OWNER_TOKEN", "stale-from-shell")
+    monkeypatch.setenv("FREEFALL_OWNER_BRAIN", "ws://127.0.0.1:9999/v1/session")
+    assert "FREEFALL_OWNER_TOKEN" not in prompt.child_env()
+    assert "FREEFALL_OWNER_BRAIN" not in prompt.child_env()
+    brain = prompt.Brain(sys.executable)
+    brain.port = 5123
+    brain.token = "a" * 64
+    env = brain.client_env()
+    assert env["FREEFALL_OWNER_TOKEN"] == "a" * 64
+    assert env["FREEFALL_OWNER_BRAIN"] == "ws://127.0.0.1:5123/v1/session"
 
 
 @pytest.mark.parametrize(
