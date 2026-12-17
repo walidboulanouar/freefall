@@ -465,7 +465,8 @@ final class AppState: ObservableObject {
         self.microphones = microphones
         self.mic = mic
         let d = store
-        let custom = CustomProvider.load(from: d)
+        let loadedCustom = CustomProvider.loadMigrating(from: d)
+        let custom = loadedCustom.provider
         customProvider = custom
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
@@ -482,8 +483,29 @@ final class AppState: ObservableObject {
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         if let saved = d.string(forKey: "provider") {
-            provider = saved
-            model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved, custom: custom).defaultModel
+            let resolved = BrainLaunch.provider(named: saved, custom: custom)
+            let restoredProvider: String
+            let restoredModel: String
+            // A saved label that the old custom slot used before it was renamed
+            // on migration: the built-in that took the label wins. The saved
+            // model belonged to the old custom slot (a different endpoint), so
+            // start the built-in on its own default model, and save the
+            // canonical provider label so the pickers show the selection.
+            if let migratedFrom = loadedCustom.migratedFrom, !resolved.custom,
+               saved.caseInsensitiveCompare(migratedFrom) == .orderedSame {
+                restoredProvider = resolved.name
+                restoredModel = resolved.defaultModel
+                d.set(restoredProvider, forKey: "provider")
+                d.set(restoredModel, forKey: "model")
+            } else {
+                let alias = saved.caseInsensitiveCompare(CustomProvider.vendor) == .orderedSame
+                restoredProvider = resolved.name.caseInsensitiveCompare(saved) == .orderedSame || (alias && resolved.custom)
+                    ? resolved.name : saved
+                restoredModel = d.string(forKey: "model") ?? resolved.defaultModel
+                if restoredProvider != saved { d.set(restoredProvider, forKey: "provider") }
+            }
+            provider = restoredProvider
+            model = restoredModel
         } else if Self.existingInstall(d) {
             // An install from before the first-model pick saved the provider
             // only when it changed: its implicit choice was OpenAI. Keep it

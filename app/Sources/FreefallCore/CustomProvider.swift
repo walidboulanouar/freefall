@@ -135,16 +135,25 @@ public struct CustomProvider: Codable, Equatable, Sendable {
     /// collides with a built-in provider is renamed in place (and saved), so
     /// the built-in selection and its key/recipient win after an upgrade.
     public static func load(from defaults: UserDefaults) -> CustomProvider? {
+        loadMigrating(from: defaults).provider
+    }
+
+    /// Like `load`, and also returns the old label when a collision was
+    /// migrated, so the app can tell that a saved provider selection named
+    /// that old custom slot rather than the newly built-in provider.
+    public static func loadMigrating(from defaults: UserDefaults)
+        -> (provider: CustomProvider?, migratedFrom: String?) {
         guard let data = defaults.data(forKey: defaultsKey),
-              var cp = try? JSONDecoder().decode(CustomProvider.self, from: data) else { return nil }
+              var cp = try? JSONDecoder().decode(CustomProvider.self, from: data) else { return (nil, nil) }
         let raw = cp.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate = raw.isEmpty ? defaultName : raw
         let resolved = cp.displayName
         if resolved != candidate {
             cp.name = resolved
             cp.save(to: defaults)
+            return (cp, candidate)
         }
-        return cp
+        return (cp, nil)
     }
 
     public func save(to defaults: UserDefaults) {

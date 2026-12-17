@@ -73,6 +73,54 @@ import Testing
         #expect(s.disclosureText.contains("on this Mac only"))
     }
 
+    @Test func restoreCanonicalizesTheSavedLabelAndDoesNotCarryTheOldModelToABuiltin() throws {
+        let suite = "ai.freefall.app.custom-provider-upgrade-\(UUID().uuidString)"
+        KeychainStore.service = "ai.freefall.custom-provider-upgrade-tests"
+        AppState.keyPresence.clear()
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        // "OpenAI" stands in for a future built-in ("Doubao" in the report):
+        // the old custom slot was saved with the same label in mixed case.
+        let legacy = CustomProvider(name: "oPeNaI", baseURL: "https://api.example.com/v1", defaultModel: "gateway-id")
+        store.set(try JSONEncoder().encode(legacy), forKey: CustomProvider.defaultsKey)
+        store.set("oPeNaI", forKey: "provider")
+        store.set("gateway-id", forKey: "model")
+
+        let s = AppState(store: store)
+        s.keyIsSaved = { _ in false }
+        s.applyBrainSettings = {}
+        #expect(s.provider == "OpenAI")  // canonical built-in label, not "oPeNaI"
+        #expect(s.model == "gpt-6-luna")  // built-in default, not the old custom model
+        #expect(s.providerSpec == "openai:gpt-6-luna")
+        #expect(s.recipients(includeLive: false) == ["OpenAI"])
+        #expect(store.string(forKey: "provider") == "OpenAI")
+        #expect(store.string(forKey: "model") == "gpt-6-luna")
+        #expect(s.customProvider?.name == "oPeNaI (custom)")
+        let pickerNames = s.availableProviders.map(\.name)
+        #expect(pickerNames.filter { $0.caseInsensitiveCompare("OpenAI") == .orderedSame }.count == 1)
+        #expect(pickerNames.contains("oPeNaI (custom)"))
+        // The renamed slot still works when explicitly selected, with its own model.
+        #expect(BrainLaunch.spec(provider: "oPeNaI (custom)", model: "gateway-id", custom: s.customProvider)
+            == "custom:gateway-id")
+    }
+
+    @Test func restoreCanonicalizesOnlyTheCaseOfAnOrdinarySavedProvider() throws {
+        let suite = "ai.freefall.app.custom-provider-case-\(UUID().uuidString)"
+        KeychainStore.service = "ai.freefall.custom-provider-case-tests"
+        AppState.keyPresence.clear()
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        store.set("openai", forKey: "provider")
+        store.set("gpt-6-luna", forKey: "model")
+
+        let s = AppState(store: store)
+        s.keyIsSaved = { _ in false }
+        s.applyBrainSettings = {}
+        #expect(s.provider == "OpenAI")
+        #expect(s.model == "gpt-6-luna")
+        #expect(store.string(forKey: "provider") == "OpenAI")
+    }
+
     @Test func updatingAndRemovingTheSlotKeepsTheSelectionConsistent() {
         let (s, store) = state()
         s.keyIsSaved = { _ in true }
