@@ -171,7 +171,12 @@ def diff_box(
     if box is None:
         return 0.0, None
     sx, sy = cur.width / w, cur.height / h
-    full = (int(box[0] * sx), int(box[1] * sy), int(box[2] * sx) + 1, int(box[3] * sy) + 1)
+    full = (
+        int(box[0] * sx),
+        int(box[1] * sy),
+        min(cur.width, int(box[2] * sx) + 1),
+        min(cur.height, int(box[3] * sy) + 1),
+    )
     frac = (box[2] - box[0]) * (box[3] - box[1]) / (w * h)
     return frac, full
 

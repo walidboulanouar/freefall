@@ -1407,3 +1407,18 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_diff_box_clamps_right_and_bottom_edges_to_frame_bounds():
+    from freefall.live.agent import diff_box
+
+    prev = Image.new("RGB", (1280, 720), "black")
+    cur = prev.copy()
+    cur.paste("white", (1200, 680, 1280, 720))
+
+    frac, box = diff_box(prev, cur)
+    assert box is not None
+    x0, y0, x1, y1 = box
+    assert 0 <= x0 < x1 <= cur.width
+    assert 0 <= y0 < y1 <= cur.height
+    assert 0.0 < frac < 0.05
