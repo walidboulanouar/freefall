@@ -640,6 +640,7 @@ impl Capture for X11Capture {
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        let captured = Instant::now();
         let (mut canvas, owner) = self.grab_canvas(display, plan)?;
         // Password manager windows, before scaling and JPEG.
         let hide = plan.hidden_after_grab(|| self.password_manager_windows_for(plan.target_pid));
@@ -650,6 +651,7 @@ impl Capture for X11Capture {
             width: canvas.width,
             height: canvas.height,
             owner,
+            captured,
         })
     }
 }

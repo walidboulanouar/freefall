@@ -31,6 +31,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
@@ -139,6 +140,60 @@ type Newest = Arc<Mutex<Option<Direct3D11CaptureFrame>>>;
 /// A started capture: its frame pool, its session, and where its frames land.
 type Running = (Direct3D11CaptureFramePool, GraphicsCaptureSession, Newest);
 
+/// Maps Windows.Graphics.Capture's `SystemRelativeTime` (QPC time in 100 ns
+/// units) onto Rust's monotonic `Instant`. One calibration per stream is
+/// enough: QPC has a fixed frequency and `Instant` uses the same clock.
+struct FrameClock {
+    base_qpc: i64,
+    base_instant: Instant,
+    frequency: i64,
+}
+
+impl FrameClock {
+    fn new() -> Result<FrameClock, String> {
+        let mut frequency = 0i64;
+        // SAFETY: both calls write one i64 to a valid out-pointer.
+        unsafe {
+            QueryPerformanceFrequency(&mut frequency).map_err(err("performance frequency"))?;
+        }
+        if frequency <= 0 {
+            return Err("capture: invalid performance counter frequency".into());
+        }
+        // Take Instant before the counter so the mapping errs a little early,
+        // never late, against a frame that looks fresh after a click.
+        let base_instant = Instant::now();
+        let mut base_qpc = 0i64;
+        unsafe {
+            QueryPerformanceCounter(&mut base_qpc).map_err(err("performance counter"))?;
+        }
+        if base_qpc < 0 {
+            return Err("capture: invalid performance counter".into());
+        }
+        Ok(FrameClock {
+            base_qpc,
+            base_instant,
+            frequency,
+        })
+    }
+
+    fn instant(&self, relative_100ns: i64) -> Instant {
+        let base_100ns = i128::from(self.base_qpc) * 10_000_000 / i128::from(self.frequency);
+        let delta = i128::from(relative_100ns) - base_100ns;
+        let nanos = u64::try_from(delta.unsigned_abs().saturating_mul(100)).unwrap_or(u64::MAX);
+        let at = if delta >= 0 {
+            self.base_instant.checked_add(Duration::from_nanos(nanos))
+        } else {
+            self.base_instant.checked_sub(Duration::from_nanos(nanos))
+        };
+        at.unwrap_or(self.base_instant).min(Instant::now())
+    }
+}
+
+struct LastFrame {
+    image: Bgra,
+    captured: Instant,
+}
+
 /// One open capture: an item (monitor or window), its frame pool and session,
 /// and the last frame (Windows only sends a frame when something changed).
 struct Stream {
@@ -147,11 +202,12 @@ struct Stream {
     session: GraphicsCaptureSession,
     newest: Newest,
     size: SizeInt32,
-    last: Option<Bgra>,
+    last: Option<LastFrame>,
     /// The running capture has sent no frame yet.
     waiting: bool,
     /// The content size the capture was last started again for.
     regrown: Option<SizeInt32>,
+    clock: FrameClock,
 }
 
 impl Stream {
@@ -167,6 +223,7 @@ impl Stream {
             last: None,
             waiting: true,
             regrown: None,
+            clock: FrameClock::new()?,
         })
     }
 
@@ -204,9 +261,10 @@ impl Stream {
         self.newest.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
-    /// The newest frame, read back. Waits for the first frame of a capture;
-    /// later, an unchanged screen reuses the previous one.
-    fn latest(&mut self, d3d: &D3d) -> Result<&Bgra, String> {
+    /// The newest frame and when Windows captured it, read back. Waits for
+    /// the first frame of a capture; later, an unchanged screen reuses the
+    /// previous frame and its earlier time.
+    fn latest(&mut self, d3d: &D3d) -> Result<(&Bgra, Instant), String> {
         let mut deadline = Instant::now()
             + if self.last.is_none() {
                 FIRST_FRAME_WAIT
@@ -216,11 +274,13 @@ impl Stream {
         loop {
             if let Some(f) = self.take() {
                 let read = Self::read(d3d, &f);
+                let captured = f.SystemRelativeTime().map_err(err("frame time"));
                 let _ = f.Close(); // hands the buffer back to the pool
                 // A minimized window can send a frame with no pixels: the last
                 // frame with pixels stands, and no buffers are made for it.
                 if let Some((img, content)) = read? {
-                    self.last = Some(img);
+                    let captured = self.clock.instant(captured?.Duration);
+                    self.last = Some(LastFrame { image: img, captured });
                     self.waiting = false;
                     let cut_off = frame::cut_off([content.Width, content.Height], [self.size.Width, self.size.Height]);
                     if cut_off && self.regrown != Some(content) {
@@ -247,6 +307,7 @@ impl Stream {
         }
         self.last
             .as_ref()
+            .map(|frame| (&frame.image, frame.captured))
             .ok_or_else(|| "capture: Windows.Graphics.Capture sent no frame".into())
     }
 
@@ -376,7 +437,7 @@ impl WinCapture {
         self.monitors = fresh;
     }
 
-    fn monitor_stream(&mut self, display: u32) -> Result<(&Bgra, [i32; 4]), String> {
+    fn monitor_stream(&mut self, display: u32) -> Result<(&Bgra, [i32; 4], Instant), String> {
         self.refresh_layout();
         let m = *self
             .monitors
@@ -390,11 +451,11 @@ impl WinCapture {
             self.streams.insert(key, Stream::open(&self.d3d, item)?);
         }
         let d3d = &self.d3d;
-        let img = self.streams.get_mut(&key).unwrap().latest(d3d)?;
-        Ok((img, m.rect))
+        let (img, captured) = self.streams.get_mut(&key).unwrap().latest(d3d)?;
+        Ok((img, m.rect, captured))
     }
 
-    fn window_image(&mut self, hwnd: isize) -> Result<&Bgra, String> {
+    fn window_image(&mut self, hwnd: isize) -> Result<(&Bgra, Instant), String> {
         if !self.streams.contains_key(&hwnd) {
             // SAFETY: a top-level window handle of the bound target, checked by the caller.
             let item: GraphicsCaptureItem =
@@ -405,13 +466,14 @@ impl WinCapture {
         self.streams.get_mut(&hwnd).unwrap().latest(d3d)
     }
 
-    fn encode(&self, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
+    fn encode(&self, img: Bgra, owner: Option<TargetBinding>, captured: Instant) -> Result<Frame, String> {
         let img = frame::fit(img, frame::MAX_EDGE);
         Ok(Frame {
             jpeg: self.jpeg.encode(&img)?,
             width: img.width,
             height: img.height,
             owner,
+            captured,
         })
     }
 }
@@ -463,11 +525,11 @@ impl Capture for WinCapture {
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
-            let (img, rect) = self.monitor_stream(display)?;
+            let (img, rect, captured) = self.monitor_stream(display)?;
             let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
             let hide = plan.hidden_after_grab(|| probe::password_manager_windows_for(plan.target_pid));
             black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
-            return self.encode(img, None);
+            return self.encode(img, None, captured);
         };
         // Private mode: only the bound instance's own windows, each from its
         // own capture item. Anything missing fails closed.
@@ -507,6 +569,7 @@ impl Capture for WinCapture {
             .iter()
             .max_by(|a, b| (a.1[2] * a.1[3]).total_cmp(&(b.1[2] * b.1[3])))
             .map(|w| w.0);
+        let mut oldest: Option<Instant> = None;
         let read = frame::read_windows(&hwnds, main, |hwnd| {
             if !self.streams.contains_key(&hwnd) {
                 // SAFETY: a top-level window handle of the bound target, checked above.
@@ -521,7 +584,8 @@ impl Capture for WinCapture {
                     Err(e) => return Ok(frame::WindowRead::Refused(err("window item")(e))),
                 }
             }
-            let img = self.window_image(hwnd)?.clone();
+            let (img, captured) = self.window_image(hwnd)?;
+            let img = img.clone();
             // Checked again after the read: a Store frame can be handed to
             // another app between the check above and the capture. Its pixels
             // are dropped, never composited.
@@ -530,17 +594,20 @@ impl Capture for WinCapture {
                 self.streams.remove(&hwnd);
                 return Ok(frame::WindowRead::Dropped);
             }
+            oldest = Some(oldest.map_or(captured, |old| old.min(captured)));
             Ok(frame::WindowRead::Pixels(img))
         })?;
         if read.iter().all(|(_, img)| img.is_none()) {
             return Err("capture: no window of the target app on screen".into());
         }
+        // A composite is only as fresh as its oldest window.
+        let captured = oldest.unwrap_or_else(Instant::now);
         // A refused window is painted black in its place in the paint order,
         // so the windows under it never show where it really sits.
         let mut img = frame::composite_windows(plan.region, &wanted, &read);
         let hide = plan.hidden_after_grab(|| probe::password_manager_windows_for(plan.target_pid));
         black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
-        self.encode(img, Some(target))
+        self.encode(img, Some(target), captured)
     }
 
     fn password_manager_windows(&self) -> Vec<[f64; 4]> {
