@@ -166,8 +166,14 @@ jobs:
   appimage:
     name: appimage
     needs: version
-    runs-on: ubuntu-latest
+    # The client picks up glibc symbol versions from the build machine and
+    # runs only where glibc is at least as new as those. 22.04 (glibc 2.35)
+    # keeps it running on Ubuntu 22.04, Debian 12 and other current LTS
+    # releases (public #1899).
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
+    env:
+      FREEFALL_GLIBC_MAX: "2.35"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
