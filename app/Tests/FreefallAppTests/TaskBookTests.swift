@@ -96,3 +96,15 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(!tasks.contains { $0.id == "stale" })
     #expect(tasks.contains { $0.title == "B" && $0.state == "active" })
 }
+
+/// A refused step keeps the client's reason and reads it, not "Clicked"
+/// (public #1297: the refusal surfaced as only "command failed or denied").
+@Test func aFailedStepReadsItsRefusalReason() {
+    var s = Step(id: "c_1", line: "click 102 390 left", text: "Clicked", status: .failed, ok: false,
+                 error: "off_target_window: blocked by another app's window")
+    #expect(s.detail == "blocked by another app's window")
+    s.error = "no_target_app"  // a code without its own words still reads
+    #expect(s.detail == "no_target_app")
+    let ran = Step(id: "c_2", line: "click 1 2 left", text: "Clicked", status: .done)
+    #expect(ran.detail == "Clicked")
+}
