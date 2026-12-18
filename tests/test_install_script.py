@@ -38,7 +38,9 @@ def run(tmp_path: Path, release: Path, dest: Path, **extra: str) -> subprocess.C
     tmpdir = tmp_path / "t"
     tmpdir.mkdir(exist_ok=True)
     env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+        # no real `gh`: an authenticated one would call the live attestation
+        # API on the fake release; tests that exercise gh pass a shimmed PATH.
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": str(tmp_path / "home"),
         "TMPDIR": str(tmpdir),
         "FREEFALL_RELEASE_URL": release.as_uri(),
@@ -198,6 +200,84 @@ def test_missing_release_fails(tmp_path):
     r = run(tmp_path, release, dest, FREEFALL_OS="Linux", FREEFALL_ARCH="x86_64")
     assert r.returncode != 0 and "could not download" in r.stderr
     assert not dest.exists()
+
+
+def fake_gh(tmp_path: Path, body: str) -> str:
+    """A `gh` shim on PATH returning a canned result for `attestation verify`."""
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir(exist_ok=True)
+    gh = bindir / "gh"
+    gh.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    gh.chmod(0o755)
+    return str(bindir) + ":" + os.environ.get("PATH", "/usr/bin:/bin")
+
+
+def no_gh_path() -> str:
+    """A PATH with no gh at all — just the system dirs the script needs
+    (curl, shasum, hdiutil all live in /usr/bin and /bin)."""
+    return "/usr/bin:/bin:/usr/sbin:/sbin"
+
+
+def test_attestation_verified_prints_the_identity(tmp_path, linux_release):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    r = run(tmp_path, linux_release, tmp_path / "bin", FREEFALL_OS="Linux", FREEFALL_ARCH="x86_64",
+            PATH=fake_gh(tmp_path, "exit 0"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Provenance verified" in r.stdout
+
+
+def test_failed_attestation_installs_nothing(tmp_path, linux_release):
+    """A tampered release: checksum matches but the asset does not attest —
+    nothing may be installed, whatever the default mode."""
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    r = run(tmp_path, linux_release, dest, FREEFALL_OS="Linux", FREEFALL_ARCH="x86_64",
+            PATH=fake_gh(tmp_path, "echo 'failed to verify' >&2; exit 1"))
+    assert r.returncode != 0
+    assert "provenance verification failed" in r.stderr
+    assert not (dest / "freefall").exists()
+
+
+def test_unauthenticated_gh_warns_but_installs(tmp_path, linux_release):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    r = run(tmp_path, linux_release, dest, FREEFALL_OS="Linux", FREEFALL_ARCH="x86_64",
+            PATH=fake_gh(tmp_path, "echo 'error: gh auth login needed' >&2; exit 1"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "unauthenticated" in r.stderr and (dest / "freefall").exists()
+
+
+def test_unauthenticated_gh_is_fatal_in_strict_mode(tmp_path, linux_release):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    r = run(tmp_path, linux_release, dest, FREEFALL_OS="Linux", FREEFALL_ARCH="x86_64",
+            FREEFALL_ATTESTATION="strict",
+            PATH=fake_gh(tmp_path, "echo 'gh auth login needed' >&2; exit 1"))
+    assert r.returncode != 0 and not (dest / "freefall").exists()
+
+
+def test_no_gh_warns_and_installs(tmp_path, linux_release):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    r = run(tmp_path, linux_release, dest, FREEFALL_OS="Linux", FREEFALL_ARCH="x86_64", PATH=no_gh_path())
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "provenance not verified" in r.stderr and (dest / "freefall").exists()
+
+
+def test_no_gh_is_fatal_in_strict_mode(tmp_path, linux_release):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    r = run(tmp_path, linux_release, dest, FREEFALL_OS="Linux", FREEFALL_ARCH="x86_64",
+            FREEFALL_ATTESTATION="strict", PATH=no_gh_path())
+    assert r.returncode != 0 and "gh is needed" in r.stderr and not (dest / "freefall").exists()
+
+
+def test_attestation_off_skips_the_check(tmp_path, linux_release):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    r = run(tmp_path, linux_release, dest, FREEFALL_OS="Linux", FREEFALL_ARCH="x86_64",
+            FREEFALL_ATTESTATION="off", PATH=no_gh_path())
+    assert r.returncode == 0 and "provenance" not in r.stderr and (dest / "freefall").exists()
 
 
 def test_linux_good_hash_installs_the_appimage(tmp_path, linux_release):
