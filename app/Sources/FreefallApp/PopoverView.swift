@@ -26,43 +26,50 @@ struct PopoverView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
-            if let note = state.brainNote, state.status != .connected {
-                brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
-            }
-            if state.status == .connected {
-                sending.padding(.horizontal, 14).padding(.bottom, 10)
-            }
-            if let offer = state.modelOffer {
-                modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
-            }
-            askField.padding(.horizontal, 14)
-            talkHint.padding(.horizontal, 14).padding(.top, 6)
-            if let note = state.talkMovedNote ?? state.shortcutNote {
-                shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
-            }
-            if let note = state.updateNote {
-                updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
-            }
-            mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
-            if maximumHeight != nil {
-                // Its natural height until the screen runs out; then only the
-                // answer, the steps and Recent scroll, and the controls stay.
-                ScrollView {
-                    activity.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { activityHeight = $0 }
+            if !state.minimalView {
+                header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
+                if let note = state.brainNote, state.status != .connected {
+                    brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
                 }
-                .frame(idealHeight: activityHeight, maxHeight: activityHeight)
-                .scrollBounceBehavior(.basedOnSize)
-            } else {
-                activity
+                // Credential reads during startup can hold the Keychain lock while
+                // macOS asks for access. Wait for the result before suggesting a switch.
+                if state.status != .connecting, let offer = state.modelOffer {
+                    modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
+                }
             }
-            Divider().overlay(P.hairline)
-            footer.padding(.horizontal, 14).padding(.vertical, 9)
+            askField
+                .padding(.horizontal, state.minimalView ? 10 : 14)
+                .padding(.vertical, state.minimalView ? 10 : 0)
+            if !state.minimalView {
+                talkHint.padding(.horizontal, 14).padding(.top, 6)
+                if let note = state.talkMovedNote ?? state.shortcutNote {
+                    shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
+                }
+                if let note = state.updateNote {
+                    updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
+                }
+                mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
+                if maximumHeight != nil {
+                    // Its natural height until the screen runs out; then only the
+                    // answer, the steps and Recent scroll, and the controls stay.
+                    ScrollView {
+                        activity.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { activityHeight = $0 }
+                    }
+                    .frame(idealHeight: activityHeight, maxHeight: activityHeight)
+                    .scrollBounceBehavior(.basedOnSize)
+                } else {
+                    activity
+                }
+                Divider().overlay(P.hairline)
+                footer.padding(.horizontal, 14).padding(.vertical, 9)
+            }
         }
         .frame(width: 360)
         .frame(maxHeight: maximumHeight)
         .fixedSize(horizontal: false, vertical: true)
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
+        .onAppear { if state.minimalView { askFocused = true } }
+        .onChange(of: state.minimalView) { _, minimal in if minimal { askFocused = true } }
     }
 
     private var activity: some View {
@@ -132,16 +139,6 @@ struct PopoverView: View {
         .onAppear { if state.chatgptSignIn == .unchecked { state.checkChatGPTPlan() } }
     }
 
-    /// What streams, and to whom, while connected.
-    var sending: some View {
-        HStack(spacing: 6) {
-            Circle().fill(P.canopy).frame(width: 6, height: 6)
-            Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
     var header: some View {
         HStack(spacing: 8) {
             DropMark(size: 16)
@@ -152,6 +149,7 @@ struct PopoverView: View {
                 Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
             }
             .accessibilityElement(children: .combine)
+            .help(state.status == .connected ? state.sendingText : statusText.0)
             Button(action: openSettings) {
                 Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
             }
@@ -160,20 +158,25 @@ struct PopoverView: View {
         }
     }
 
+    private var microphoneActive: Bool { state.listening || (state.minimalView && state.live) }
+
     var askField: some View {
         HStack(spacing: 8) {
-            Button { state.listening ? state.stopListening() : state.startListening() } label: {
+            Button {
+                if state.minimalView && state.live { state.setLive(false) }
+                else { state.toggleListening() }
+            } label: {
                 ZStack {
-                    Circle().fill(state.listening ? P.canopy : Color.clear)
-                    Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
+                    Circle().fill(microphoneActive ? P.canopy : Color.clear)
+                    Circle().stroke(microphoneActive ? Color.clear : P.canopy, lineWidth: 1.2)
                     Image(systemName: "mic.fill").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(state.listening ? .white : P.canopy)
+                        .foregroundStyle(microphoneActive ? .white : P.canopy)
                 }
                 .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(state.companion.talk.display)")
+            .accessibilityLabel(microphoneActive ? "Stop listening" : "Talk")
+            .help(state.minimalView && state.live ? "Stop Live listening" : "Press \(state.companion.talk.display) to start or stop listening")
             TextField("Ask Freefall to do something", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
@@ -192,15 +195,15 @@ struct PopoverView: View {
     /// shortcut that already existed), plus the instant commands.
     var talkHint: some View {
         HStack(spacing: 6) {
-            Text("Hold").font(T.caption).foregroundStyle(P.ink2)
+            Text("Press").font(T.caption).foregroundStyle(P.ink2)
             Keycap(text: state.companion.talk.display)
-            Text("to talk from any app").font(T.caption).foregroundStyle(P.ink2)
+            Text(state.listening ? "to stop listening" : "to start listening").font(T.caption).foregroundStyle(P.ink2)
             Spacer(minLength: 4)
             Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
                 .help("Instant commands need no model: " + Freefall.instantExamples.joined(separator: ", "))
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Talk shortcut: hold \(state.companion.talk.words), from any app")
+        .accessibilityLabel("Press \(state.companion.talk.words) to start or stop listening")
     }
 
     /// Under the talk hint: the shortcut was changed for this Mac, or the
@@ -236,7 +239,7 @@ struct PopoverView: View {
             Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
+                Text(state.liveDetail ?? (state.live ? "Listening and watching" : "Talk while it watches and acts"))
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }
             Spacer()

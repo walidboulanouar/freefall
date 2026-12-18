@@ -5,11 +5,12 @@ import SwiftUI
 /// Settings: 700 x 520, sidebar + grouped forms.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case general = "General", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
+        case general = "General", appearance = "Appearance", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
         var id: String { rawValue }
         var icon: (String, Color) {
             switch self {
             case .general: return ("gearshape.fill", .gray)
+            case .appearance: return ("paintbrush.fill", P.sky)
             case .voice: return ("mic.fill", P.canopy)
             case .models: return ("cpu", P.sky)
             case .safety: return ("shield.fill", P.hold)
@@ -47,6 +48,7 @@ struct SettingsView: View {
             Group {
                 switch pane ?? .general {
                 case .general: general
+                case .appearance: appearance
                 case .models: models
                 case .safety: safety
                 case .privacy: privacy
@@ -57,18 +59,28 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .toggleStyle(CanopySwitch())
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.top, 14)
-            }
+            // Keep the window name out of the split view's detail toolbar.
+            .navigationTitle("")
         }
         .tint(P.canopy)
         .frame(width: 700, height: 520)
     }
 
-    var general: some View {
+    // A safe-area inset stays pinned while the grouped form scrolls underneath.
+    // Put the heading in the same scroll view as the controls on every pane.
+    private func paneForm<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         Form {
+            Text((pane ?? .general).rawValue)
+                .font(T.title).foregroundStyle(P.ink)
+                .accessibilityAddTraits(.isHeader)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+            content()
+        }
+    }
+
+    var general: some View {
+        paneForm {
             Section(header: FormHeader("Behaviour")) {
                 LabeledContent("Input mode") {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
@@ -116,6 +128,29 @@ struct SettingsView: View {
                 LabeledContent("Onboarding") {
                     Button("Run onboarding again") { state.runOnboarding() }
                         .accessibilityHint("Opens the first-run setup from the start. Your settings and consent stay.")
+                }
+            }
+        }
+    }
+
+    var appearance: some View {
+        paneForm {
+            Section(header: FormHeader("Pointer")) {
+                Toggle(isOn: $state.pinTextToPointer) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep text beside the pointer")
+                        Text("Keep the latest transcript or reply visible even when the command box or buddy is hidden. Press Esc to clear it.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+            }
+            Section(header: FormHeader("Command box")) {
+                Toggle(isOn: $state.minimalView) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Minimal View")
+                        Text("Show only the text input and microphone in the command window.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
                 }
             }
         }
@@ -208,7 +243,7 @@ struct SettingsView: View {
     @ViewState var keyAccount = "OPENAI_API_KEY"
 
     var models: some View {
-        Form {
+        paneForm {
             brainSection
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
@@ -238,10 +273,10 @@ struct SettingsView: View {
         }
     }
 
-    var safety: some View { Form { safetySection } }
+    var safety: some View { paneForm { safetySection } }
 
     var privacy: some View {
-        Form {
+        paneForm {
             Section(header: FormHeader("What leaves your Mac")) {
                 Picker("Share", selection: $state.captureMode) {
                     Text("Whole screen").tag(CaptureMode.screen)
@@ -269,7 +304,7 @@ struct SettingsView: View {
             }
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
-                Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
+                Text("Off: the buddy, pills and command window are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }
             memorySection
             appNotesSection
@@ -316,15 +351,29 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder var talkShortcut: some View {
+        LabeledContent("Toggle listening") {
+            ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
+                             clearable: false) { s in
+                if let s { state.companion.talk = s }
+            }
+        }
+        if let note = state.shortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
+        if state.companion.talk != .defaultTalk {
+            Button("Restore ⌃Space") { state.companion.restoreTalk() }
+                .buttonStyle(LinkButton())
+                .disabled(!state.companion.canRestoreTalk)
+            if !state.companion.canRestoreTalk {
+                Text("Change the Open or Stop shortcut in Shortcuts before restoring ⌃Space.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+        }
+    }
+
     var shortcuts: some View {
-        Form {
+        paneForm {
             Section(header: FormHeader("Keys")) {
-                LabeledContent("Push to talk (hold)") {
-                    ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
-                                     clearable: false) { s in
-                        if let s { state.companion.talk = s }
-                    }
-                }
+                talkShortcut
                 LabeledContent("Open the command box") {
                     ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop],
                                      clearable: true) { s in
@@ -340,12 +389,8 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Confirm / cancel") { HStack { Keycap(text: "Return"); Keycap(text: "Esc") } }
-                if let note = state.shortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
                 Text("Esc twice always stops everything and cannot be changed. Shortcuts macOS already uses (Spotlight, screenshots, app switching and others) are refused.")
                     .font(T.callout).foregroundStyle(P.ink2)
-                if state.companion.talk != .defaultTalk {
-                    Button("Restore ⌃Space") { state.companion.talk = .defaultTalk }.buttonStyle(LinkButton())
-                }
             }
         }
     }
@@ -353,8 +398,30 @@ struct SettingsView: View {
     @ViewState var microphoneList: [AudioInputDevice] = []
 
     var voice: some View {
-        Form {
-            Section(header: FormHeader("Voice")) {
+        paneForm {
+            Section(header: FormHeader("Listening")) {
+                talkShortcut
+                Stepper(value: $state.companion.pauseSeconds, in: CompanionSettings.pauseRange, step: 0.5) {
+                    LabeledContent("Pause before sending", value: String(format: "%.1f s", state.companion.pauseSeconds))
+                }
+                Text("Press the shortcut once to start listening. Pause after each request to send it, or press again to send immediately and stop listening. Increase the pause if Freefall cuts you off.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            Section(header: FormHeader("Live")) {
+                Picker("Live provider", selection: Binding(get: { state.liveChoice ?? "" },
+                        set: { state.chooseLiveProvider($0.isEmpty ? nil : $0) })) {
+                    Text("Automatic").tag("")
+                    Text("OpenAI Realtime").tag(LiveProviders.openAI)
+                    Text("Gemini Live").tag(LiveProviders.appDefault)
+                    if let choice = state.liveChoice, ![LiveProviders.openAI, LiveProviders.appDefault].contains(choice) {
+                        Text(choice).tag(choice)
+                    }
+                }
+                .disabled(state.live)
+                Text("Live streams your microphone and screen to \(state.liveProvider). Save the provider’s API key in Settings > Models.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            Section(header: FormHeader("Microphone")) {
                 Picker("Microphone", selection: Binding(get: { state.companion.microphoneUID ?? "" },
                                                         set: { state.companion.microphoneUID = $0.isEmpty ? nil : $0 })) {
                     Text("System default").tag("")
@@ -364,7 +431,7 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
+                Text("The microphone stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Speech to text")) {
@@ -550,7 +617,7 @@ struct SettingsView: View {
     }
 
     var about: some View {
-        Form {
+        paneForm {
             Section {
                 HStack(spacing: 12) {
                     DropMark(size: 36)
