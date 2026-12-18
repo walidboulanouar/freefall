@@ -61,10 +61,20 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--check-capture") {
+        if args.len() != 1 {
+            eprintln!("use --check-capture on its own");
+            return 2;
+        }
+        return runner::exit_code(check_capture());
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
+            if e.ends_with(runner::USAGE) {
+                eprintln!("       freefall-windows --check-capture    check support locally without taking a frame");
+            }
             return 2;
         }
     };
@@ -78,6 +88,19 @@ pub fn main() -> i32 {
         run_real(&a, print)
     };
     runner::exit_code(result)
+}
+
+#[cfg(windows)]
+fn check_capture() -> Result<(), String> {
+    win::init()?;
+    win::capture::check_support()?;
+    println!("Windows.Graphics.Capture reports support in this session. No frame was captured.");
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn check_capture() -> Result<(), String> {
+    Err("--check-capture requires Windows".into())
 }
 
 /// A real run, with the bundled brain started first when none listens
