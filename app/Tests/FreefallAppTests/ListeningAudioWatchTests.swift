@@ -347,3 +347,82 @@ private func runOverlayErrorReset(_ state: AppState) {
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
 }
+
+// MARK: - Push-to-talk across connections
+
+@MainActor @Test func talkingWhileConnectingKeepsTheConnectionAttemptAndTheMicClosed() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.session = nil
+    state.status = .off
+    state.autoStartBrain = true
+    state.brainURL = "ws://127.0.0.1:8765/v1/session"
+    var connects = 0
+    state.ensureBrain = { _, _ in connects += 1 }
+
+    state.startListening()
+    state.stopListening()
+    state.startListening()
+    #expect(connects == 1)
+    #expect(mic.starts == 0)
+    #expect(!state.listening)
+    #expect(state.status == .connecting)
+    #expect(state.overlay.model.state != .listening)
+}
+
+@MainActor @Test func aNewConnectionDiscardsTheUnfinishedTalk() {
+    let state = watchState(FakeMic())
+    state.autoStartBrain = true
+    state.brainURL = "ws://127.0.0.1:8765/v1/session"
+    state.ensureBrain = { _, done in done(.failed("Test connection unavailable")) }
+    state.startListening()
+    #expect(state.listening)
+
+    state.connect()
+    state.stopListening()
+    #expect(!state.listening)
+    #expect(state.status == .unreachable("Test connection unavailable"))
+    #expect(state.overlay.model.state != .thinking)
+}
+
+@MainActor @Test func aDroppedSessionCannotFinishAudioOnTheReplacement() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.scheduleReconnect = { _, _ in }
+    let first = try #require(state.session)
+    let next = ClientSession(config: SessionConfig())
+    state.wire(first)
+    state.startListening()
+    let oldCallback = try #require(mic.onChunk)
+    mic.emit()
+    #expect(first.connection.sentFrames == 1)
+
+    first.events.disconnected("Test disconnect")
+    #expect(!state.listening)
+    state.session = next
+    state.status = .connected
+    state.wire(next)
+    state.stopListening()
+    #expect(next.connection.sentEvents == 0 && next.connection.sentFrames == 0)
+
+    state.startListening()
+    first.events.disconnected("Late notification")
+    #expect(state.listening)
+    oldCallback(Data([1, 0]))
+    #expect(first.connection.sentFrames == 1 && next.connection.sentFrames == 0)
+    mic.emit()
+    state.stopListening()
+    #expect(!state.listening && state.overlay.model.state == .thinking)
+    #expect(next.connection.sentEvents == 1 && next.connection.sentFrames == 1)
+}
+
+@MainActor @Test func changingModeDiscardsTalkBeforeClosingItsSession() {
+    let state = watchState(FakeMic())
+    #expect(state.mode != .guide)
+    state.startListening()
+    #expect(state.listening)
+    state.mode = .guide
+    #expect(!state.listening && state.session == nil)
+    state.stopListening()
+    #expect(state.overlay.model.state != .thinking)
+}
