@@ -70,13 +70,20 @@ class Catalog:
 
 
 # ------------------------------------------------------------------ parsing
+def _names(value: object) -> list[str]:
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _supports_text(outputs: object) -> bool:
+    return outputs is None or outputs == [] or "text" in _names(outputs)
+
+
 def _openrouter(entry: dict[str, Any]) -> Model | None:
     arch = entry.get("architecture") or {}
-    inputs = arch.get("input_modalities") or []
-    outputs = arch.get("output_modalities") or ["text"]
-    if "text" not in outputs:
+    inputs = _names(arch.get("input_modalities"))
+    if not _supports_text(arch.get("output_modalities")):
         return None
-    params = entry.get("supported_parameters") or []
+    params = _names(entry.get("supported_parameters"))
     return Model(
         id=str(entry["id"]),
         name=str(entry.get("name") or entry["id"]),
@@ -89,15 +96,15 @@ def _openrouter(entry: dict[str, Any]) -> Model | None:
 def _vercel(entry: dict[str, Any]) -> Model | None:
     if entry.get("type", "language") != "language":
         return None
-    tags = entry.get("tags") or []
+    tags = _names(entry.get("tags"))
     mods = entry.get("modalities") or {}
-    if "text" not in (mods.get("output") or ["text"]):
+    if not _supports_text(mods.get("output")):
         return None
     return Model(
         id=str(entry["id"]),
         name=str(entry.get("name") or entry["id"]),
-        vision="vision" in tags or "image" in (mods.get("input") or []),
-        tools="tool-use" in tags or "tools" in (entry.get("supported_parameters") or []),
+        vision="vision" in tags or "image" in _names(mods.get("input")),
+        tools="tool-use" in tags or "tools" in _names(entry.get("supported_parameters")),
         context=int(entry.get("context_window") or 0),
     )
 
