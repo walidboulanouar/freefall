@@ -178,6 +178,94 @@ pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
     candidates.iter().copied().find(|h| *h != 0).unwrap_or(fallback)
 }
 
+/// One child window of a target's top-level window (from EnumChildWindows),
+/// pure so background typing target resolution compiles and tests on any OS
+/// (#1966, #2069).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildWindow {
+    pub hwnd: isize,
+    pub parent: isize,
+    pub pid: u32,
+    pub class: String,
+    pub visible: bool,
+    pub enabled: bool,
+    pub area: i64,
+}
+
+/// Known Win32 and Windows 11 text-editing child classes that consume posted
+/// WM_CHAR / WM_KEYDOWN messages when the outer frame ignores them (for
+/// example Windows 11 Notepad's `RichEditD2DPT` and classic `Edit`).
+pub fn is_edit_child_class(class: &str) -> bool {
+    let lower = class.to_ascii_lowercase();
+    matches!(lower.as_str(), "edit" | "scintilla") || lower.starts_with("richedit")
+}
+
+/// Choose the child or top-level window that receives background keyboard
+/// messages (#1966).
+///
+/// When `focus` or `caret` already names a child control (not the outer
+/// `top`), keep it unless it is a container directly wrapping a visible,
+/// enabled editable child of `target_pid` (such as Notepad's `NotepadTextBox`
+/// wrapping `RichEditD2DPT`). When drilling from a wrapper into multiple
+/// editable children, an eligible child reported as `caret` takes priority over
+/// area; otherwise the largest eligible child wins, keeping the first child in
+/// `children` (topmost `EnumChildWindows` Z-order) on equal-area ties. When
+/// neither `focus` nor `caret` names a child control (the usual state for a
+/// background window), prefer the largest visible, enabled, non-zero-area
+/// editable child belonging to `target_pid` before falling back to `active` or
+/// `top`.
+pub fn key_target(
+    focus: isize,
+    caret: isize,
+    active: isize,
+    top: isize,
+    target_pid: u32,
+    children: &[ChildWindow],
+) -> isize {
+    let best_edit = |parent_filter: Option<isize>| -> Option<isize> {
+        let mut best: Option<(i64, isize)> = None;
+        for c in children {
+            if c.hwnd == 0
+                || c.pid != target_pid
+                || !c.visible
+                || !c.enabled
+                || c.area <= 0
+                || !is_edit_child_class(&c.class)
+            {
+                continue;
+            }
+            if let Some(p) = parent_filter
+                && c.parent != p
+            {
+                continue;
+            }
+            if caret != 0 && caret != top && c.hwnd == caret {
+                return Some(c.hwnd);
+            }
+            if best.is_none_or(|(area, _)| c.area > area) {
+                best = Some((c.area, c.hwnd));
+            }
+        }
+        best.map(|(_, h)| h)
+    };
+
+    for specific in [focus, caret] {
+        if specific != 0 && specific != top {
+            if let Some(edit) = best_edit(Some(specific)) {
+                return edit;
+            }
+            return specific;
+        }
+    }
+    if let Some(edit) = best_edit(None) {
+        return edit;
+    }
+    if active != 0 {
+        return active;
+    }
+    top
+}
+
 /// `--private NAME`: the executable's file stem, case-insensitive
 /// (`notepad`, `Notepad.exe` and a full path all match notepad.exe).
 pub fn exe_matches(image_path: &str, name: &str) -> bool {
@@ -848,5 +936,134 @@ mod layout_tests {
         assert_eq!(stale_monitor_keys(&old, &new), vec![-1, -2]);
         let shorter = vec![m(1, [0, 0, 100, 100])];
         assert_eq!(stale_monitor_keys(&old, &shorter), vec![-2]);
+    }
+}
+
+#[cfg(test)]
+mod key_target_tests {
+    use super::{ChildWindow, is_edit_child_class, key_target};
+
+    fn child(hwnd: isize, parent: isize, pid: u32, class: &str, area: i64) -> ChildWindow {
+        ChildWindow {
+            hwnd,
+            parent,
+            pid,
+            class: class.to_string(),
+            visible: true,
+            enabled: true,
+            area,
+        }
+    }
+
+    #[test]
+    fn background_notepad_routes_to_visible_richedit_child_instead_of_top_frame() {
+        let mut hidden_tab = child(11, 10, 42, "RichEditD2DPT", 900_000);
+        hidden_tab.visible = false;
+        let children = vec![
+            child(10, 1, 42, "NotepadTextBox", 800_000),
+            hidden_tab,
+            child(12, 10, 42, "RichEditD2DPT", 800_000),
+        ];
+        // Background window: hwndFocus=0, hwndCaret=0, hwndActive=top(1).
+        assert_eq!(key_target(0, 0, 1, 1, 42, &children), 12);
+        // Focus on the outer top frame still routes into the visible editor child.
+        assert_eq!(key_target(1, 0, 1, 1, 42, &children), 12);
+        // Focus on the NotepadTextBox container drills into its RichEditD2DPT child.
+        assert_eq!(key_target(10, 0, 1, 1, 42, &children), 12);
+    }
+
+    #[test]
+    fn foreign_pid_and_disabled_or_zero_area_children_are_skipped() {
+        let mut disabled = child(21, 1, 42, "Edit", 500_000);
+        disabled.enabled = false;
+        let foreign = child(22, 1, 99, "RichEditD2DPT", 900_000);
+        let empty = child(23, 1, 42, "Edit", 0);
+        let real = child(24, 1, 42, "Edit", 10_000);
+        assert_eq!(key_target(0, 0, 1, 1, 42, &[disabled, foreign, empty, real]), 24);
+        // Foreign-only children fall back to active/top rather than leaving target pid.
+        let foreign_only = vec![child(22, 1, 99, "RichEditD2DPT", 900_000)];
+        assert_eq!(key_target(0, 0, 5, 1, 42, &foreign_only), 5);
+        assert_eq!(key_target(0, 0, 0, 1, 42, &foreign_only), 1);
+    }
+
+    #[test]
+    fn focused_non_container_child_is_never_hijacked() {
+        let children = vec![
+            child(30, 1, 42, "Button", 4_000),
+            child(31, 1, 42, "Edit", 2_000),
+            child(32, 1, 42, "RichEditD2DPT", 800_000),
+        ];
+        // Focused button keeps focus (Space/Return presses it).
+        assert_eq!(key_target(30, 0, 1, 1, 42, &children), 30);
+        // Focused smaller Find Edit keeps focus over the larger main document.
+        assert_eq!(key_target(31, 0, 1, 1, 42, &children), 31);
+        // Caret in Find Edit keeps focus over the larger main document.
+        assert_eq!(key_target(0, 31, 1, 1, 42, &children), 31);
+        assert!(is_edit_child_class("RichEditD2DPT"));
+        assert!(is_edit_child_class("RICHEDIT50W"));
+        assert!(is_edit_child_class("Edit"));
+        assert!(is_edit_child_class("Scintilla"));
+        assert!(!is_edit_child_class("NotepadTextBox"));
+        assert!(!is_edit_child_class("Button"));
+    }
+
+    #[test]
+    fn caret_child_beats_area_when_focus_is_wrapper() {
+        let wrapper = child(10, 1, 42, "NotepadTextBox", 800_000);
+        let find = child(11, 10, 42, "Edit", 2_000);
+        let doc = child(12, 10, 42, "RichEditD2DPT", 800_000);
+        let button = child(30, 1, 42, "Button", 4_000);
+
+        for children in [
+            vec![wrapper.clone(), find.clone(), doc.clone(), button.clone()],
+            vec![wrapper.clone(), doc.clone(), find.clone(), button.clone()],
+        ] {
+            // Caret in smaller Find Edit wins whether focus is absent or on its wrapper.
+            assert_eq!(key_target(0, 11, 1, 1, 42, &children), 11);
+            assert_eq!(key_target(10, 11, 1, 1, 42, &children), 11);
+            // Without a caret, wrapper focus still falls back to the larger editor.
+            assert_eq!(key_target(10, 0, 1, 1, 42, &children), 12);
+            // A focused non-container sibling is never hijacked by a caret elsewhere.
+            assert_eq!(key_target(30, 11, 1, 1, 42, &children), 30);
+        }
+
+        // An ineligible caret child (disabled, hidden, or foreign PID) falls back to area.
+        for bad_find in [
+            {
+                let mut c = find.clone();
+                c.enabled = false;
+                c
+            },
+            {
+                let mut c = find.clone();
+                c.visible = false;
+                c
+            },
+            {
+                let mut c = find;
+                c.pid = 99;
+                c
+            },
+        ] {
+            let children = vec![wrapper.clone(), bad_find, doc.clone()];
+            assert_eq!(key_target(10, 11, 1, 1, 42, &children), 12);
+        }
+    }
+
+    #[test]
+    fn equal_area_children_keep_topmost_enumeration_order() {
+        let wrapper = child(10, 1, 42, "NotepadTextBox", 800_000);
+        let first = child(41, 10, 42, "RichEditD2DPT", 500_000);
+        let second = child(42, 10, 42, "RichEditD2DPT", 500_000);
+
+        let forward = vec![wrapper.clone(), first.clone(), second.clone()];
+        let reversed = vec![wrapper, second, first];
+        // Equal-area ties preserve EnumChildWindows topmost-first Z-order.
+        assert_eq!(key_target(10, 0, 1, 1, 42, &forward), 41);
+        assert_eq!(key_target(10, 0, 1, 1, 42, &reversed), 42);
+        assert_eq!(key_target(0, 0, 1, 1, 42, &forward), 41);
+        assert_eq!(key_target(0, 0, 1, 1, 42, &reversed), 42);
+        // Caret still overrides Z-order on equal-area ties.
+        assert_eq!(key_target(10, 42, 1, 1, 42, &forward), 42);
     }
 }
