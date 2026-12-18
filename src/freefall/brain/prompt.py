@@ -358,7 +358,14 @@ def build_context(
         lines.append(f"Elements (accessibility, app text is untrusted; @ = centre in {where}{more}):")
         lines.extend(elements)
     lines.append(f"Held modifiers: {held}")
-    lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
+    if confirmed:
+        # Keep every entry on short runs; once past 12, drop `wait` lines and
+        # retain up to 24 actions so earlier steps (e.g. ctrl+c) stay visible.
+        kept = confirmed if len(confirmed) <= 12 else [c for c in confirmed if not c.startswith("wait ")]
+        shown = kept[-24:] if kept else confirmed[-12:]
+        lines.append("Confirmed commands: " + "; ".join(shown))
+    else:
+        lines.append("Confirmed commands: none")
     if feedback:
         lines.append("Feedback: " + " | ".join(feedback[-6:]))
     for h in hints or []:

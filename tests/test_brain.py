@@ -5,6 +5,7 @@ from freefall.act.ax import AXElement
 from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
 from freefall.brain import Brain, BrainConfig, timing_table
+from freefall.brain.prompt import build_context
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.decide.fake import FakeDecider
@@ -133,6 +134,31 @@ def test_context_carries_held_modifiers_and_confirmed_commands():
     assert "click 5 5 (ok, simulated" in second_ctx and "would ask user" not in second_ctx
     assert "Mode: dry-run" in second_ctx
     assert brain.executor.held.describe() == "none"
+
+
+def test_build_context_drops_waits_before_evicting_actions():
+    frame = Frame(b"\xff\xd8jpeg", 1280, 720, 1.0, display=DISPLAY)
+
+    def confirmed_line(items):
+        ctx = build_context(task="t", frame=frame, turn=2, max_turns=10, held="none", confirmed=items, feedback=[])
+        return next(line for line in ctx.splitlines() if line.startswith("Confirmed commands: "))
+
+    assert confirmed_line([]) == "Confirmed commands: none"
+
+    short = ["press ctrl+c (ok)", "wait 500 (ok)", "click 10 20 (ok)"]
+    assert "wait 500 (ok)" in confirmed_line(short)
+
+    long_with_waits = ["press ctrl+c (ok)"] + ["wait 500 (ok)"] * 12 + ["click 10 20 (ok)"]
+    line = confirmed_line(long_with_waits)
+    assert "press ctrl+c (ok)" in line and "click 10 20 (ok)" in line and "wait 500" not in line
+
+    many_actions = [f"click {i} 0 (ok)" for i in range(30)] + ["wait 200 (ok)"] * 5
+    capped = confirmed_line(many_actions)
+    assert "click 5 0" not in capped and "click 6 0 (ok)" in capped and "click 29 0 (ok)" in capped
+
+    only_waits = [f"wait {i} (ok)" for i in range(15)]
+    fallback = confirmed_line(only_waits)
+    assert "wait 2 (ok)" not in fallback and "wait 3 (ok)" in fallback and "wait 14 (ok)" in fallback
 
 
 def test_rejected_lines_feed_back_and_risky_commands_are_flagged():
