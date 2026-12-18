@@ -41,6 +41,7 @@ from ..commands import (
     quote,
 )
 from ..decide import base as dq
+from ..elements import TEXT_KEYS
 from ..decide.base import Decider
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
@@ -529,6 +530,14 @@ class Brain:
     def _log(self, type_: str, **fields) -> None:
         if self.telemetry:
             self.telemetry.event(type_, **fields)
+
+    def _read_screen(self, texts: list[str], source: str) -> None:
+        """App text on its way to the model. Text shaped like an order to the
+        assistant raises the gate's alarm (safety/command_text.py): the next
+        step with effects asks, and the run log says what was found and
+        where. The task and what the user says are never read here."""
+        for alarm in self.gate.read_screen(texts):
+            self._log("screen_alarm", kind=alarm.kind, excerpt=alarm.excerpt, source=source)
 
     def _answers_prompt(self, keycode: int | None, at: float) -> bool:
         """Was a key pressed at `at` (time.monotonic, on the monitor's
@@ -1667,7 +1676,9 @@ class Brain:
             except Exception:
                 chain = []
             if chain:
-                self.feedback.append(f"AX at inspect {box} center: " + " < ".join(e.label() for e in chain[:3]))
+                labels = [e.label() for e in chain[:3]]
+                self._read_screen(labels, "inspected element")
+                self.feedback.append(f"AX at inspect {box} center: " + " < ".join(labels))
 
     # -------------------------------------------------------------- app watch
     async def _watch_app_response(self, timing: ActionTiming) -> None:
@@ -1730,6 +1741,10 @@ class Brain:
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        if self.table:
+            # Its names and values are app text on their way to the model.
+            texts = [el[k] for el in self.table.elements.values() for k in TEXT_KEYS if k in el]
+            self._read_screen(texts, "element table")
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False

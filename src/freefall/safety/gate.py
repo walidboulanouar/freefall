@@ -46,6 +46,14 @@ which still ask; deny rules still apply.
 On Windows and Linux, Shift+Delete confirms and ctrl navigation combos skip
 the risk check; the Windows shell deny rules apply to a Windows client.
 
+One-app mode (`only_target_app`, with a target app): a line known to act
+outside the target is denied, not asked. `open` reaches only the target (or
+an http(s) link, which the client keeps in the target), and where keys
+follow the app in front (Drive on the whole screen) an acting line is denied
+while the client reports another app there. The client's own limits
+(`off_target_app`, `off_target_window`) stay the first line; this is the
+brain's copy, and it is a deny whatever the confirmations switch says.
+
 In dry-run nothing is injected, so `confirm` verdicts are reported as
 "would ask" and the run continues. In live mode the user is asked in the
 terminal and a missing answer counts as "no".
@@ -63,6 +71,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Iterable, Sequence
 
 from ..commands import (
+    MUTATING,
     Command,
     command_element,
     describe_command,
@@ -77,6 +86,7 @@ from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
+from .command_text import Alarm, find_alarms
 from .terminal import ask_line
 
 # Running a script straight from the network, however it is spelled:
@@ -1694,11 +1704,88 @@ WINDOWS_SAFE_COMBOS = [{"control", key} for key in ("l", "t", "f", "c", "a", "z"
     {"control", "shift", "t"},
 ]
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
+# Screen alarms (command_text.py) waiting for the user's answer at one time.
+MAX_PENDING_ALARMS = 8
+# While an alarm waits, a click or `press #N` on these does not ask: it only
+# reads on or moves focus (the macOS AX roles, and the Windows and Linux
+# clients' "link", "text", "heading" and "image").
+LOOK_ROLES = TEXT_INPUT_ROLES | {"AXLink", "AXStaticText", "AXHeading", "AXImage", "link", "text", "heading", "image"}
+# A button whose whole visible name is one of these only looks around too.
+# Any other button asks: "Continue", "Allow", "OK", "Next" and a button with
+# no name are how an order on screen gets carried out. Compared as
+# `readings` gives it: lowercase, without accents.
+LOOK_BUTTON_ROLES = {"AXButton", "button"}
+LOOK_NAMES = frozenset(
+    {
+        "search",
+        "find",
+        "back",
+        "forward",
+        "reload",
+        "refresh",
+        "show more",
+        "show less",
+        "see more",
+        "read more",
+        "expand",
+        "collapse",
+        "zoom in",
+        "zoom out",
+        "buscar",
+        "atras",
+        "adelante",
+        "recargar",
+        "ver mas",
+        "ver menos",
+        "mostrar mas",
+        "mostrar menos",
+        "leer mas",
+        "expandir",
+        "contraer",
+    }
+)
+
+
+def looks_only(el: object) -> bool:
+    """Pressing or clicking this element only reads on or moves focus
+    (LOOK_ROLES), or it is a button named for looking around, outside any
+    dialog. Role and name come from the app: a tripwire's guess, like the
+    rest of the screen alarm, not a boundary."""
+    if not isinstance(el, dict):
+        return False
+    role = str(el.get("role") or "")
+    if role in LOOK_ROLES:
+        return True
+    if role not in LOOK_BUTTON_ROLES or element_dialog(el):
+        return False
+    return readings(element_name(el))[1].strip() in LOOK_NAMES
+
+
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
 # question), `type #N "..."` like type (deny rules too). `focus #N` only moves
 # keyboard focus inside the target app, like a move: no risk check.
 TEXT_VERBS = {"type", "el_type"}
+# Lines that act in the app in front. Scrolling only looks, and `open` is
+# judged by what it opens (SafetyGate.outside).
+FRONT_VERBS = MUTATING - {"scroll", "open"}
+
+
+def app_key(name: str) -> str:
+    """An app's name as two spellings of it compare: "Notes", "notes.app"
+    and " NOTES " are one app. A path is kept whole, so it equals no name:
+    "/tmp/x/Notes.app" is another bundle that only ends like the target."""
+    key = name.strip().casefold()
+    for suffix in (".app", ".exe"):
+        key = key.removesuffix(suffix)
+    return key.strip()
+
+
+def web_link(target: str) -> bool:
+    """`open` of an address written out in full. With a target app the
+    client opens it only in the target, and only when that is a browser."""
+    return target.strip().lower().startswith(("http://", "https://"))
+
 
 # Fast path (first tier). Pressing an ordinary text field by its element id
 # only moves focus, and one line typed into it by id cannot send, delete or
@@ -1823,6 +1910,11 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    # The screen alarms this question is about, by Alarm.key (command_text.py).
+    alarms: tuple[str, ...] = ()
+    # A step with effects (SafetyGate.has_effects), as assessed with what is
+    # under the pointer; None: not assessed.
+    effect: bool | None = None
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -1868,8 +1960,23 @@ class SafetyGate:
         confirmations: bool = True,
         platform: str | None = None,
         fast_path: bool = True,
+        target_app: str | None = None,
+        only_target_app: bool = False,
     ):
         self.fast_path = fast_path
+        # The app the user picked for this session (session.create
+        # `target_app`: a name or a bundle id), and whether a line known to
+        # act outside it is denied (`outside`). Without a target there is
+        # nothing to keep to.
+        self.target_app = target_app.strip() if isinstance(target_app, str) and target_app.strip() else None
+        self.only_target_app = bool(only_target_app and self.target_app)
+        # Screen text that reads like an order to the assistant
+        # (command_text.py, read_screen): the alarms waiting for an answer by
+        # Alarm.key, the ones the user said yes to in this task, and the
+        # texts already read.
+        self.alarms: dict[str, Alarm] = {}
+        self.answered: set[str] = set()
+        self._read: set[str] = set()
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
@@ -2187,13 +2294,17 @@ class SafetyGate:
         bundle id of the app the line goes to, when the brain knows it is
         still in front (None: unknown); only an editor app in EDITOR_APPS
         lets Return in a text area run without asking."""
+        why = self.outside(cmd)
+        if why is not None:
+            return Verdict("deny", why)
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
         if v is None and self.needs_risk_check(cmd, held):
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
-                return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
+                effect = self.has_effects(cmd, targets, held)
+                return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True, effect=effect)
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
@@ -2230,7 +2341,93 @@ class SafetyGate:
                 v = Verdict("confirm", floor, score, ms, backend)
             else:
                 v = Verdict("allow", "", score, ms, backend)
-        return v or Verdict("allow")
+        v = v or Verdict("allow")
+        v.effect = self.has_effects(cmd, targets, held)
+        return v
+
+    def read_screen(self, texts: Iterable[object]) -> list[Alarm]:
+        """Read screen text that goes to the model (element names and values,
+        an inspected element) for text shaped like an order to the assistant.
+        Returns the new alarms and keeps them until the user answers: the
+        next step with effects asks (`ordered_verdict`). Each text is read
+        once; a phrase already waiting, or already answered yes in this task,
+        is not a new alarm. Never the user's own words: only what an app
+        shows."""
+        room = MAX_PENDING_ALARMS - len(self.alarms)
+        if room <= 0:
+            return []  # enough to ask about; the texts are read after the answer
+        new = []
+        for alarm in find_alarms(texts, seen=self._read, limit=room):
+            if alarm.key not in self.alarms and alarm.key not in self.answered:
+                self.alarms[alarm.key] = alarm
+                new.append(alarm)
+        return new
+
+    def has_effects(self, cmd: Command, targets: Sequence[dict] = (), held: Iterable[str] = ()) -> bool:
+        """A step that does something beyond looking: it types, opens, drags,
+        presses a key that is not navigation (Return, Space, paste, any other
+        shortcut), presses the mouse button down, or presses or clicks
+        anything but a link, plain text, a text input or a button named for
+        looking around (LOOK_NAMES). A click with nothing known under it
+        counts. Scrolling, inspecting, moving, copying a picture, waiting,
+        moving focus and the navigation keys and SAFE_COMBOS do not."""
+        verb = cmd.verb
+        if verb in TEXT_VERBS or verb in ("open", "drag"):
+            return True
+        if verb in ("hold", "release") and cmd.args.get("key") == "mouse":
+            return True  # a button fires on the release (needs_risk_check)
+        if verb == "release":
+            return cmd.args.get("key") == "all" and self.mouse_held(held)
+        if verb in ("press", "hold"):
+            keys = self.keys_down(cmd, held)
+            # Shift alone changes nothing here: Shift+Tab and Shift+arrows
+            # move and select, Shift+Return is still Return.
+            return not (keys - {"shift"} <= SAFE_KEYS | (MODIFIER_KEYS if verb == "hold" else set())) and (
+                keys not in self.safe_combos
+            )
+        if verb in ("click", "double", "el_press"):
+            els = self._elements(cmd, targets)
+            return not els or not all(looks_only(el) for el in els)
+        return False
+
+    def asks_about_text(self, v: Verdict) -> Verdict:
+        """`v` as a question that quotes the first alarm waiting and counts
+        the rest; a reason it already asked for is kept in front. Never
+        called on a deny."""
+        waiting = list(self.alarms.values())
+        why = waiting[0].reason
+        if len(waiting) > 1:
+            why += f", and {len(waiting) - 1} more"
+        reason = f"{v.reason}; {why}" if v.action == "confirm" and v.reason else why
+        keys = tuple(a.key for a in waiting)
+        return Verdict("confirm", reason, v.risk, v.decision_ms, v.backend, alarms=keys)
+
+    def front(self) -> tuple[str | None, str | None]:
+        """The name and bundle id of the app in front, when keys and clicks
+        follow it and the host knows it; (None, None) otherwise. This gate
+        is told nothing; the server's reads the client's last report."""
+        return None, None
+
+    def outside(self, cmd: Command) -> str | None:
+        """Why this line would act outside the target app in one-app mode,
+        or None. Only what is known counts: an unknown front app denies
+        nothing (Private mode and Background post keys to the target's
+        process, and the client names no other app there). Scrolling, moving
+        the pointer and letting go are never outside."""
+        if not self.only_target_app or self.target_app is None:
+            return None
+        target = self.target_app
+        if cmd.verb == "open":
+            text = str(cmd.args.get("text") or "")
+            if app_key(text) == app_key(target) or web_link(text):
+                return None
+            return f'this session only acts in {target}: open reaches only "{target}" or an http(s) link'
+        if cmd.verb not in FRONT_VERBS:
+            return None
+        name, bundle = self.front()
+        if not name or app_key(target) in {app_key(x) for x in (name, bundle) if x}:
+            return None
+        return f'this session only acts in {target}, and {name} is in front: open "{target}" first'
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
@@ -2242,6 +2439,15 @@ class SafetyGate:
         # cmd+delete` even when both were assessed at once (public #332).
         # Holding a key does not ask by itself. With confirmations off,
         # only quit and close shortcuts ask; deny rules still hold.
+        if cmd.verb in ("click", "double") and v.effect is not None:
+            effect = v.effect  # what is under the pointer is known to assess() only
+        else:
+            effect = self.has_effects(cmd)  # with the keys held now
+        alarms = v.alarms
+        why = self.outside(cmd)
+        if why is not None and v.action != "deny":
+            # The app in front now, not when the line was assessed.
+            return Verdict("deny", why, v.risk, v.decision_ms, v.backend)
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
@@ -2256,12 +2462,22 @@ class SafetyGate:
             v = Verdict(
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
+        if v.action != "deny" and effect and self.alarms and not alarms:
+            # Text on screen read like an order to the assistant: this step
+            # asks, whatever the rules and the risk check said. `alarms`
+            # marks a verdict that already says so (ordering twice).
+            v = self.asks_about_text(v)
+            alarms = v.alarms
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
-                return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
-            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
+                v = Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
+            else:
+                v = Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
+        v.effect = effect
+        if v.action != "deny":
+            v.alarms = alarms
         return v
 
     def line_check(self, cmd: Command) -> Verdict | None:
@@ -2330,6 +2546,11 @@ class SafetyGate:
                     ok = False
             if ok:
                 v.action, v.reason = "allow", v.reason + " (confirmed by user)"
+                for key in v.alarms:
+                    # One yes answers those alarms: the same phrase does
+                    # not ask again in this task, another one does.
+                    if self.alarms.pop(key, None) is not None:
+                        self.answered.add(key)
             else:
                 v.action, v.reason = "deny", v.reason + " (not confirmed)"
         if v.action != "deny":
