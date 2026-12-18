@@ -80,6 +80,16 @@ def test_a_wrong_or_failed_download_never_looks_installed(files):
     assert not local_speech.installed(SPEC) and not list(local_speech.model_dir(SPEC).glob("*.part"))
 
 
+def test_an_oversized_download_is_rejected(files):
+    oversized = {**files, "a.onnx": b"x" * 5001}
+
+    with pytest.raises(local_speech.LocalSpeechError, match="not the expected"):
+        local_speech.install(SPEC, http=web(oversized))
+
+    assert not local_speech.installed(SPEC)
+    assert not list(local_speech.model_dir(SPEC).glob("*.part"))
+
+
 def test_install_reuses_a_verified_copy(files, tmp_path):
     other = tmp_path / "other"
     (other / "tiny/onnx").mkdir(parents=True)
