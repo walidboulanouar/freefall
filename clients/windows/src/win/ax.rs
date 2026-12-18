@@ -1,7 +1,8 @@
 //! UI Automation on the bound target only: ElementFromHandleBuildCache on each
-//! of the target's top-level windows with one cache request (control view,
-//! subtree), then `uia::to_ax`. Field values are read afterwards for plain
-//! text fields only; a password field, and anything under one, is never read.
+//! of the target's top-level windows followed by a bounded control-view walk
+//! (one element cached per step), then `uia::to_ax`. Field values are read
+//! afterwards for plain text fields only; a password field, and anything under
+//! one, is never read.
 //!
 //! A Store app is read from its CoreWindow (winlist::owner), never from the
 //! frame host that draws every Store app.
@@ -13,6 +14,8 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
+use std::time::{Duration, Instant};
+
 use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
@@ -20,11 +23,11 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
-    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, TreeScope_Element,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
+    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_WindowIsModalPropertyId,
 };
 use windows::core::BSTR;
@@ -48,9 +51,12 @@ const _: () = {
     assert!(UIA_IsDialogPropertyId.0 == property::IS_DIALOG);
 };
 
-/// Bounds of one read, so a huge app cannot stall the session.
+/// Bounds of one read, so a huge app (e.g. a virtualized list with 100k+ rows)
+/// cannot stall the session before limits are checked.
 const MAX_NODES: usize = 3000;
 const MAX_DEPTH: usize = 40;
+const MAX_SIBLINGS: usize = 60;
+const READ_BUDGET: Duration = Duration::from_millis(250);
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
@@ -70,6 +76,7 @@ pub struct WinAx {
     /// Background mode (#747): focus-stealing UIA actions are refused.
     background: bool,
     uia: IUIAutomation,
+    walker: IUIAutomationTreeWalker,
     cache: IUIAutomationCacheRequest,
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
@@ -82,6 +89,7 @@ impl WinAx {
         unsafe {
             let uia: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
+            let walker = uia.ControlViewWalker().map_err(err("control view walker"))?;
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
@@ -90,13 +98,14 @@ impl WinAx {
                 // An older system refuses IsDialog: the others still tell a dialog.
                 let _ = cache.AddProperty(UIA_PROPERTY_ID(id));
             }
-            cache.SetTreeScope(TreeScope_Subtree).map_err(err("tree scope"))?;
-            cache
-                .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
-                .map_err(err("tree filter"))?;
+            // Cache one element at a time and traverse via ControlViewWalker so
+            // huge virtualized lists cannot stall inside TreeScope_Subtree before
+            // node, sibling, or time limits run.
+            cache.SetTreeScope(TreeScope_Element).map_err(err("tree scope"))?;
             Ok(WinAx {
                 background,
                 uia,
+                walker,
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
@@ -105,7 +114,13 @@ impl WinAx {
     }
 
     /// One cached element to the pure struct; its value read only when allowed.
-    fn read(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> Result<UiaElement, String> {
+    fn read(
+        &mut self,
+        e: &IUIAutomationElement,
+        under_password: bool,
+        depth: usize,
+        deadline: Instant,
+    ) -> Result<UiaElement, String> {
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
@@ -139,19 +154,20 @@ impl WinAx {
             {
                 out.value = Some(uia::clip_value(&v.to_string()));
             }
-            if depth < MAX_DEPTH
-                && self.store.len() < MAX_NODES
-                && let Ok(children) = e.GetCachedChildren()
-            {
-                let n = children.Length().unwrap_or(0);
-                for i in 0..n {
-                    if self.store.len() >= MAX_NODES {
+            if depth < MAX_DEPTH && self.store.len() < MAX_NODES && Instant::now() < deadline {
+                let mut next = self.walker.GetFirstChildElementBuildCache(e, &self.cache).ok();
+                let mut seen = 0usize;
+                while let Some(c) = next {
+                    if Instant::now() >= deadline {
                         break;
                     }
-                    if let Ok(c) = children.GetElement(i) {
-                        let child = self.read(&c, under_password || is_password, depth + 1)?;
-                        out.children.push(child);
+                    seen += 1;
+                    let child = self.read(&c, under_password || is_password, depth + 1, deadline)?;
+                    out.children.push(child);
+                    if seen >= MAX_SIBLINGS || self.store.len() >= MAX_NODES || Instant::now() >= deadline {
+                        break;
                     }
+                    next = self.walker.GetNextSiblingElementBuildCache(&c, &self.cache).ok();
                 }
             }
             Ok(out)
@@ -210,7 +226,11 @@ impl Accessibility for WinAx {
             .map(|(hwnd, _)| (hwnd, probe::class_name(probe::hwnd(hwnd))))
             .collect();
         let classes: Vec<(isize, &str)> = classes.iter().map(|(h, c)| (*h, c.as_str())).collect();
+        let deadline = Instant::now() + READ_BUDGET;
         for hwnd in winlist::ax_windows(&classes) {
+            if self.store.len() >= MAX_NODES || Instant::now() >= deadline {
+                break;
+            }
             // A Store app is read from its CoreWindow: the frame around it
             // belongs to the frame host, and to_ax drops other processes' nodes.
             let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
@@ -222,7 +242,7 @@ impl Accessibility for WinAx {
                 Ok(r) => r,
                 Err(_) => continue, // closed between the list and the read
             };
-            let mut e = self.read(&root, false, 0)?;
+            let mut e = self.read(&root, false, 0, deadline)?;
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }
