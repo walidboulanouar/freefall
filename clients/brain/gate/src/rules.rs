@@ -756,10 +756,18 @@ mod tests {
             "Invoke-CimMethod -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpPreference -MethodName Set",
             "wmic /namespace:\\\\root\\Microsoft\\Windows\\Defender path MSFT_MpPreference call Set",
             "sc stop WinDefend",
+            "sc stop \"WinDefend\"",
             "sc config WinDefend start= disabled",
+            "sc \\\\localhost stop WinDefend",
+            "sc \\\\localhost config \"WinDefend\" start= disabled",
             "Stop-Service WinDefend",
+            "Stop-Service -DisplayName \"Windows Defender Antivirus Service\"",
             "Set-Service -Name WinDefend -StartupType Disabled",
+            "spsv WinDefend",
             "net stop WinDefend",
+            "net stop \"WinDefend\"",
+            "net stop \"Windows Defender Antivirus Service\"",
+            "net1 stop WinDefend",
         ] {
             let v = win.rule_check(&typed(text), &[]).unwrap();
             assert_eq!(
