@@ -282,4 +282,29 @@ import Testing
         let key = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
         #expect(UserInputTap.observe(.keyDown, key, time: 1)?.x == nil)
     }
+
+    @Test func aLinkedAppBundleMatchesItsRunningCopy() throws {
+        // /Applications/Safari.app is a link to where the running Safari reports its bundle.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let real = dir.appendingPathComponent("Real/Safari.app"), link = dir.appendingPathComponent("Safari.app")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(Executor.sameBundle(link, real))
+        #expect(Executor.sameBundle(URL(fileURLWithPath: link.path + "/"), real))
+        #expect(!Executor.sameBundle(link, dir.appendingPathComponent("Real/Other.app")))
+    }
+
+    @Test func aRelativeLinkedAppBundleMatchesItsRunningCopy() throws {
+        // The real Safari link is relative: ../System/Cryptexes/App/System/Applications/Safari.app
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let apps = dir.appendingPathComponent("Applications"), real = dir.appendingPathComponent("System/Safari.app")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+        let link = apps.appendingPathComponent("Safari.app")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "../System/Safari.app")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(Executor.sameBundle(link, real))
+        #expect(Executor.bundlePath(link) == Executor.bundlePath(real))
+    }
 }
