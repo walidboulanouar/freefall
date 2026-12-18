@@ -10,38 +10,61 @@ import Testing
 @Suite struct SpokenReplyTests {
     static let reply = "I typed hello"
 
+    private final class FinishDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+        private let onFinish: () -> Void
+        init(_ onFinish: @escaping () -> Void) { self.onFinish = onFinish }
+        func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { onFinish() }
+        func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { onFinish() }
+    }
+
     /// Renders `u` and returns (frames, sample rate, peak 0...1).
     static func render(_ u: AVSpeechUtterance, to path: String?) async -> (frames: Int, rate: Double, peak: Float) {
         let synth = AVSpeechSynthesizer()
+        let lock = NSLock()
         var frames = 0, rate = 0.0
         var peak: Float = 0
         var file: AVAudioFile?
+        var delegate: FinishDelegate?
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             var finished = false
+            func complete() {
+                lock.lock()
+                let first = !finished
+                finished = true
+                lock.unlock()
+                if first { done.resume() }
+            }
+            // macOS 27.3 fires didFinish without emitting a trailing 0-frame PCM buffer.
+            let d = FinishDelegate(complete)
+            delegate = d
+            synth.delegate = d
             synth.write(u) { buffer in
-                guard !finished else { return }
-                guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
-                    finished = true  // an empty buffer marks the end
-                    done.resume()
+                lock.lock()
+                let already = finished
+                if !already, let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 {
+                    frames += Int(pcm.frameLength)
+                    rate = pcm.format.sampleRate
+                    if let ch = pcm.floatChannelData?[0] {
+                        for i in 0..<Int(pcm.frameLength) { peak = max(peak, abs(ch[i])) }
+                    } else if let ch = pcm.int16ChannelData?[0] {
+                        for i in 0..<Int(pcm.frameLength) { peak = max(peak, abs(Float(ch[i]) / 32768)) }
+                    }
+                    if let path {
+                        if file == nil {
+                            file = try? AVAudioFile(forWriting: URL(fileURLWithPath: path), settings: pcm.format.settings,
+                                                    commonFormat: pcm.format.commonFormat, interleaved: pcm.format.isInterleaved)
+                        }
+                        try? file?.write(from: pcm)
+                    }
+                    lock.unlock()
                     return
                 }
-                frames += Int(pcm.frameLength)
-                rate = pcm.format.sampleRate
-                if let ch = pcm.floatChannelData?[0] {
-                    for i in 0..<Int(pcm.frameLength) { peak = max(peak, abs(ch[i])) }
-                } else if let ch = pcm.int16ChannelData?[0] {
-                    for i in 0..<Int(pcm.frameLength) { peak = max(peak, abs(Float(ch[i]) / 32768)) }
-                }
-                if let path {
-                    if file == nil {
-                        file = try? AVAudioFile(forWriting: URL(fileURLWithPath: path), settings: pcm.format.settings,
-                                                commonFormat: pcm.format.commonFormat, interleaved: pcm.format.isInterleaved)
-                    }
-                    try? file?.write(from: pcm)
-                }
+                lock.unlock()
+                if !already { complete() }  // an empty buffer marks the end on older macOS
             }
         }
-        return (frames, rate, peak)
+        withExtendedLifetime((synth, delegate)) {}
+        return lock.withLock { (frames, rate, peak) }
     }
 
     @Test func onDeviceVoiceRendersTheReply() async throws {
