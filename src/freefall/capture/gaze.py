@@ -58,7 +58,8 @@ def tracker(source: str) -> Iterator[Callable[[], Point | None]]:
             return beam_point(state.user_state())
 
         yield read_beam
-    elif source == "udp":
+    elif source in ("fovea", "udp"):
+        # Fovea Gaze sends the same local datagrams as other UDP adapters.
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.bind(("127.0.0.1", 8766))
             sock.setblocking(False)

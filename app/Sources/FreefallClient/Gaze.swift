@@ -2,12 +2,13 @@ import Foundation
 import FreefallCore
 
 public enum GazeSource: String, CaseIterable {
-    case off, beam, udp
+    case off, beam, fovea, udp
 
     public var title: String {
         switch self {
         case .off: return "Off"
         case .beam: return "Beam Eye Tracker"
+        case .fovea: return "Fovea Gaze"
         case .udp: return "Local UDP"
         }
     }
@@ -16,8 +17,16 @@ public enum GazeSource: String, CaseIterable {
         switch self {
         case .off: return ""
         case .beam: return "Open Beam 2.6.12 or later and calibrate it. Run make beam once if the SDK is missing."
+        case .fovea: return "Calibrate in Fovea Gaze and turn on Local Gaze Output (UDP). You can leave its halo off."
         case .udp: return "Send [Unix seconds, x, y] in global screen points to 127.0.0.1 on UDP port 8766."
         }
+    }
+
+    var waiting: String {
+        if self == .fovea {
+            return "Waiting for gaze in the shared area. Check Local Gaze Output (UDP) in Fovea Gaze."
+        }
+        return "Waiting for a reliable gaze point in the shared area"
     }
 }
 
@@ -153,8 +162,7 @@ extension ClientSession {
         } else {
             gazePreview?.hide()
         }
-        let status = reader.failure ?? (pixel != nil ? "Sharing gaze on the captured screen" :
-            "Waiting for a reliable gaze point in the shared area")
+        let status = reader.failure ?? (pixel != nil ? "Sharing gaze on the captured screen" : config.gazeSource.waiting)
         if lastGazeStatus != status {
             lastGazeStatus = status
             events.gazeStatus(status)

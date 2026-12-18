@@ -31,7 +31,7 @@ enum Connect {
         cfg.capture.cropToTarget = !args.flags.contains("full-display")
         cfg.captureEnabled = !args.flags.contains("no-capture")
         guard let gaze = GazeSource(rawValue: args.options["gaze"] ?? "off"), !args.flags.contains("gaze") else {
-            fail("--gaze takes off, beam or udp")
+            fail("--gaze takes off, beam, fovea or udp")
         }
         cfg.gazeSource = gaze
         guard let radius = Int(args.options["gaze-radius"] ?? "16"), GazeRing.radii.contains(radius),

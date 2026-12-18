@@ -25,9 +25,10 @@ import Testing
         #expect(status.contains("Update"))
     }
 
-    @MainActor @Test func gazeCoexistsWithDrawingAndRequiresCapture() {
+    @MainActor @Test(arguments: [GazeSource.beam, .fovea, .udp])
+    func gazeCoexistsWithDrawingAndRequiresCapture(_ source: GazeSource) {
         var cfg = SessionConfig()
-        cfg.gazeSource = .udp
+        cfg.gazeSource = source
         let caps = ClientSession(config: cfg, overlay: OverlayController()).capabilities
         #expect(caps.contains("gaze") && caps.contains("draw") && caps.contains("draw.visible"))
         cfg.captureEnabled = false

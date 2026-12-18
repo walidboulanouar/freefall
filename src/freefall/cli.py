@@ -1672,7 +1672,9 @@ def build_parser() -> argparse.ArgumentParser:
         action=_TextAction,
         help="task text; give it once per task for a task list, run one after another",
     )
-    r.add_argument("--gaze", choices=["beam", "udp"], help="mark your gaze on planner screenshots (off by default)")
+    r.add_argument(
+        "--gaze", choices=["beam", "fovea", "udp"], help="mark your gaze on planner screenshots (off by default)"
+    )
     r.add_argument(
         "--gaze-radius",
         type=int,

@@ -4,6 +4,7 @@ import asyncio
 import json
 from io import BytesIO
 from types import SimpleNamespace as Obj
+from unittest.mock import patch
 
 import pytest
 from PIL import Image, ImageDraw
@@ -11,7 +12,8 @@ from PIL import Image, ImageDraw
 from freefall.act.ax import AXElement
 from freefall.brain.gaze import GAZE_HINT, GazeCircle, mark_gaze
 from freefall.capture.gate import encode_jpeg
-from freefall.capture.gaze import beam_point, udp_point
+from freefall.capture.gaze import beam_point, tracker, udp_point
+from freefall.cli import build_parser
 from freefall.config import Config
 from freefall.live.agent import LiveAgent
 from freefall.live.fake import FakeLiveBackend
@@ -50,6 +52,25 @@ def test_local_datagrams_expire_and_reject_invalid_values():
         b"\xff",
     ]:
         assert udp_point(packet, 10.1) is None
+
+
+@pytest.mark.parametrize("source", ["fovea", "udp"])
+def test_local_tracker_follows_the_latest_point_and_clears_on_loss(source):
+    args = build_parser().parse_args(["run", "--gaze", source, "--text", "Describe this"])
+    with patch("freefall.capture.gaze.socket.socket") as socket, patch("freefall.capture.gaze.time") as clock:
+        sock = socket.return_value.__enter__.return_value
+        clock.time.return_value = 10.25
+        with tracker(args.gaze) as read:
+            sock.bind.assert_called_once_with(("127.0.0.1", 8766))
+            sock.setblocking.assert_called_once_with(False)
+            sock.recv.side_effect = [b"[10,40,80]", b"[10.2,-100.5,72]", BlockingIOError]
+            assert read() == (-100.5, 72)
+            sock.recv.side_effect = [b"[]", BlockingIOError]
+            assert read() is None
+            sock.recv.side_effect = [b"[10.25,120,60]", BlockingIOError, BlockingIOError]
+            assert read() == (120, 60)
+            clock.time.return_value = 10.51
+            assert read() is None
 
 
 JPEG = encode_jpeg(Image.new("RGB", (240, 120), "white"))
