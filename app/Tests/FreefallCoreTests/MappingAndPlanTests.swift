@@ -93,6 +93,28 @@ import Testing
         #expect(e.map { $0.text?.utf16.count ?? 0 } == [20, 2])
     }
 
+    @Test func oversizedGraphemesStayWithinTheUnicodeEventLimit() throws {
+        let marks = String(repeating: "\u{0301}", count: 40)
+        let joined = String(repeating: "😀\u{200D}", count: 7) + "😀"
+        for text in ["a" + marks, "prefix" + joined + "tail", joined + "\r\n" + "e\u{0301}"] {
+            var held = HeldState()
+            let events = try EventPlanner.plan(.type(text: text), mapping: nil, held: &held)
+            let chunks = events.compactMap(\.text)
+            #expect(chunks.count == events.count)
+            #expect(chunks.allSatisfy { (1...EventPlanner.typeChunk).contains($0.utf16.count) })
+            #expect(Array(chunks.joined().utf16) == Array(text.utf16))
+        }
+    }
+
+    @Test func fittingGraphemesMoveIntactToTheNextEvent() throws {
+        let prefix = String(repeating: "x", count: 19)
+        for suffix in ["e\u{0301}", "\r\n", "👩‍💻"] {
+            var held = HeldState()
+            let events = try EventPlanner.plan(.type(text: prefix + suffix), mapping: nil, held: &held)
+            #expect(events.compactMap(\.text) == [prefix, suffix])
+        }
+    }
+
     @Test func scrollDirection() throws {
         var held = HeldState()
         let m = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))
