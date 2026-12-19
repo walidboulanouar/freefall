@@ -19,6 +19,7 @@ APP_RUN = ROOT / "clients/linux/packaging/AppRun"
 PYTHON = """#!/bin/sh
 case "$*" in
   *ctypes*) [ -n "${TEST_PIPEWIRE:-}" ] ;;
+  "-I -m freefall.cli mcp"*) printf '%s\\n' "$@" > "$TEST_DIR/mcp.args"; cat ;;
   *freefall.cli*) touch "$TEST_DIR/brain.started" ;;
   *) exit 1 ;;
 esac
@@ -86,6 +87,22 @@ def test_a_client_built_without_pipewire_is_not_checked(appdir):
 def test_the_brain_alone_does_not_need_libpipewire(appdir):
     done = run(appdir, "brain")
     assert done.returncode == 0 and (appdir / "brain.started").exists()
+
+
+@pytest.mark.parametrize("args", [(), ("--help",), ("--http", "127.0.0.1:8766")])
+def test_mcp_uses_bundled_python_without_the_desktop_client(appdir, args):
+    request = '{"jsonrpc":"2.0","id":"测试","method":"ping"}\n'.encode("utf-8")
+    done = subprocess.run(
+        [appdir / "AppRun", "mcp", *args],
+        env={"PATH": os.environ["PATH"], "TEST_DIR": str(appdir)},
+        input=request,
+        capture_output=True,
+        timeout=10,
+    )
+    assert done.returncode == 0, done.stderr
+    assert (appdir / "mcp.args").read_text(encoding="utf-8").splitlines() == ["-I", "-m", "freefall.cli", "mcp", *args]
+    assert done.stdout == request
+    assert not (appdir / "client.started").exists() and not (appdir / "brain.started").exists()
 
 
 def test_the_build_marks_a_pipewire_client():
