@@ -51,6 +51,46 @@ def test_macos_prompt_and_the_fallback_to_the_brains_own_os(monkeypatch):
     assert "0-1000 grid" in system_prompt("norm1000", platform="windows")
 
 
+@pytest.mark.parametrize(
+    ("host", "want"),
+    [("win32", "windows"), ("linux", "linux"), ("linux2", "linux"), ("darwin", "macos")],
+)
+def test_own_platform_is_the_host_os(monkeypatch, host, want):
+    monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform=host))
+    assert platforms.own_platform() == want
+
+
+def test_local_run_uses_the_host_platform(monkeypatch, tmp_path):
+    from freefall import cli
+    from freefall.brain import Brain
+    from freefall.providers.fake import FakeProvider
+    from test_voice_local import _fake_capture
+
+    as_brain_host(monkeypatch, "linux")
+    _fake_capture(monkeypatch)
+    provider = FakeProvider(script=['note "sample"\n', 'done "ok"\n'])
+    monkeypatch.setattr("freefall.providers.get_provider", lambda *_: provider)
+    cfg = cli.Config(
+        provider="fake:scripted",
+        decider="fake",
+        data_dir=str(tmp_path),
+        runs_dir=str(tmp_path / "runs"),
+        max_turns=1,
+    )
+    monkeypatch.setattr(cli, "load_config", lambda *_: cfg)
+    seen = {}
+    original = Brain.run
+
+    async def record(self, task):
+        seen["gate"] = self.gate.platform
+        seen["brain"] = self.cfg.platform
+        return await original(self, task)
+
+    monkeypatch.setattr(Brain, "run", record)
+    assert cli.main(["run", "--text", "hello", "--no-tap"]) == 0
+    assert seen == {"gate": "linux", "brain": "linux"}
+
+
 def test_session_create_reads_the_platform(monkeypatch):
     async def create(**extra):
         s = Session(Config(provider="fake", decider="fake"))

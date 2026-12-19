@@ -19,6 +19,13 @@ def local_platform() -> str:
     return "windows" if sys.platform == "win32" else "macos"
 
 
+def own_platform() -> str:
+    """The OS of the computer this brain itself drives (a clientless local run)."""
+    if sys.platform == "win32":
+        return "windows"
+    return "linux" if sys.platform.startswith("linux") else "macos"
+
+
 def resolve_platform(platform: str | None) -> str:
     if platform is None:
         return local_platform()

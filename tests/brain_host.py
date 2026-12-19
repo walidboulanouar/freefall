@@ -2,11 +2,11 @@
 
 A client only talks to a brain on its own machine (loopback), so a macOS
 client's gate always reads key names like a Mac brain and a Windows client's
-like a Windows brain. Two things in the brain follow the machine it runs on:
-its own OS (platforms.local_platform, the default when a client names none)
-and key names (act/keys.py reads "delete" as forward delete on Windows). Gate
-and hold tests set both with `as_brain_host`, so a macOS shortcut test checks
-the same thing on a Mac, Linux and Windows runner (tests/conftest.py checks it).
+like a Windows brain. The brain follows the machine it runs on for its own OS (platforms.own_platform
+for a local run and the client-default platforms.local_platform) and key names
+(act/keys.py reads "delete" as forward delete on Windows). Gate and hold tests
+set both with `as_brain_host`, so a macOS shortcut test checks the same thing
+on a Mac, Linux and Windows runner (tests/conftest.py checks it).
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ def as_brain_host(monkeypatch, platform: str) -> None:
     own = "windows" if name == "win32" else "macos"  # as platforms.local_platform decides
     monkeypatch.setattr(keys, "sys", types.SimpleNamespace(platform=name))
     monkeypatch.setattr(platforms, "local_platform", lambda: own)
+    monkeypatch.setattr(platforms, "own_platform", lambda: platform)
     monkeypatch.setattr(prompt, "local_platform", lambda: own)  # imported by name there
 
 
