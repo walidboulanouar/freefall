@@ -34,6 +34,25 @@ def test_permanent_delete_confirms_before_the_decider(combo):
     assert not decider.calls
 
 
+@pytest.mark.cross_platform_client
+def test_permanent_delete_uses_the_client_platform_not_the_brain_host(monkeypatch):
+    # A Windows client can connect to a brain on another OS. The planner is
+    # told the Windows key names, even though the brain is not on Windows.
+    monkeypatch.setattr(keys.sys, "platform", "linux")
+    monkeypatch.setattr("brain_host.HOST", "macos")
+    g = gate.SafetyGate(mode="off", platform="windows")
+    assert g.rule_check(parse_line("press shift+delete")).action == "confirm"
+    assert gate.SafetyGate(mode="off", platform="macos").rule_check(parse_line("press shift+delete")) is None
+
+
+def test_forward_delete_alias_keeps_macos_backspace(monkeypatch):
+    monkeypatch.setattr(keys.sys, "platform", "darwin")
+    monkeypatch.setattr("brain_host.HOST", "macos")
+    cmd = parse_line("press shift+delete")
+    assert cmd.args["keys"] == ["shift", "delete"]
+    assert gate.SafetyGate(mode="off", platform="macos").rule_check(cmd) is None
+
+
 @pytest.mark.parametrize("combo", ["win+l", "win+r", "rightwin+r", "win+shift+r", "ctrl+win+l"])
 def test_lock_and_run_always_confirm(combo):
     # Win+R opens the Run box (it starts any command typed into it); Win+L
