@@ -1130,21 +1130,33 @@ class Session:
         self.mode = mode or self.mode
         try:
             b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
+            t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+            if self.telemetry:
+                self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
+            if user:
+                self.user_tasks.add(t.id)
+            self.stopped.discard(t.id)
+            self.asked.discard(t.id)
+            self.current = t.id
+            if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
+                b.recording = Recording(t.title, self.target_app)
+
+            async def run_plan():
+                try:
+                    return await self.plan(b, t, routine)
+                finally:
+                    self._restore_mode(previous)
+
+            self.job = asyncio.create_task(run_plan())
         except Exception:
             self.mode = previous
             raise
-        t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
-        if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
-        if user:
-            self.user_tasks.add(t.id)
-        self.stopped.discard(t.id)
-        self.asked.discard(t.id)
-        self.current = t.id
-        if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
-            b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
+
+    def _restore_mode(self, previous: str) -> None:
+        """Restore the app's mode after a task that ran in a per-task mode."""
+        # Revoking Drive consent during a task sets dry-run; never restore drive.
+        self.mode = "dry-run" if previous == "drive" and not self.consent else previous
 
     def note_frames_held(self, reason):
         """client.state's frames_held: a short reason while the client holds
@@ -1327,16 +1339,28 @@ class Session:
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
+        previous = self.mode
         self.mode = mode or self.mode
-        t = self.tasks.add(text, activate=True)
-        if user:
-            self.user_tasks.add(t.id)
-        if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
-        self.stopped.discard(t.id)
-        self.asked.discard(t.id)
-        self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        try:
+            t = self.tasks.add(text, activate=True)
+            if user:
+                self.user_tasks.add(t.id)
+            if self.telemetry:
+                self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
+            self.stopped.discard(t.id)
+            self.asked.discard(t.id)
+            self.current = t.id
+
+            async def run_instant_job():
+                try:
+                    return await self.run_instant(t, intent, decider)
+                finally:
+                    self._restore_mode(previous)
+
+            self.job = asyncio.create_task(run_instant_job())
+        except Exception:
+            self.mode = previous
+            raise
         return self.describe(t)
 
     def pointer_px(self, frame):
