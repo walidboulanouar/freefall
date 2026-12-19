@@ -49,6 +49,11 @@ def _clear_keys(monkeypatch):
         "OPENROUTER_API_KEY",
         "DEEPSEEK_API_KEY",
         "TYPESAFE_API_KEY",
+        # Amazon Bedrock: its API key, or AWS credentials to sign with.
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
     ):
         monkeypatch.delenv(name, raising=False)
 

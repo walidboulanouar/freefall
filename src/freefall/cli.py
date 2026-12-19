@@ -158,7 +158,7 @@ def _key_vendor(spec: str) -> str | None:
 
 def _vendor_has_key(cfg: Config, spec: str) -> bool:
     key_vendor = _key_vendor(spec)
-    return key_vendor is None or cfg.api_key(key_vendor) is not None
+    return key_vendor is None or cfg.has_credentials(key_vendor)
 
 
 # ---------------------------------------------------------------------- doctor
@@ -384,7 +384,17 @@ KEY_ENV_FOR = {
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
+    # Or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY to sign with (providers/bedrock.py).
+    "bedrock": "AWS_BEARER_TOKEN_BEDROCK",
 }
+
+
+def _sigv4_alternative(vendor: str | None) -> str:
+    """The second way into Amazon Bedrock, for a "needs <key>" message."""
+    if vendor != "bedrock":
+        return ""
+    return " Or set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (and AWS_SESSION_TOKEN for temporary credentials) to sign with them."
+
 
 # Freefall.app: provider names in Settings -> brain vendor. Keys live in the
 # login Keychain (service ai.freefall.app, account = env var name) and reach
@@ -591,6 +601,7 @@ def _model_fixes(
         alt = next((DEFAULT_PING_MODELS[v] for v in DEFAULT_PING_MODELS if v in key_vendors), None)
         hint = f", or use a model you have a key for: --provider {alt}" if alt else ""
         fix = f"The configured model {cfg.provider} needs {env}, which is not set. Set {env} in your environment{hint}."
+        fix += _sigv4_alternative(key_vendor)
         app_name = app[0]
         if app_name and APP_PROVIDERS.get(app_name.lower()) != key_vendor:
             fix += f" This is only for a brain you start in this terminal: Freefall.app uses {app_name}."
@@ -797,13 +808,19 @@ def cmd_doctor(args) -> int:
         "openrouter",
         "deepseek",
         "vercel",
+        "bedrock",
         "openai-compatible",
         "typesafe",
         "deepgram",
     ):
-        src = cfg.api_key_source(vendor)
-        status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
+        src = cfg.credentials_source(vendor)
+        envs = list(cfg.key_envs.get(vendor, []))
+        status = f"found in ${src}" if src else "missing (" + " | ".join(envs) + ")"
         print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
+        if vendor == "bedrock" and not src:
+            # A line of its own: at 40 columns a 21-character name does not fit
+            # after the 20-column indent of the line above.
+            print_report("or sign with AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY", first="    ", rest="    ")
     print("\nLocal OpenAI-compatible servers:")
     local = asyncio.run(_local_servers(cfg))
     for vendor, status in local:
@@ -847,7 +864,7 @@ def cmd_doctor(args) -> int:
     print_report("Agent CLIs signed in on this Mac (their own status command only):")
     for line in agent_accounts_check():
         print_report(line, first="  ", rest="    ")
-    keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
+    keys = {v for v in KEY_ENV_FOR if cfg.has_credentials(v)}
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
@@ -1733,18 +1750,18 @@ def serve_notes(cfg: Config) -> list[str]:
             notes.append(
                 f"model {cfg.provider} needs {env}, which is not set. Tasks will fail until you add "
                 f"{env} to your user environment variables and restart both the brain and Freefall, "
-                "or pick another model."
+                "or pick another model." + _sigv4_alternative(key_vendor)
             )
         else:
             note = (
                 f"model {cfg.provider} needs {env}, which is not set: tasks will fail until you export "
-                f"{env}=... before starting this brain, or pick another model."
+                f"{env}=... before starting this brain, or pick another model." + _sigv4_alternative(key_vendor)
             )
             if sys.platform == "darwin":
                 note += " Keys saved in Freefall.app reach only the brain the app starts"
             notes.append(note)
     elif key_vendor is not None:
-        src = cfg.api_key_source(key_vendor)
+        src = cfg.credentials_source(key_vendor)
         supplied = set(filter(None, (from_app or "").split(",")))
         where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
         notes.append(f"model {cfg.provider} uses {src}, {where}")

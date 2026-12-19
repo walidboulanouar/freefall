@@ -388,6 +388,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `openai:<model>` | OpenAI Responses API, streamed |
 | `openai-realtime:<model>` | OpenAI Realtime over WebSocket |
 | `anthropic:<model>` | Anthropic Messages API, streamed |
+| `bedrock:<model>` | Claude in Amazon Bedrock (the Messages API on `bedrock-mantle`), streamed, e.g. `bedrock:anthropic.claude-sonnet-5-5`. See [Amazon Bedrock](#amazon-bedrock) |
 | `gemini:<model>` | Google Gemini, streamed |
 | `gemini-live:<model>` | Gemini Live API (audio and frames in) |
 | `gemini-computer-use:<model>` | Gemini Computer Use, actions converted to commands |
@@ -416,6 +417,23 @@ In the app, download and pick one in Settings > Voice. From the command line: `f
 To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
 
 Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
+
+### Amazon Bedrock
+
+`bedrock:<model>` runs Claude in your AWS account through Claude in Amazon Bedrock: the same Messages API request as `anthropic:`, sent to `https://bedrock-mantle.<region>.api.aws/anthropic/v1/messages`. Model IDs carry Bedrock's `anthropic.` prefix, for example `bedrock:anthropic.claude-sonnet-5-5` or `bedrock:anthropic.claude-haiku-5-5`. Turn on access to the model in the Amazon Bedrock console first.
+
+- **Region:** `AWS_REGION` (or `AWS_DEFAULT_REGION`), for example `us-east-1`. There is no default, because the region decides where your screen frames go.
+- **Credentials**, the first one set: `AWS_BEARER_TOKEN_BEDROCK` (an Amazon Bedrock API key, sent in the `x-api-key` header, as in AWS's examples for this endpoint), or `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` for temporary credentials), which sign each request with AWS Signature Version 4. Freefall does not use the AWS SDK, so it does not read profiles or SSO itself; export them first with `eval "$(aws configure export-credentials --profile <name> --format env)"`. Temporary credentials expire and are not refreshed while Freefall runs: export them again and restart `freefall serve`. The IAM identity needs `bedrock-mantle:CreateInference` (and `bedrock-mantle:CallWithBearerToken` for an API key).
+- **Endpoint:** `[base_urls] bedrock = "https://..."` in `~/.config/freefall/config.toml` or `FREEFALL_BEDROCK_BASE_URL` replaces it, for example with a VPC endpoint of `bedrock-mantle` (not the `bedrock-runtime` endpoint). Signed requests still use `AWS_REGION` and always sign for the service `bedrock-mantle`.
+
+```bash
+export AWS_REGION=us-east-1
+eval "$(aws configure export-credentials --profile my-profile --format env)"   # or: export AWS_BEARER_TOKEN_BEDROCK=...
+freefall doctor --ping --ping-spec bedrock:anthropic.claude-haiku-5-5
+freefall run --provider bedrock:anthropic.claude-sonnet-5-5 --text "open the Downloads folder"
+```
+
+Claude Fable 5.2 and Claude Mythos 5.2 are served only on Bedrock's `bedrock-runtime` endpoint, which `bedrock:` does not target. Freefall.app does not list Bedrock in Settings > Models yet: use it from the command line or with `freefall serve`.
 
 Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `freefall doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `FREEFALL_DEXTER_KEY` (Freefall); `ws://` to another host is refused unless `FREEFALL_DEXTER_ALLOW_CLEARTEXT=1`.
 
@@ -507,7 +525,7 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 
 | Who gets it | What | How often |
 |---|---|---|
-| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
+| Your model (OpenRouter, OpenAI, Anthropic, Amazon Bedrock, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |

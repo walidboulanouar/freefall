@@ -133,11 +133,15 @@ async def sse_json(
     timing: StreamTiming | None = None,
     base_url: str = "",
     model_spec: str = "",
+    content: bytes | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """POST `payload` and yield each SSE `data:` JSON object as it arrives.
-    `model_spec` ("ollama:qwen2.5vl:7b") is named when the server answers 404."""
+    `model_spec` ("ollama:qwen2.5vl:7b") is named when the server answers 404.
+    `content`: the body already encoded, sent as is instead of `payload`
+    (a signed request must send exactly the bytes that were signed)."""
     c = client(base_url or _origin(url))
-    async with c.stream("POST", url, headers=headers, json=payload) as resp:
+    send: dict[str, Any] = {"json": payload} if content is None else {"content": content}
+    async with c.stream("POST", url, headers=headers, **send) as resp:
         if timing:
             timing.mark_headers()
         if resp.status_code >= 400:

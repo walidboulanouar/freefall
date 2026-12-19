@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import AsyncIterator, Sequence
+from typing import Any, AsyncIterator, Sequence
 
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
@@ -34,6 +34,9 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
 class AnthropicProvider:
     supports_images = True
     supports_audio_in = False
+    # Who serves the Messages API, in errors. Subclasses that serve it
+    # elsewhere (providers/bedrock.py) change this and _events.
+    label = "Anthropic"
 
     def __init__(self, model: str, api_key: str | None, base_url: str):
         self.model = model
@@ -41,6 +44,22 @@ class AnthropicProvider:
         self._key = api_key
         self.base_url = base_url
         self.timing = StreamTiming()
+
+    def _require_credentials(self) -> None:
+        if not self._key:
+            raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
+
+    def _events(self, payload: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+        """POST the Messages request and yield its stream events."""
+        headers = {"x-api-key": self._key or "", "anthropic-version": API_VERSION, "content-type": "application/json"}
+        return sse_json(
+            f"{self.base_url}/messages",
+            headers=headers,
+            payload=payload,
+            timing=self.timing,
+            base_url=self.base_url,
+            model_spec=self.name,
+        )
 
     async def stream(
         self,
@@ -50,29 +69,20 @@ class AnthropicProvider:
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
-        if not self._key:
-            raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
+        self._require_credentials()
         self.timing = StreamTiming()
-        headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
         payload = build_payload(self.model, messages, images, max_tokens)
-        async for ev in sse_json(
-            f"{self.base_url}/messages",
-            headers=headers,
-            payload=payload,
-            timing=self.timing,
-            base_url=self.base_url,
-            model_spec=self.name,
-        ):
+        async for ev in self._events(payload):
             kind = ev.get("type")
             if kind == "content_block_delta":
                 delta = ev.get("delta")
                 if not isinstance(delta, dict):
-                    raise ProviderError("Anthropic sent an invalid content block delta")
+                    raise ProviderError(f"{self.label} sent an invalid content block delta")
                 if delta.get("type") != "text_delta":
                     continue
                 text = delta.get("text")
                 if not isinstance(text, str):
-                    raise ProviderError("Anthropic sent an invalid content block delta")
+                    raise ProviderError(f"{self.label} sent an invalid content block delta")
                 if text:
                     self.timing.mark_token()
                     yield text
@@ -84,11 +94,11 @@ class AnthropicProvider:
                 if (ev.get("delta") or {}).get("stop_reason") == "max_tokens":
                     self.timing.truncated = True
             elif kind == "error":
-                raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
+                raise ProviderError(f"{self.label} error: {ev.get('error', {}).get('type', 'unknown')}")
             elif kind == "message_stop":
                 self.timing.mark_done()
                 return
-        raise ProviderError("Anthropic stream ended before message_stop")
+        raise ProviderError(f"{self.label} stream ended before message_stop")
 
 
 def create(model: str, config) -> AnthropicProvider:

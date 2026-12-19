@@ -222,6 +222,7 @@ VENDOR_NAMES = {
     "gemini": "Gemini",
     "deepseek": "DeepSeek",
     "vercel": "Vercel AI Gateway",
+    "bedrock": "Amazon Bedrock",
     "typesafe": "Typesafe",
 }
 
@@ -236,6 +237,8 @@ class MissingKey(ValueError):
         """`platform`: the client's, from session.create (the Mac app sends none)."""
         self.vendor, self.env = vendor, env
         name = VENDOR_NAMES.get(vendor, vendor)
+        # Amazon Bedrock has a second way in: sign with AWS credentials.
+        or_sign = " Or set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY." if vendor == "bedrock" else ""
         if os.environ.get("FREEFALL_APP_KEYS") is not None:
             # Freefall.app started this brain (cli.APP_KEYS_ENV) and strips
             # inherited keys from it: a variable would never reach it.
@@ -243,11 +246,15 @@ class MissingKey(ValueError):
         elif platform == "windows":
             # The Windows client has no settings screen. The brain keeps the
             # user's environment, and setx keeps the key for every later start.
-            super().__init__(f"No key for {name}. Run setx {env} <your key> in a terminal, then start Freefall again.")
+            super().__init__(
+                f"No key for {name}. Run setx {env} <your key> in a terminal, then start Freefall again.{or_sign}"
+            )
         elif platform == "linux":
-            super().__init__(f"No key for {name}. Run export {env}=<your key>, then start Freefall from that terminal.")
+            super().__init__(
+                f"No key for {name}. Run export {env}=<your key>, then start Freefall from that terminal.{or_sign}"
+            )
         else:
-            super().__init__(f"No key for {name}. Add it in Settings > Models, or export {env}=<your key>.")
+            super().__init__(f"No key for {name}. Add it in Settings > Models, or export {env}=<your key>.{or_sign}")
 
 
 SCRIPTED_VENDORS = {"fake"}

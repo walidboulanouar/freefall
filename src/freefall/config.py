@@ -19,8 +19,11 @@ import sys
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from .providers.aws_sigv4 import AwsCredentials
 
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
@@ -30,6 +33,10 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openrouter": ["OPENROUTER_API_KEY"],
     "deepseek": ["DEEPSEEK_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
+    # Amazon Bedrock API key (a bearer token, the variable AWS's own tools
+    # read). Without one, the Bedrock adapter signs each request with the AWS
+    # credentials in the environment instead (Config.aws_credentials).
+    "bedrock": ["AWS_BEARER_TOKEN_BEDROCK"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
     # Optional Bearer key for authenticated Ollama-compatible gateways (stock
     # local Ollama runs without one; public #1276, #1283). Only Ollama's own
@@ -321,6 +328,43 @@ class Config:
             if os.environ.get(name):
                 return name
         return None
+
+    def aws_credentials(self) -> AwsCredentials | None:
+        """AWS credentials from the standard environment variables, or None.
+
+        Read at call time and never stored, like the API keys. Profiles, SSO
+        and the other sources of AWS's own credential chain need its SDK;
+        `aws configure export-credentials --format env` turns any of them into
+        these variables."""
+        key_id = os.environ.get("AWS_ACCESS_KEY_ID")
+        secret = os.environ.get("AWS_SECRET_ACCESS_KEY")
+        if not key_id or not secret:
+            return None
+        from .providers.aws_sigv4 import AwsCredentials
+
+        return AwsCredentials(key_id, secret, os.environ.get("AWS_SESSION_TOKEN") or None)
+
+    def aws_region(self) -> str:
+        """The AWS region from AWS_REGION, else AWS_DEFAULT_REGION ("" = none)."""
+        for name in ("AWS_REGION", "AWS_DEFAULT_REGION"):
+            value = (os.environ.get(name) or "").strip()
+            if value:
+                return value
+        return ""
+
+    def has_credentials(self, vendor: str) -> bool:
+        """True when `vendor` can authenticate: its key, or for Amazon Bedrock
+        also AWS credentials to sign with."""
+        if self.api_key(vendor) is not None:
+            return True
+        return vendor == "bedrock" and self.aws_credentials() is not None
+
+    def credentials_source(self, vendor: str) -> str | None:
+        """Name of the env var that authenticates `vendor` (never the value)."""
+        source = self.api_key_source(vendor)
+        if source is None and vendor == "bedrock" and self.aws_credentials() is not None:
+            return "AWS_ACCESS_KEY_ID"
+        return source
 
     def base_url(self, vendor: str) -> str:
         url = self.base_url_unchecked(vendor)

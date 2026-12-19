@@ -19,6 +19,7 @@ VENDORS: dict[str, str] = {
     "realtime": "openai_realtime",
     "anthropic": "anthropic",
     "claude": "anthropic",
+    "bedrock": "bedrock",
     "gemini": "gemini",
     "google": "gemini",
     "gemini-live": "gemini_live",

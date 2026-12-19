@@ -97,3 +97,29 @@ def test_a_very_narrow_terminal_stops_at_the_floor_instead_of_crashing(doctor):
     assert lines
     # the floor keeps the report at the width of its own columns, not at 141
     assert all(fits(line, 32) for line in lines)
+
+
+AWS_ENVS = ("AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
+
+
+def test_the_bedrock_row_offers_both_ways_in_when_nothing_is_set(doctor, monkeypatch):
+    for name in AWS_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    lines = doctor(40)
+    row = next(i for i, line in enumerate(lines) if line.startswith("  bedrock "))
+    assert "missing" in lines[row]
+    assert (
+        " ".join(lines[row + 1 : row + 3]).split() == "or sign with AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY".split()
+    )
+    assert all(fits(line, 40) for line in lines[row : row + 3])
+
+
+def test_the_bedrock_row_names_the_variable_it_found_and_adds_nothing(doctor, monkeypatch):
+    for name in AWS_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "not-a-real-secret")
+    lines = doctor(100)
+    row = next(i for i, line in enumerate(lines) if line.startswith("  bedrock "))
+    assert lines[row].split() == ["bedrock", "found", "in", "$AWS_ACCESS_KEY_ID"]
+    assert not lines[row + 1].strip().startswith("or sign")

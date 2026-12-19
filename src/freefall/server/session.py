@@ -1089,7 +1089,7 @@ class Session:
         from ..cli import _key_vendor
 
         vendor = _key_vendor(spec)
-        if vendor is not None and self.cfg.api_key(vendor) is None:
+        if vendor is not None and not self.cfg.has_credentials(vendor):
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
