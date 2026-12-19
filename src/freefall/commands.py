@@ -185,6 +185,19 @@ def element_text(cmd: "Command") -> str:
     return element_describe(el) if el else ""
 
 
+def action_key(cmd: "Command") -> str:
+    """What a command does, with the wording taken out: the verb and the
+    arguments it parsed to. Two lines with the same key perform the same
+    action, however they were written.
+
+    The repeated-step guard compares these rather than the lines themselves,
+    because one action has many spellings. `click 10 20`, `click 10, 20`,
+    `click  10  20`, `CLICK 10 20`, `click 10 20 left` and `click \u0661\u0660 \u0662\u0660`
+    (\\d matches any Unicode decimal digit) all parse to the same arguments.
+    """
+    return f"{cmd.verb} {sorted((k, repr(v)) for k, v in cmd.args.items())!r}"
+
+
 def describe_command(cmd: "Command") -> str:
     """The line plus what an element id stands for, for the confirmation pill
     and logs: `press #12 (button "Send")`."""
