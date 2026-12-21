@@ -29,8 +29,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GUITHREADINFO, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsChild, IsHungAppWindow, IsWindow,
-    IsWindowVisible, PostMessageW, RealGetWindowClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL, WindowFromPoint,
+    IsWindowVisible, PostMessageW, RealGetWindowClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL, WindowFromPoint,
 };
 use windows::core::{BOOL, Interface};
 
@@ -620,7 +620,7 @@ impl WinInput {
     }
 }
 
-fn input(r: &Record) -> Option<INPUT> {
+fn input(r: &Record, swapped: bool) -> Option<INPUT> {
     Some(match *r {
         Record::Mouse { dx, dy, data, flags } => INPUT {
             r#type: INPUT_MOUSE,
@@ -629,7 +629,7 @@ fn input(r: &Record) -> Option<INPUT> {
                     dx,
                     dy,
                     mouseData: data as u32,
-                    dwFlags: MOUSE_EVENT_FLAGS(flags),
+                    dwFlags: MOUSE_EVENT_FLAGS(if swapped { keys::swap_buttons(flags) } else { flags }),
                     time: 0,
                     dwExtraInfo: EXTRA_INFO,
                 },
@@ -653,7 +653,9 @@ fn input(r: &Record) -> Option<INPUT> {
 
 /// One SendInput call; returns how many records Windows accepted.
 fn send(records: &[Record]) -> usize {
-    let inputs: Vec<INPUT> = records.iter().filter_map(input).collect();
+    // SAFETY: a plain system metric read, at each send so a change applies at once.
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let inputs: Vec<INPUT> = records.iter().filter_map(|r| input(r, swapped)).collect();
     if inputs.is_empty() {
         return records.len();
     }
