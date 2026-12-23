@@ -2,6 +2,16 @@
 
 Thanks for helping. A few rules keep this project safe to run on people's machines.
 
+## Before you start
+
+Search [open pull requests](https://github.com/walidboulanouar/freefall/pulls?q=is%3Apr+is%3Aopen)
+for the issue number if you have one. Also search PR titles for the component
+and symptom. For example, [`in:title PipeWire first frame`](https://github.com/walidboulanouar/freefall/pulls?q=is%3Apr+is%3Aopen+in%3Atitle+PipeWire+first+frame)
+can find PRs opened before someone reported the issue.
+
+If your work overlaps an existing PR, link it under **Related work** in
+your PR description and explain what your change adds.
+
 ## Setup
 
 ```bash
