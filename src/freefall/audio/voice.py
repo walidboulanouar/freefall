@@ -125,7 +125,13 @@ class VoicePipeline:
         accept_partials = False
         recording: Recording | None = None
         stream_fed = 0
+        callbacks = set()
         previous_partial = ""
+
+        def callback_done(task):
+            callbacks.discard(task)
+            if not task.cancelled():
+                task.exception()
 
         early: EarlyTranscriber | None = None
 
@@ -157,7 +163,9 @@ class VoicePipeline:
                 self._fired = True
                 pending_fired = True
                 self.events.append(VoiceEvent("intent", text, time.monotonic() - start, p, stt_ms, dms))
-                await self._emit(self.on_intent, text)
+                callback = asyncio.create_task(self._emit(self.on_intent, text))
+                callbacks.add(callback)
+                callback.add_done_callback(callback_done)
 
         async def finish_utterance(pcm: bytes, rate: int) -> None:
             nonlocal pending, recording, stream_fed, accept_partials, early
@@ -280,12 +288,19 @@ class VoicePipeline:
                     await finish_utterance(ev.pcm, rate)
             if pending is not None:
                 await pending
+            if callbacks:
+                await asyncio.gather(*tuple(callbacks), return_exceptions=True)
             return self.events
         finally:
             accept_partials = False
             if pending is not None:
                 pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
+            for callback in callbacks:
+                if not callback.done():
+                    callback.cancel()
+            if callbacks:
+                await asyncio.gather(*tuple(callbacks), return_exceptions=True)
             if recording is not None:
                 await recording.close()
             if early is not None:
