@@ -12,13 +12,14 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::draw::{self, Shape};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, EVENT_TAG, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 use crate::typed::without_typed_text;
 
@@ -208,6 +209,8 @@ pub struct Client<T: Transport> {
     /// What [`Client::keep_alive`] read and did not act on, oldest first;
     /// `pump` hands it over before reading the socket again.
     unread: VecDeque<Result<Incoming, String>>,
+    /// What the drawing layer shows (`x-draw`); empty without one.
+    drawings: draw::Store,
 }
 
 /// Messages `keep_alive` holds at most; past that it stops reading (TCP holds
@@ -244,6 +247,7 @@ impl<T: Transport> Client<T> {
             results: Vec::new(),
             refusals: Vec::new(),
             unread: VecDeque::new(),
+            drawings: draw::Store::default(),
         }
     }
 
@@ -295,6 +299,10 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        }
+        if self.b.draw.is_some() {
+            // Never `draw.visible`: the layer is left out of every frame.
+            capabilities.push("draw".to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -482,6 +490,7 @@ impl<T: Transport> Client<T> {
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        self.tick_drawings();
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let incoming = match self.unread.pop_front() {
@@ -620,6 +629,9 @@ impl<T: Transport> Client<T> {
     fn run(&mut self, c: &WireCommand) -> Result<Value, String> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
+        }
+        if draw::is_draw_line(&c.line) {
+            return self.run_draw(c);
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
@@ -789,6 +801,7 @@ impl<T: Transport> Client<T> {
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
+        self.tick_drawings();
         let events = match self.monitor.as_mut() {
             Some(m) => m(),
             None => return Ok(Decision::Ignore),
@@ -924,6 +937,13 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
+        if e.kind == (UserEventKind::KeyDown { escape: true }) && e.tag != EVENT_TAG && !self.drawings.is_empty() {
+            // One Esc clears every drawing, and the brain hears it; the
+            // arbiter still counts it toward Esc twice.
+            self.drawings.clear();
+            self.show_drawings();
+            self.send(ev::DRAW_EVENT, &json!({ "kind": "cleared", "by": "user" }))?;
+        }
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
@@ -932,6 +952,10 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                if !self.drawings.is_empty() {
+                    self.drawings.clear();
+                    self.show_drawings();
+                }
                 NackScope::Escape
             }
         };
@@ -973,6 +997,178 @@ impl<T: Transport> Client<T> {
         self.send(ev::CLIENT_STATE, &state)
     }
 
+    /// Whether the drawing layer shows anything now.
+    pub fn drawings_on_screen(&self) -> bool {
+        !self.drawings.is_empty()
+    }
+
+    /// After the task: keep answering Esc while drawings are on screen, until
+    /// they fade, the user clears them (one Esc) or stops (Esc twice), the
+    /// brain goes, or `max` is up. A one-shot client would otherwise wipe a
+    /// Guide answer the moment the task is done.
+    pub fn linger_drawings(&mut self, max: Duration) {
+        let end = Instant::now() + max;
+        while !self.drawings.is_empty() && !self.stopped && Instant::now() < end {
+            if self.poll_user().is_err() || self.pump(Duration::from_millis(100)).is_err() {
+                break;
+            }
+        }
+    }
+
+    /// Drop drawings that faded; tell the layer when any did.
+    fn tick_drawings(&mut self) {
+        if self.drawings.prune(self.now()) {
+            self.show_drawings();
+        }
+    }
+
+    /// Hand the drawing layer what it shows now. A failure is logged.
+    fn show_drawings(&mut self) {
+        let bounds = self.draw_bounds();
+        let Some(layer) = self.b.draw.as_mut() else {
+            return;
+        };
+        let scene = draw::Scene {
+            drawings: self.drawings.items().to_vec(),
+            bounds,
+            scale: layer.scale(bounds),
+        };
+        if let Err(e) = layer.show(&scene) {
+            self.log.push(format!("drawing layer: {e}"));
+        }
+    }
+
+    /// The session's display in global points.
+    fn draw_bounds(&self) -> [f64; 4] {
+        let display = self.cfg.scope.display();
+        self.b
+            .capture
+            .display_bounds(display)
+            .or_else(|| self.frames.back().map(|(_, m)| m.region))
+            .unwrap_or([0.0, 0.0, 1.0, 1.0])
+    }
+
+    /// A draw line (`x-draw`): placed with the frame it names, checked
+    /// (password fields, limits), then shown. It never posts input, so it
+    /// runs in every mode, Guide included. A client without a drawing layer
+    /// acknowledges it as no input, as before.
+    fn run_draw(&mut self, c: &WireCommand) -> Result<Value, String> {
+        if self.b.draw.is_none() {
+            return Ok(json!({ "via": "noop" }));
+        }
+        let spec = draw::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        let seq = c.frame_seq.or(c.seq);
+        let mapping = seq
+            .and_then(|s| self.frames.iter().find(|(f, _)| *f == s))
+            .or(self.frames.back())
+            .map(|(_, m)| *m);
+        let shown = json!({ "via": "overlay" });
+        match spec.shape() {
+            Shape::Clear => {
+                self.drawings.clear();
+                self.show_drawings();
+                return Ok(shown);
+            }
+            Shape::Erase => {
+                if let Some(id) = &spec.id {
+                    self.drawings.erase_id(id);
+                } else {
+                    let m = mapping.ok_or("no_frame_mapping")?;
+                    let n = &spec.nums;
+                    self.drawings.erase_touching(m.rect_to_global([n[0], n[1], n[2], n[3]]));
+                }
+                self.show_drawings();
+                return Ok(shown);
+            }
+            _ => {}
+        }
+        let element = match spec.element {
+            Some(n) => Some(self.draw_element(c, n)?),
+            None => None,
+        };
+        let accent = if self.cfg.mode.posts_nothing() {
+            draw::theme::BLUE
+        } else {
+            draw::theme::CYAN
+        };
+        let d = draw::place(&spec, mapping.as_ref(), element, accent, self.now())?;
+        let bounds = self.draw_bounds();
+        let k = self.b.draw.as_ref().map_or(1.0, |l| l.scale(bounds));
+        let ink = draw::ink(&draw::layout(&d, k, bounds), k).ok_or("bad_command: nothing to draw")?;
+        if self.secure_under(ink) {
+            return Err(draw::SECURE_FIELD.into());
+        }
+        self.drawings.add(d)?;
+        self.show_drawings();
+        Ok(shown)
+    }
+
+    /// The frame (global points) of element `n` of the table the line names.
+    /// A password row is never drawn on.
+    fn draw_element(&self, c: &WireCommand, n: u32) -> Result<[f64; 4], String> {
+        let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
+        if r.n != n {
+            return Err("bad_command: element id differs from the table reference".into());
+        }
+        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
+        let el = table.iter().find(|e| e.n == Some(n)).ok_or("stale_target")?;
+        if el.role == privacy::SECURE_ROLE {
+            return Err(draw::SECURE_FIELD.into());
+        }
+        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        Ok(m.rect_to_global([el.x, el.y, el.w, el.h]))
+    }
+
+    /// Whether `ink` (global points) would cover a password field. Private
+    /// mode reads the bound target's tree only (frames of secure fields,
+    /// never values); full screen asks the drawing layer for the windows
+    /// under the drawing, as the Mac client does. A read that fails counts
+    /// as a field: the drawing is refused.
+    fn secure_under(&mut self, ink: [f64; 4]) -> bool {
+        fn walk(n: &privacy::AxNode, target: TargetBinding, out: &mut Vec<[i64; 4]>) {
+            if n.owner != Some(target) {
+                return;
+            }
+            if n.secure {
+                out.push(n.rect);
+                return;
+            }
+            for c in &n.children {
+                walk(c, target, out);
+            }
+        }
+        let fields = if let Some(target) = self.binding() {
+            let Some(m) = self.frames.back().map(|(_, m)| *m) else {
+                return true;
+            };
+            match self.b.ax.tree(target, m.region, m.frame) {
+                Ok(tree) => {
+                    let mut rects = Vec::new();
+                    for n in &tree {
+                        walk(n, target, &mut rects);
+                    }
+                    rects.into_iter().map(|r| m.rect_to_global(r)).collect()
+                }
+                Err(e) => {
+                    self.log
+                        .push(format!("password field read failed, drawing refused: {e}"));
+                    return true;
+                }
+            }
+        } else {
+            match self.b.draw.as_mut().map(|l| l.secure_fields(ink)) {
+                Some(Ok(f)) => f,
+                Some(Err(e)) => {
+                    self.log
+                        .push(format!("password field read failed, drawing refused: {e}"));
+                    return true;
+                }
+                None => return true,
+            }
+        };
+        draw::covers_secure(ink, &fields)
+    }
+
     /// The CLI prints these once at exit, after releasing input.
     pub fn refusal_hints(&self) -> impl Iterator<Item = String> + '_ {
         self.refusals.iter().map(|r| format!("{}: {}", r.cmd_id, r.hint))
@@ -983,6 +1179,11 @@ impl<T: Transport> Client<T> {
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
+        // The session ends: nothing it drew stays on screen.
+        if !self.drawings.is_empty() {
+            self.drawings.clear();
+            self.show_drawings();
+        }
     }
 }
 
