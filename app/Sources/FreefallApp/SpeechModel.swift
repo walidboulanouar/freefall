@@ -177,7 +177,13 @@ struct SpeechRecognitionSection: View {
         // The picker configures the brain Freefall starts. A separately
         // started brain can transcribe elsewhere, even with a model selected.
         if state.voiceStaysLocal {
+            if !state.voiceKeptLocal {
+                return "Your voice stays on this Mac: the connected brain transcribes here. Cloud applies to the brain Freefall starts. Live mode stays off. The text of what you say still goes to your model."
+            }
             return "Your voice stays on this Mac. Live mode stays off. The text of what you say still goes to your model."
+        }
+        if !state.voiceKeptLocal {
+            return "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
         }
         if state.brainReportsVoiceLocal == nil {
             return "Local transcription is unconfirmed. Your voice may leave this Mac. These settings apply to the brain Freefall starts."
