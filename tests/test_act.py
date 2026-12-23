@@ -205,6 +205,20 @@ def test_type_chunks_and_scroll_direction():
     assert plan("scroll 10 10 0 -5")[1].dy == 1
 
 
+def utf16_units(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def test_type_chunks_count_utf16_units_and_keep_surrogate_pairs_whole():
+    # CGEventKeyboardSetUnicodeString takes at most 20 UTF-16 units; an emoji
+    # outside the BMP is two, so 20 of them in one event lose the second half.
+    text = "é" * 20 + "🙂" * 25 + "x"
+    evs = plan('type "' + text + '"')
+    assert "".join(e.text for e in evs) == text
+    assert all(utf16_units(e.text) <= 20 for e in evs)
+    assert [utf16_units(e.text) for e in evs] == [20, 20, 20, 11]
+
+
 def test_drag_has_down_moves_up():
     kinds = [e.kind for e in plan("drag 0 0 100 100") if e.kind != "sleep"]
     assert kinds[0] == "mouse_move" and kinds[1] == "mouse_down" and kinds[-1] == "mouse_up"

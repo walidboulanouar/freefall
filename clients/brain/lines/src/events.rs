@@ -11,8 +11,30 @@ use crate::mapping::Mapping;
 
 /// Pixels per scroll "line" in the screenshot space the model sees.
 pub const SCROLL_PX_PER_LINE: f64 = 40.0;
-/// Characters per `unicode` event.
+/// UTF-16 units per `unicode` event (the most CGEventKeyboardSetUnicodeString takes).
 pub const TYPE_CHUNK: usize = 20;
+
+/// `text` cut into pieces of at most `limit` UTF-16 units, the unit a
+/// keyboard event's text length is counted in (CGEventKeyboardSetUnicodeString).
+/// A character outside the BMP (most emoji) is two units and never split.
+pub fn utf16_chunks(text: &str, limit: usize) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut units = 0;
+    for ch in text.chars() {
+        let size = ch.len_utf16();
+        if units + size > limit {
+            chunks.push(std::mem::take(&mut current));
+            units = 0;
+        }
+        current.push(ch);
+        units += size;
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
 
 /// One input event (`OSEvent`).
 #[derive(Debug, Clone, PartialEq)]
@@ -283,11 +305,10 @@ pub fn plan_events(
         }
         "type" => {
             let text = a.get("text").and_then(Value::as_str).ok_or(PlanError::Invalid)?;
-            let chars: Vec<char> = text.chars().collect();
-            Ok(chars
-                .chunks(TYPE_CHUNK)
+            Ok(utf16_chunks(text, TYPE_CHUNK)
+                .into_iter()
                 .map(|c| OsEvent {
-                    text: Some(c.iter().collect()),
+                    text: Some(c),
                     flags: f,
                     ..OsEvent::new("unicode")
                 })
