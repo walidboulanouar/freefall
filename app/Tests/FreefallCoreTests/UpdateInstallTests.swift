@@ -127,6 +127,33 @@ import Testing
         #expect(i.load() == nil)
     }
 
+    @Test func backupMoveFailureReportsWhereTheOldAppIs() throws {
+        defer { cleanup() }
+        let fm = FileManager.default
+        try Self.makeApp(at: running, version: "0.2.0", sig: "valid adhoc")
+        let i = installer()
+        let staged = try i.stage(dmg: try dmg(version: "0.3.0", sig: "valid adhoc"), runningApp: running,
+                                 expectedVersion: "0.3.0", manifestTeamID: nil)
+        // State from an earlier update must not outlive the backup it names.
+        try i.save(UpdateInstall.State(fromVersion: "0.1.0", toVersion: "0.2.0", appPath: running.path,
+                                       previousPath: i.previousApp.path))
+        #expect(i.load() != nil)
+        // fileExists follows links, so a dangling one survives the cleanup
+        // before the swap and blocks the move after it.
+        try fm.createSymbolicLink(at: i.previousApp, withDestinationURL: root.appendingPathComponent("missing"))
+        let backup = apps.appendingPathComponent(".Freefall-previous.app")
+        do {
+            try i.install(staged, runningApp: running)
+            Issue.record("Expected a warning about unavailable rollback")
+        } catch let warning as UpdateInstall.InstalledWithoutRollback {
+            #expect(warning.backup == backup)
+            #expect(warning.description.contains(backup.path))
+        }
+        #expect(version(running) == "0.3.0")
+        #expect(version(backup) == "0.2.0")
+        #expect(i.load() == nil)
+    }
+
     @Test func swapThenRollback() throws {
         defer { cleanup() }
         try Self.makeApp(at: running, version: "0.2.0", sig: "valid adhoc")

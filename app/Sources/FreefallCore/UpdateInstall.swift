@@ -347,6 +347,8 @@ public final class UpdateInstaller {
             try save(state)
             return state
         } catch {
+            // State left by an earlier update describes a backup that is gone.
+            try? fm.removeItem(at: stateURL)
             throw UpdateInstall.InstalledWithoutRollback(backup: fm.fileExists(atPath: location.path) ? location : nil)
         }
     }
