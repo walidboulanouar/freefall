@@ -32,6 +32,7 @@ use super::{monitor, probe};
 use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
 use crate::winlist;
+use crate::winlist::TextBoxes;
 
 /// Holds what the agent holds down in drive mode, so the modifier guard
 /// skips it and `release_all` lets go of it.
@@ -56,7 +57,16 @@ fn owned_by(h: HWND, target: TargetBinding) -> bool {
 /// that is null (the app is in the background, so Windows reports no
 /// focus), the caret's window, then the thread's active window, then the
 /// topmost window. Each candidate must belong to the target.
+///
+/// With no focus and no caret, that last choice is usually the app's outer
+/// window, which drops typed characters. If it holds exactly one text box,
+/// that box takes the keys instead.
 pub(super) fn focus_window(target: TargetBinding) -> Result<HWND, String> {
+    keys_window(target).map(|(h, _)| h)
+}
+
+/// [`focus_window`], and why characters must not be sent there, if they must not.
+fn keys_window(target: TargetBinding) -> Result<(HWND, Option<&'static str>), String> {
     let windows = probe::windows();
     let top = winlist::paint_order(&windows, target)
         .last()
@@ -76,11 +86,21 @@ pub(super) fn focus_window(target: TargetBinding) -> Result<HWND, String> {
         } else {
             [0; 3]
         };
-        let h = probe::hwnd(winlist::first_window(&candidates, top.0 as isize));
+        let mut h = probe::hwnd(winlist::first_window(&candidates, top.0 as isize));
         if !owned_by(h, target) {
             return Err("off_target_window".into());
         }
-        Ok(h)
+        let mut refusal = None;
+        let [focus, caret, _] = candidates;
+        if focus == 0 && caret == 0 {
+            match winlist::text_boxes(&probe::children(h)) {
+                TextBoxes::One(b) if owned_by(probe::hwnd(b), target) => h = probe::hwnd(b),
+                TextBoxes::Several => refusal = Some(SEVERAL_TEXT_BOXES),
+                TextBoxes::Unwritable => refusal = Some(NO_WRITABLE_TEXT_BOX),
+                _ => {}
+            }
+        }
+        Ok((h, refusal))
     }
 }
 
@@ -99,6 +119,11 @@ const BUSY: Duration = Duration::from_secs(1);
 const BUSY_LINE: Duration = Duration::from_secs(10);
 /// Windows itself calls an app that does not answer this long "Not Responding".
 const FROZEN: Duration = Duration::from_secs(5);
+
+const SEVERAL_TEXT_BOXES: &str = "several_text_boxes: the app has more than one text box and none has the caret";
+
+const NO_WRITABLE_TEXT_BOX: &str =
+    "no_writable_text_box: the app's text boxes are read-only, disabled or for passwords";
 
 const NOT_RESPONDING: &str = "app_not_responding: the app does not answer";
 
@@ -287,6 +312,13 @@ fn type_one(
 
 fn background(events: &[PlannedEvent], target: TargetBinding, t: &mut Typist) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
+    // Characters are not guessed into one of several boxes, nor reported as
+    // typed when no box takes them.
+    if msgs.iter().any(|m| matches!(m, Msg::Char { .. }))
+        && let (_, Some(refusal)) = keys_window(target)?
+    {
+        return Err(refusal.into());
+    }
     let esc = monitor::esc_twice_count();
     let go_on = || match monitor::esc_twice_count() {
         n if n == esc && n != u64::MAX => Ok(()),

@@ -392,6 +392,10 @@ RECOVERY_HINTS = {
     "app_not_responding": "the app does not answer right now. What went out before may still happen. Write "
     "wait 3000, then look at the new screenshot and do only what is missing. If the app stays like this, tell "
     "the user with say.",
+    "several_text_boxes": "nothing was typed: the app has more than one text box and none is selected. "
+    "Click the box you mean, or type into it with type #N.",
+    "no_writable_text_box": "nothing was typed: the app's text boxes are read-only, disabled or for passwords. "
+    "Check the screenshot; if the text belongs in one of them, tell the user with say.",
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; for a password field, click it, then type "
     '(type "text", not type #N); if it really needs focus, say so with say and ask the user to switch to Drive '

@@ -951,3 +951,142 @@ mod layout_tests {
         assert_eq!(stale_monitor_keys(&old, &shorter), vec![-2]);
     }
 }
+
+/// A child window as Background typing sees it.
+#[derive(Debug, Clone, Default)]
+pub struct Child {
+    pub hwnd: isize,
+    pub class: String,
+    /// The window style (`GWL_STYLE`).
+    pub style: u32,
+    pub visible: bool,
+    pub enabled: bool,
+}
+
+/// What a window's children offer to type into.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TextBoxes {
+    None,
+    One(isize),
+    Several,
+    /// Text boxes are showing, but none may be typed into.
+    Unwritable,
+}
+
+/// The text boxes among `children` that are shown: `Edit` and the classic
+/// RichEdit controls, also as WinForms names them, and Notepad++'s `Scintilla`. A disabled,
+/// read-only or password box is not typed into. Windows 11 Notepad's
+/// `RichEditD2DPT` is left out.
+pub fn text_boxes(children: &[Child]) -> TextBoxes {
+    const ES_PASSWORD: u32 = 0x0020;
+    const ES_READONLY: u32 = 0x0800;
+    let shown: Vec<&Child> = children.iter().filter(|c| c.visible && is_text_box(&c.class)).collect();
+    let mut writable = shown
+        .iter()
+        .filter(|c| c.enabled && c.style & (ES_PASSWORD | ES_READONLY) == 0);
+    match (writable.next(), writable.next()) {
+        (None, _) if shown.is_empty() => TextBoxes::None,
+        (None, _) => TextBoxes::Unwritable,
+        (Some(one), None) => TextBoxes::One(one.hwnd),
+        _ => TextBoxes::Several,
+    }
+}
+
+fn is_text_box(class: &str) -> bool {
+    let class = class.to_ascii_lowercase();
+    // WinForms wraps the control: `WindowsForms10.EDIT.app.0.<hash>`.
+    let class = match class.strip_prefix("windowsforms10.") {
+        Some(rest) => rest.split('.').next().unwrap_or_default(),
+        None => &class,
+    };
+    class == "edit" || class == "scintilla" || (class.starts_with("richedit") && !class.starts_with("richeditd2d"))
+}
+
+#[cfg(test)]
+mod text_box_tests {
+    use super::*;
+
+    fn child(hwnd: isize, class: &str) -> Child {
+        Child {
+            hwnd,
+            class: class.into(),
+            style: 0,
+            visible: true,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn the_only_standard_text_box_is_picked_among_other_children() {
+        for class in ["Edit", "EDIT", "RichEdit20W", "RICHEDIT50W"] {
+            let kids = [child(1, "msctls_statusbar32"), child(2, class)];
+            assert_eq!(text_boxes(&kids), TextBoxes::One(2), "{class}");
+        }
+    }
+
+    #[test]
+    fn a_box_that_must_not_or_cannot_be_typed_into_does_not_count() {
+        let password = Child {
+            style: 0x0020,
+            ..child(1, "Edit")
+        };
+        let read_only = Child {
+            style: 0x0800,
+            ..child(2, "Edit")
+        };
+        let hidden = Child {
+            visible: false,
+            ..child(3, "Edit")
+        };
+        let disabled = Child {
+            enabled: false,
+            ..child(4, "Edit")
+        };
+        let kids = [password, read_only, hidden, disabled];
+        assert_eq!(text_boxes(&kids), TextBoxes::Unwritable);
+        let with_one_good = [&kids[..], &[child(5, "Edit")]].concat();
+        assert_eq!(text_boxes(&with_one_good), TextBoxes::One(5));
+    }
+
+    #[test]
+    fn two_text_boxes_are_not_guessed_between() {
+        let kids = [child(1, "Edit"), child(2, "RichEdit20W")];
+        assert_eq!(text_boxes(&kids), TextBoxes::Several);
+    }
+
+    #[test]
+    fn a_winforms_text_box_is_a_standard_one() {
+        for class in [
+            "WindowsForms10.EDIT.app.0.141b42a_r8_ad1",
+            "WindowsForms10.RichEdit20W.app.0.141b42a_r8_ad1",
+            "WindowsForms10.RICHEDIT50W.app.0.141b42a_r8_ad1",
+        ] {
+            assert_eq!(text_boxes(&[child(1, class)]), TextBoxes::One(1), "{class}");
+        }
+        let button = child(1, "WindowsForms10.BUTTON.app.0.141b42a_r8_ad1");
+        assert_eq!(text_boxes(&[button]), TextBoxes::None);
+    }
+
+    #[test]
+    fn a_hidden_box_alone_is_as_good_as_none() {
+        let hidden = Child {
+            visible: false,
+            ..child(1, "Edit")
+        };
+        assert_eq!(text_boxes(&[hidden]), TextBoxes::None);
+    }
+
+    #[test]
+    fn the_scintilla_editor_is_a_text_box() {
+        // Notepad++'s text area.
+        assert_eq!(text_boxes(&[child(1, "Scintilla")]), TextBoxes::One(1));
+    }
+
+    #[test]
+    fn other_controls_are_not_text_boxes() {
+        // Windows 11 Notepad's RichEditD2DPT is left out: untested here.
+        for class in ["Chrome_RenderWidgetHostHWND", "RichEditD2DPT", "EditWndClass", "Button"] {
+            assert_eq!(text_boxes(&[child(1, class)]), TextBoxes::None, "{class}");
+        }
+    }
+}
