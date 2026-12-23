@@ -394,6 +394,14 @@ impl WinCapture {
         Ok((img, m.rect))
     }
 
+    /// The newest raw pixels of a display and its rect (`[left, top, right,
+    /// bottom]`, global pixels), before crop, blackout or encoding: what this
+    /// path captured. The drawing layer's self-capture test reads it.
+    pub fn monitor_pixels(&mut self, display: u32) -> Result<(Bgra, [i32; 4]), String> {
+        let (img, rect) = self.monitor_stream(display)?;
+        Ok((img.clone(), rect))
+    }
+
     fn window_image(&mut self, hwnd: isize) -> Result<&Bgra, String> {
         if !self.streams.contains_key(&hwnd) {
             // SAFETY: a top-level window handle of the bound target, checked by the caller.
