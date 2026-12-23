@@ -72,11 +72,16 @@ pub const CLIENT_NAME: &str = concat!(
     env!("CARGO_PKG_VERSION_MINOR")
 );
 
-/// Shown before the first frame: what is shared, with whom, and how to stop
-/// (the methods that are active in this run).
-pub fn disclosure(a: &Args, stops: &StopMethods) -> String {
+/// Shown after consent, before the first frame is sent: what is shared, with
+/// whom, and how to stop (the methods that are active in this run).
+pub fn disclosure(a: &Args, server: display::DisplayServer, stops: &StopMethods) -> String {
+    let wayland = server == display::DisplayServer::Wayland;
     let what = match &a.private {
+        Some(name) if wayland => {
+            format!("the window you picked (Private mode, the app cannot be verified as {name})")
+        }
         Some(name) => format!("only the windows of {name} (Private mode)"),
+        None if wayland => "the display you picked".into(),
         None => "your full screen (display 1)".into(),
     };
     format!(
@@ -89,6 +94,7 @@ pub fn disclosure(a: &Args, stops: &StopMethods) -> String {
 /// The real backends for one run, with the app instance `--private` resolved
 /// to and the user-input monitor (None when none could start).
 pub struct Real {
+    pub server: display::DisplayServer,
     pub backends: Backends,
     pub target: Option<TargetBinding>,
     pub monitor: Option<ChannelMonitor>,
@@ -207,7 +213,7 @@ pub fn run_real(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> 
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
         // What is shared, printed once the user said yes.
-        consent: Some(Gate::terminal(a.yes).sharing(disclosure(a, &real.stops))),
+        consent: Some(Gate::terminal(a.yes).sharing(disclosure(a, real.server, &real.stops))),
         owner_token: None,
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
@@ -375,6 +381,7 @@ mod linux {
                 add_stop_file(stopfile::default_path(), true, &mut stops, &mut monitors);
                 let (monitor, monitor_error) = joined(monitors, &stops);
                 Ok(Real {
+                    server,
                     backends: Backends {
                         capture: Box::new(capture),
                         ax: ax_backend(atspi),
@@ -418,6 +425,7 @@ mod linux {
                 add_stop_file(stopfile::default_path(), true, &mut stops, &mut monitors);
                 let (monitor, monitor_error) = joined(monitors, &stops);
                 Ok(Real {
+                    server,
                     backends: Backends {
                         capture: Box::new(capture),
                         ax: ax_backend(atspi),
@@ -523,21 +531,42 @@ mod tests {
     }
 
     #[test]
+    fn wayland_sharing_names_the_pick() {
+        use display::DisplayServer::Wayland;
+        let stops = StopMethods::default();
+        let private = runner::parse_args(&["--private".into(), "gedit".into()]).unwrap();
+        let line = disclosure(&private, Wayland, &stops);
+        assert!(
+            line.contains("window you picked") && line.contains("cannot be verified as gedit"),
+            "{line}"
+        );
+        let full = runner::parse_args(&[]).unwrap();
+        let line = disclosure(&full, Wayland, &stops);
+        assert!(
+            line.contains("display you picked") && !line.contains("display 1"),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn disclosure_platform_and_the_stop_monitor_rule() {
         let full = runner::parse_args(&["--fake".to_string()]).unwrap();
+        use display::DisplayServer::{Wayland, X11};
         let x11 = StopMethods {
             esc_twice: true,
             ..Default::default()
         };
-        assert!(disclosure(&full, &x11).contains("full screen") && disclosure(&full, &x11).contains("Esc twice"));
+        assert!(
+            disclosure(&full, X11, &x11).contains("full screen") && disclosure(&full, X11, &x11).contains("Esc twice")
+        );
         let private = runner::parse_args(&["--private".to_string(), "gedit".to_string()]).unwrap();
-        assert!(disclosure(&private, &x11).contains("only the windows of gedit"));
+        assert!(disclosure(&private, X11, &x11).contains("only the windows of gedit"));
         // Wayland without a bound shortcut names only what works.
         let file_only = StopMethods {
             stop_file: Some("/h/.freefall/stop".into()),
             ..Default::default()
         };
-        let d = disclosure(&private, &file_only);
+        let d = disclosure(&private, Wayland, &file_only);
         assert!(d.contains("freefall-linux stop") && !d.contains("Esc twice"), "{d}");
         assert_eq!(platform_of(CLIENT_NAME), Some("linux"));
         assert!(require_monitor(Mode::DryRun, None).is_ok());
