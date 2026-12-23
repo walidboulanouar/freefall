@@ -64,6 +64,14 @@ const MODIFIER_NAMES: [&str; 12] = [
     "fn",
 ];
 
+/// Whether characters follow a Return or a Tab, which may move to the next
+/// field.
+pub fn goes_on(msgs: &[Msg]) -> bool {
+    msgs.iter()
+        .skip_while(|m| !matches!(m, Msg::Key { vk, .. } if [keys::VK_RETURN, keys::VK_TAB].contains(vk)))
+        .any(|m| matches!(m, Msg::Char { .. }))
+}
+
 /// The messages for planned events. Mouse events need a point first (every
 /// planned click starts with a move); modifier keys are refused.
 pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
@@ -196,6 +204,15 @@ pub fn point_lparam(x: i32, y: i32) -> isize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_characters_after_a_return_or_tab_go_on() {
+        let typed = |text: &str| goes_on(&messages(&[PlannedEvent::Unicode { text: text.into() }]).unwrap());
+        assert!(typed("ada\thunter2"));
+        assert!(typed("one\ntwo"));
+        assert!(!typed("echo one\n"));
+        assert!(!typed("hello"));
+    }
 
     #[test]
     fn a_click_is_down_and_up_at_the_planned_point() {

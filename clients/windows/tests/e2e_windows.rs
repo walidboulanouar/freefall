@@ -498,14 +498,29 @@ fn typing_behind_reaches_the_only_text_box() {
 }
 
 #[test]
-fn typing_behind_leaves_a_password_box_alone() {
+fn typing_behind_skips_a_ribbons_fields() {
     if !enabled() {
         return;
     }
     win::init().unwrap();
-    let (answer, held) = type_behind("password", "hello");
+    let (answer, held) = type_behind("ribbon", "hello");
     assert_eq!(answer, Ok("pid-events"));
     assert_eq!(held, ["", "hello"]);
+}
+
+#[test]
+fn typing_behind_into_a_login_form_types_nothing() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    // Which box was meant is not known, and one of them hides what it holds.
+    for text in ["hunter2", "ada\thunter2"] {
+        let (answer, held) = type_behind("password", text);
+        let why = answer.expect_err(text);
+        assert!(why.starts_with("password_box_present:"), "{why}");
+        assert_eq!(held, ["", ""], "{text:?}");
+    }
 }
 
 #[test]

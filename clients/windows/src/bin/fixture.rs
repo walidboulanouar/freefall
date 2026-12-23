@@ -122,12 +122,15 @@ mod app {
             "password-only" => vec![password],
             "read-only" => vec![read_only],
             "two" => vec![plain, plain],
+            // The first sits in a ribbon, as WordPad's font name does.
+            "ribbon" => vec![plain, plain],
             _ => return None,
         })
     }
 
     pub fn run() -> windows::core::Result<()> {
         let arg = std::env::args().nth(1);
+        let ribbon = arg.as_deref() == Some("ribbon");
         let boxes = arg.and_then(|name| layout(&name));
         // SAFETY: a plain Win32 window on this thread with its message loop.
         unsafe {
@@ -159,6 +162,11 @@ mod app {
             )?;
             let mut made = Vec::new();
             if let Some(boxes) = &boxes {
+                let ribbon_class = w!("UIRibbonCommandBar");
+                RegisterClassW(&WNDCLASSW {
+                    lpszClassName: ribbon_class,
+                    ..wc
+                });
                 for (i, (class, extra)) in boxes.iter().enumerate() {
                     let style = WS_BORDER.0 | (ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL) as u32 | extra;
                     // A password box is single-line.
@@ -168,7 +176,12 @@ mod app {
                         style
                     };
                     let at = [12, 12 + 60 * i as i32, 400, 50];
-                    made.push(child(hwnd, *class, w!(""), style, 10 + i as i32, at)?);
+                    let parent = if ribbon && i == 0 {
+                        child(hwnd, ribbon_class, w!(""), 0, 200, [0, 0, 440, 70])?
+                    } else {
+                        hwnd
+                    };
+                    made.push(child(parent, *class, w!(""), style, 10 + i as i32, at)?);
                 }
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             } else {

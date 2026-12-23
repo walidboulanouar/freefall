@@ -32,7 +32,7 @@ use super::{monitor, probe};
 use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
 use crate::winlist;
-use crate::winlist::TextBoxes;
+use crate::winlist::{Line, NoGuess};
 
 /// Holds what the agent holds down in drive mode, so the modifier guard
 /// skips it and `release_all` lets go of it.
@@ -59,14 +59,18 @@ fn owned_by(h: HWND, target: TargetBinding) -> bool {
 /// topmost window. Each candidate must belong to the target.
 ///
 /// With no focus and no caret, that last choice is usually the app's outer
-/// window, which drops typed characters. If it holds exactly one text box,
-/// that box takes the keys instead.
+/// window, which drops typed characters. A text box may take them instead,
+/// see [`winlist::pick_box`].
 pub(super) fn focus_window(target: TargetBinding) -> Result<HWND, String> {
-    keys_window(target).map(|(h, _)| h)
+    let typing = Line {
+        text: true,
+        ..Line::default()
+    };
+    keys_window(target, typing).map(|(h, _)| h)
 }
 
 /// [`focus_window`], and why characters must not be sent there, if they must not.
-fn keys_window(target: TargetBinding) -> Result<(HWND, Option<&'static str>), String> {
+fn keys_window(target: TargetBinding, line: Line) -> Result<(HWND, Option<&'static str>), String> {
     let windows = probe::windows();
     let top = winlist::paint_order(&windows, target)
         .last()
@@ -93,11 +97,10 @@ fn keys_window(target: TargetBinding) -> Result<(HWND, Option<&'static str>), St
         let mut refusal = None;
         let [focus, caret, _] = candidates;
         if focus == 0 && caret == 0 {
-            match winlist::text_boxes(&probe::children(h)) {
-                TextBoxes::One(b) if owned_by(probe::hwnd(b), target) => h = probe::hwnd(b),
-                TextBoxes::Several => refusal = Some(SEVERAL_TEXT_BOXES),
-                TextBoxes::Unwritable => refusal = Some(NO_WRITABLE_TEXT_BOX),
-                _ => {}
+            match winlist::pick_box(&probe::children(h), line) {
+                Ok(Some(b)) if owned_by(probe::hwnd(b), target) => h = probe::hwnd(b),
+                Ok(_) => {}
+                Err(why) => refusal = Some(refused(why)),
             }
         }
         Ok((h, refusal))
@@ -124,6 +127,16 @@ const SEVERAL_TEXT_BOXES: &str = "several_text_boxes: the app has more than one 
 
 const NO_WRITABLE_TEXT_BOX: &str =
     "no_writable_text_box: the app's text boxes are read-only, disabled or for passwords";
+
+fn refused(why: NoGuess) -> &'static str {
+    match why {
+        NoGuess::Several => SEVERAL_TEXT_BOXES,
+        NoGuess::Unwritable => NO_WRITABLE_TEXT_BOX,
+        NoGuess::Password => "password_box_present: the app shows a password box and none has the caret",
+        NoGuess::ClickedElsewhere => "clicked_elsewhere: the last click was not on the app's text box",
+        NoGuess::SingleLine => "single_line_text_box: the text goes past a Return or Tab and the box holds one line",
+    }
+}
 
 const NOT_RESPONDING: &str = "app_not_responding: the app does not answer";
 
@@ -163,6 +176,8 @@ fn alive(h: HWND) -> bool {
 /// and LibreOffice take a second one inside the first, and they change places.
 #[derive(Default)]
 struct Typist {
+    /// The window the last posted click went to.
+    clicked: Option<isize>,
     /// When something was last posted, until a wait for it.
     posted: Option<Instant>,
     /// The app did not answer when it was last asked.
@@ -314,8 +329,13 @@ fn background(events: &[PlannedEvent], target: TargetBinding, t: &mut Typist) ->
     let msgs = background::messages(events)?;
     // Characters are not guessed into one of several boxes, nor reported as
     // typed when no box takes them.
-    if msgs.iter().any(|m| matches!(m, Msg::Char { .. }))
-        && let (_, Some(refusal)) = keys_window(target)?
+    let line = Line {
+        clicked: t.clicked.filter(|h| alive(probe::hwnd(*h))),
+        text: msgs.iter().any(|m| matches!(m, Msg::Char { .. })),
+        goes_on: background::goes_on(&msgs),
+    };
+    if line.text
+        && let (_, Some(refusal)) = keys_window(target, line)?
     {
         return Err(refusal.into());
     }
@@ -344,6 +364,10 @@ fn background(events: &[PlannedEvent], target: TargetBinding, t: &mut Typist) ->
                     let _ = ScreenToClient(h, &mut client);
                 }
                 post(h, msg, wparam, background::point_lparam(client.x, client.y))?;
+                // A button is down: this is where the user of the box clicked.
+                if wparam != 0 {
+                    t.clicked = Some(h.0 as isize);
+                }
                 t.posted = Some(Instant::now());
             }
             Msg::Wheel { msg, x, y, delta } => {
@@ -364,7 +388,14 @@ fn background(events: &[PlannedEvent], target: TargetBinding, t: &mut Typist) ->
                 )?;
                 t.posted = Some(Instant::now());
             }
-            Msg::Key { .. } | Msg::Char { .. } => type_one(t, &m, &mut focus, &mut || focus_window(target), &go_on)?,
+            Msg::Key { .. } | Msg::Char { .. } => {
+                // What appears mid-line, a password box say, stops the rest.
+                let mut window = || match keys_window(target, line)? {
+                    (_, Some(refusal)) => Err(refusal.to_string()),
+                    (h, None) => Ok(h),
+                };
+                type_one(t, &m, &mut focus, &mut window, &go_on)?;
+            }
             Msg::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
         }
     }

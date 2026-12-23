@@ -472,7 +472,13 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
 
 
-@pytest.mark.parametrize("code", ["several_text_boxes", "no_writable_text_box"])
+@pytest.mark.parametrize("code", [
+        "several_text_boxes",
+        "no_writable_text_box",
+        "password_box_present",
+        "clicked_elsewhere",
+        "single_line_text_box",
+    ])
 def test_a_refused_text_box_choice_is_feedback(monkeypatch, code):
     # The Windows client refuses before it posts anything, so the task goes on.
     as_brain_host(monkeypatch, "windows")

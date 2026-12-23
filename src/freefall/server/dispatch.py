@@ -393,9 +393,15 @@ RECOVERY_HINTS = {
     "wait 3000, then look at the new screenshot and do only what is missing. If the app stays like this, tell "
     "the user with say.",
     "several_text_boxes": "nothing was typed: the app has more than one text box and none is selected. "
-    "Click the box you mean, or type into it with type #N.",
+    "Type into the one you mean with type #N.",
     "no_writable_text_box": "nothing was typed: the app's text boxes are read-only, disabled or for passwords. "
     "Check the screenshot; if the text belongs in one of them, tell the user with say.",
+    "password_box_present": "nothing was typed: the window shows a password box and which box is selected "
+    "is unknown. Type into the one you mean with type #N, or tell the user with say.",
+    "clicked_elsewhere": "nothing was typed: the last click was not on the app's text box. "
+    "Check the screenshot, then type into the field you mean with type #N.",
+    "single_line_text_box": "nothing was typed: the text goes past a Return or Tab and the box holds one line. "
+    "Type each field on its own with type #N.",
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; for a password field, click it, then type "
     '(type "text", not type #N); if it really needs focus, say so with say and ask the user to switch to Drive '
