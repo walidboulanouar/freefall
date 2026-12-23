@@ -34,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Interface};
 
-use super::{monitor, probe};
+use super::{clipboard, monitor, probe};
 use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
 use crate::winlist;
@@ -55,11 +55,24 @@ pub struct WinInput {
     held: Held,
     /// The layout the keys in `held` went down with (public #1561).
     held_layout: keys::HeldLayout<HKL>,
+    /// UI Automation, made on first use: background typing's readback and
+    /// the focused field's IsPassword before a drive paste.
     uia: Option<IUIAutomation>,
     last_clicked: Option<(TargetBinding, isize)>,
     /// When the last drive batch was a Start-key line (`keys::is_start_key`);
     /// any later batch that is not only pauses clears it.
     start_key_at: Option<Instant>,
+    /// `--paste-over N`: drive pastes typed text this long (0: never).
+    paste_over: usize,
+}
+
+impl WinInput {
+    pub fn new(paste_over: usize) -> Self {
+        WinInput {
+            paste_over,
+            ..Default::default()
+        }
+    }
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -684,6 +697,53 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
     }
 }
 
+/// Whether the focused element counts as a password field, by UI Automation,
+/// read right before a paste. Fails closed: no UI Automation, no focused element,
+/// an unreadable IsPassword, or focus in another process than the window in
+/// front (`front`; a Store app's frame counts as the app) all count as a
+/// password field, so the text is typed instead.
+fn focus_is_secure(uia: Option<&IUIAutomation>, front: HWND) -> bool {
+    let Some(uia) = uia else {
+        return true;
+    };
+    // SAFETY: current-property reads on the focused element.
+    unsafe {
+        let Ok(e) = uia.GetFocusedElement() else {
+            return true;
+        };
+        let pid = e.CurrentProcessId().ok().map(|p| p as u32);
+        let password = e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true);
+        let (front_pid, _) = probe::owner_of(front);
+        let elsewhere = pid.is_none_or(|p| p != front_pid && p != probe::pid_of(front));
+        password || elsewhere
+    }
+}
+
+/// The bounded wait after Ctrl+V (`keys::PASTE_WAIT_MS`), handling the
+/// clipboard owner's messages meanwhile, then up to `keys::PASTE_HUNG_MS`
+/// for the window in front to answer (a hung app may read late).
+fn paste_wait(owner: Option<HWND>, front: HWND) {
+    let end = Instant::now() + Duration::from_millis(keys::PASTE_WAIT_MS);
+    while Instant::now() < end {
+        if let Some(owner) = owner {
+            clipboard::pump(owner);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: a WM_NULL with a timeout; the answer is not used.
+    unsafe {
+        SendMessageTimeoutW(
+            front,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            keys::PASTE_HUNG_MS as u32,
+            None,
+        );
+    }
+}
+
 impl WinInput {
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
         // Only the batch right after a Start-key line (a `wait` between them
@@ -742,6 +802,32 @@ impl WinInput {
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
         if after_start {
             watch = watch.after_start_key(&is_start);
+        }
+        if let Some(text) = keys::paste_candidate(events, self.paste_over, &self.held) {
+            // The window in front now is the one Ctrl+V must reach.
+            watch.check(&self.held)?;
+            let secure = focus_is_secure(self.uia(), probe::hwnd(front()));
+            let mut clipboard = clipboard::WinClipboard::new();
+            let owner = clipboard.as_ref().map(clipboard::WinClipboard::owner);
+            let foreground = probe::hwnd(front());
+            let pasted = keys::drive_paste(
+                text,
+                secure,
+                clipboard.as_mut(),
+                &mut self.held,
+                screen,
+                &mut |held| watch.check(held),
+                &mut send,
+                &mut || paste_wait(owner, foreground),
+                &mut |warning| eprintln!("warning: {warning}"),
+            );
+            // The owner window goes with the paste; nothing is kept.
+            drop(clipboard);
+            if pasted? {
+                return Ok("hid-events");
+            }
+            // Not pasted (a password field, a clipboard that could not be
+            // saved): typed below, character by character, as before.
         }
         let driven = keys::drive(
             events,

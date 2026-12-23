@@ -429,6 +429,129 @@ pub fn require_on_target(
     Ok(())
 }
 
+/// Drive mode pastes a `type` line (core `paste`) instead of typing it when
+/// the batch is that one line's text, at least `paste_over` characters long,
+/// and the agent holds no key (a held Shift would turn Ctrl+V into another
+/// shortcut). Returns the text to paste; the caller still checks the
+/// focused field (`paste::should_paste`). Shorter text keeps the 15 ms
+/// per-character path (public #939).
+pub fn paste_candidate<'a>(events: &'a [PlannedEvent], paste_over: usize, held: &Held) -> Option<&'a str> {
+    match events {
+        [PlannedEvent::Unicode { text }]
+            if held.is_empty() && freefall_client_core::paste::should_paste(text, paste_over, false) =>
+        {
+            Some(text)
+        }
+        _ => None,
+    }
+}
+
+/// Ctrl+V as drive events: left Ctrl down, V down, V up, Ctrl up, sent as
+/// one SendInput call through [`drive`] (tagged, released if cut short).
+pub fn ctrl_v() -> [PlannedEvent; 4] {
+    let key = |k: &str| k.to_string();
+    [
+        PlannedEvent::KeyDown { key: key("control") },
+        PlannedEvent::KeyDown { key: key("v") },
+        PlannedEvent::KeyUp { key: key("v") },
+        PlannedEvent::KeyUp { key: key("control") },
+    ]
+}
+
+/// How long a paste leaves the text on the clipboard after Ctrl+V before
+/// it puts the user's clipboard back, in milliseconds. The app reads the
+/// clipboard when it handles the keystroke, which a responsive app does
+/// within a frame or two; 300 ms covers a busy one without holding the
+/// user's clipboard long. The real backend then waits up to
+/// [`PASTE_HUNG_MS`] more for the window to answer (SendMessageTimeout,
+/// WM_NULL): 400 ms at most in all. An app that hangs longer than that may
+/// paste the user's restored clipboard instead (never the agent's text).
+pub const PASTE_WAIT_MS: u64 = 300;
+/// See [`PASTE_WAIT_MS`].
+pub const PASTE_HUNG_MS: u64 = 100;
+
+/// Clipboard formats whose data is a GDI or other handle, not HGLOBAL
+/// memory, so their bytes cannot be copied and put back: CF_BITMAP,
+/// CF_METAFILEPICT, CF_PALETTE, CF_ENHMETAFILE, CF_OWNERDISPLAY,
+/// CF_DSPBITMAP, CF_DSPMETAFILEPICT, CF_DSPENHMETAFILE, and the private and
+/// GDI object ranges (0x200 to 0x3FF), whose handles Windows never frees.
+pub fn handle_format(format: u32) -> bool {
+    matches!(format, 2 | 3 | 9 | 14 | 0x80 | 0x82 | 0x83 | 0x8E | 0x200..=0x3FF)
+}
+
+/// Which formats on the clipboard (EnumClipboardFormats order) a paste
+/// saves and puts back, in that order. CF_BITMAP and CF_PALETTE are left
+/// out when CF_DIB or CF_DIBV5 is there (Windows makes them from it again);
+/// any other handle format refuses the save (Err names it), and the text is
+/// typed instead, so nothing on the user's clipboard is lost.
+pub fn saveable_formats(formats: &[u32]) -> Result<Vec<u32>, u32> {
+    let dib = formats.iter().any(|f| matches!(f, 8 | 17));
+    let mut out = Vec::with_capacity(formats.len());
+    for &f in formats {
+        if matches!(f, 2 | 9) && dib {
+            continue;
+        }
+        if handle_format(f) {
+            return Err(f);
+        }
+        out.push(f);
+    }
+    Ok(out)
+}
+
+/// One drive-mode paste of `text` (a [`paste_candidate`]), pure. Returns
+/// Ok(true) when Ctrl+V went out, Ok(false) when the caller must type the
+/// text instead (nothing was sent and the clipboard is as it was): the
+/// focused field is a password field (`secure`, from UI Automation; an
+/// unreadable focus counts as one), or the clipboard could not be opened,
+/// saved or set (`clipboard` None, or core `paste` says so).
+/// `ready` re-checks the typing guards ([`TypingWatch::check`]) right before
+/// Ctrl+V; a failure aborts with the clipboard restored. Ctrl+V goes out
+/// through [`drive`], so a cut-short SendInput lets go of Ctrl and V.
+/// `wait` is the bounded wait ([`PASTE_WAIT_MS`]); `warn` hears about a
+/// clipboard that could not be put back (it was emptied).
+#[allow(clippy::too_many_arguments)]
+pub fn drive_paste<C: freefall_client_core::paste::Clipboard>(
+    text: &str,
+    secure: bool,
+    clipboard: Option<&mut C>,
+    held: &mut Held,
+    screen: VirtualScreen,
+    ready: &mut dyn FnMut(&Held) -> Result<(), String>,
+    send: &mut dyn FnMut(&[Record]) -> usize,
+    wait: &mut dyn FnMut(),
+    warn: &mut dyn FnMut(String),
+) -> Result<bool, String> {
+    use freefall_client_core::paste::{Pasted, paste};
+    if secure {
+        return Ok(false);
+    }
+    let Some(clipboard) = clipboard else {
+        return Ok(false);
+    };
+    let held_now = held.clone();
+    let out = paste(
+        clipboard,
+        text,
+        &mut || ready(&held_now),
+        &mut || {
+            let no_layout = |_: char| None;
+            drive(&ctrl_v(), screen, &no_layout, held, send, &mut |_| {}, &mut |_, _| {
+                Ok(())
+            })
+        },
+        wait,
+    )?;
+    Ok(match out {
+        Pasted::Done => true,
+        Pasted::DoneNotRestored(e) => {
+            warn(e);
+            true
+        }
+        Pasted::TypeInstead(_) => false,
+    })
+}
+
 /// Drive mode, pure. Plans every event's records first (an unknown key
 /// refuses the whole batch before anything is sent), then sends them in
 /// SendInput batches split at sleeps. `send` returns how many records
@@ -1818,5 +1941,202 @@ mod tests {
             let refused = records(&events, [0, 0, 1920, 1080]).expect_err(line);
             assert!(refused.contains("unsupported Windows key"), "{line}: {refused}");
         }
+    }
+
+    #[test]
+    fn only_a_long_type_line_with_nothing_held_is_a_paste_candidate() {
+        let long = PlannedEvent::Unicode { text: "y".repeat(40) };
+        let none = Held::default();
+        assert_eq!(
+            paste_candidate(std::slice::from_ref(&long), 40, &none),
+            Some(&*"y".repeat(40))
+        );
+        let short = PlannedEvent::Unicode { text: "y".repeat(39) };
+        assert_eq!(
+            paste_candidate(&[short], 40, &none),
+            None,
+            "short text keeps the 15 ms path"
+        );
+        assert_eq!(
+            paste_candidate(std::slice::from_ref(&long), 0, &none),
+            None,
+            "--paste-over 0"
+        );
+        let mut shift = Held::default();
+        shift.apply(&PlannedEvent::KeyDown { key: "shift".into() });
+        assert_eq!(
+            paste_candidate(std::slice::from_ref(&long), 40, &shift),
+            None,
+            "a held key types"
+        );
+        let batch = [PlannedEvent::KeyDown { key: "a".into() }, long.clone()];
+        assert_eq!(paste_candidate(&batch, 40, &none), None, "only a lone type line");
+    }
+
+    fn ctrl_v_records() -> Vec<Record> {
+        let key = |vk, flags| Record::Key { vk, scan: 0, flags };
+        vec![
+            key(0xA2, 0),
+            key(b'V' as u16, 0),
+            key(b'V' as u16, KEYEVENTF_KEYUP),
+            key(0xA2, KEYEVENTF_KEYUP),
+        ]
+    }
+
+    fn user_clipboard() -> freefall_client_core::fakes::FakeClipboard {
+        freefall_client_core::fakes::FakeClipboard::holding(vec![(13, b"mine".to_vec())])
+    }
+
+    type Paste = Result<bool, String>;
+
+    fn run_paste(
+        clip: Option<&mut freefall_client_core::fakes::FakeClipboard>,
+        secure: bool,
+        ready: &mut dyn FnMut(&Held) -> Result<(), String>,
+        accept: usize,
+    ) -> (Paste, Vec<Vec<Record>>, u32, Held) {
+        let mut held = Held::default();
+        let mut sent = Vec::new();
+        let mut waited = 0;
+        let r = drive_paste(
+            &"z".repeat(60),
+            secure,
+            clip,
+            &mut held,
+            SCREEN,
+            ready,
+            &mut |b| {
+                sent.push(b.to_vec());
+                if sent.len() == 1 { accept.min(b.len()) } else { b.len() }
+            },
+            &mut || waited += 1,
+            &mut |_| {},
+        );
+        (r, sent, waited, held)
+    }
+
+    #[test]
+    fn a_paste_sends_one_tagged_ctrl_v_and_restores_the_clipboard() {
+        let mut clip = user_clipboard();
+        let (r, sent, waited, held) = run_paste(Some(&mut clip), false, &mut |_| Ok(()), 4);
+        assert_eq!(r, Ok(true));
+        assert_eq!(sent, vec![ctrl_v_records()], "Ctrl+V in one SendInput call");
+        assert_eq!(waited, 1);
+        assert!(held.is_empty());
+        assert_eq!(
+            clip.formats,
+            vec![(13, b"mine".to_vec())],
+            "the user's clipboard is back"
+        );
+        assert_eq!(clip.private_puts, vec!["z".repeat(60)]);
+    }
+
+    #[test]
+    fn a_password_field_or_an_unusable_clipboard_types_instead() {
+        // Secure focus: the clipboard is never touched.
+        let mut clip = user_clipboard();
+        let (r, sent, _, _) = run_paste(Some(&mut clip), true, &mut |_| Ok(()), 4);
+        assert_eq!(r, Ok(false));
+        assert!(sent.is_empty());
+        assert!(clip.private_puts.is_empty());
+        // The clipboard could not be opened at all.
+        let (r, sent, _, _) = run_paste(None, false, &mut |_| Ok(()), 4);
+        assert_eq!((r, sent.len()), (Ok(false), 0));
+        // It could not be saved (a bitmap handle): typed, clipboard untouched.
+        let mut clip = user_clipboard();
+        clip.refuse_save = Some(freefall_client_core::paste::SaveRefused::Unsaveable(2));
+        let (r, sent, _, _) = run_paste(Some(&mut clip), false, &mut |_| Ok(()), 4);
+        assert_eq!((r, sent.len()), (Ok(false), 0));
+        assert_eq!(clip.formats, vec![(13, b"mine".to_vec())]);
+        assert!(clip.private_puts.is_empty());
+    }
+
+    #[test]
+    fn a_focus_change_before_ctrl_v_aborts_and_restores() {
+        let mut clip = user_clipboard();
+        let mut checks = 0;
+        let (r, sent, waited, _) = run_paste(
+            Some(&mut clip),
+            false,
+            &mut |_| {
+                checks += 1;
+                Err("off_target_window: another window came to the front while typing".into())
+            },
+            4,
+        );
+        assert!(r.unwrap_err().starts_with("off_target_window"));
+        assert_eq!(checks, 1);
+        assert!(sent.is_empty(), "no Ctrl+V");
+        assert_eq!(waited, 0);
+        assert_eq!(clip.formats, vec![(13, b"mine".to_vec())], "restored");
+        assert!(!clip.holds_agent_text());
+    }
+
+    #[test]
+    fn a_cut_short_ctrl_v_lets_go_of_ctrl_and_restores() {
+        let mut clip = user_clipboard();
+        // Windows accepts only Ctrl down (UIPI, a secure desktop).
+        let (r, sent, waited, held) = run_paste(Some(&mut clip), false, &mut |_| Ok(()), 1);
+        assert!(r.unwrap_err().contains("released"));
+        assert_eq!(
+            sent[1],
+            vec![Record::Key {
+                vk: 0xA2,
+                scan: 0,
+                flags: KEYEVENTF_KEYUP
+            }],
+            "Ctrl is let go"
+        );
+        assert!(held.is_empty());
+        assert_eq!(waited, 0);
+        assert_eq!(clip.formats, vec![(13, b"mine".to_vec())], "restored");
+    }
+
+    #[test]
+    fn a_clipboard_that_cannot_be_put_back_is_emptied_and_said() {
+        let mut clip = user_clipboard();
+        clip.fail_put_back = true;
+        let mut warned = Vec::new();
+        let r = drive_paste(
+            &"z".repeat(60),
+            false,
+            Some(&mut clip),
+            &mut Held::default(),
+            SCREEN,
+            &mut |_| Ok(()),
+            &mut |b| b.len(),
+            &mut || {},
+            &mut |w| warned.push(w),
+        );
+        assert_eq!(r, Ok(true), "pasted once: never typed again");
+        assert!(clip.formats.is_empty(), "not left holding the agent's text");
+        assert_eq!(warned.len(), 1);
+    }
+
+    #[test]
+    fn the_paste_wait_is_bounded() {
+        assert!((150..=400).contains(&(PASTE_WAIT_MS + PASTE_HUNG_MS)));
+    }
+
+    #[test]
+    fn only_clipboards_that_can_be_put_back_whole_are_saved() {
+        // Text, HTML (a registered id), files: all memory, kept in order.
+        assert_eq!(
+            saveable_formats(&[13, 49_350, 15, 1, 16]),
+            Ok(vec![13, 49_350, 15, 1, 16])
+        );
+        // An image: CF_DIB is kept; the CF_BITMAP and CF_PALETTE Windows
+        // makes from it are left out.
+        assert_eq!(saveable_formats(&[8, 17, 2, 9]), Ok(vec![8, 17]));
+        // A bitmap alone, a metafile, a GDI or private handle: typed instead.
+        for f in [2, 3, 14, 9, 0x80, 0x82, 0x83, 0x8E, 0x200, 0x2FF, 0x300, 0x3FF] {
+            assert_eq!(saveable_formats(&[13, f]), Err(f), "{f:#x}");
+        }
+        assert_eq!(
+            saveable_formats(&[]),
+            Ok(Vec::new()),
+            "an empty clipboard comes back empty"
+        );
+        assert!(!handle_format(0x400) && !handle_format(13));
     }
 }

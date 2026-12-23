@@ -269,3 +269,88 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         handles,
     )
 }
+
+/// A clipboard in memory for `paste` tests: formats as (id, bytes). The
+/// agent's text goes on as CF_UNICODETEXT (13) with the private markers.
+#[derive(Debug, Default)]
+pub struct FakeClipboard {
+    pub formats: Vec<(u32, Vec<u8>)>,
+    /// `save` refuses with this (a busy clipboard, a bitmap handle, ...).
+    pub refuse_save: Option<crate::paste::SaveRefused>,
+    pub fail_put: bool,
+    pub fail_put_back: bool,
+    /// Every text `put_private_text` was given.
+    pub private_puts: Vec<String>,
+    /// The cap the last `save` was given.
+    pub cap_seen: std::cell::Cell<usize>,
+    /// Saved copies not yet freed (dropped or handed back).
+    pub live_saves: Rc<std::cell::Cell<usize>>,
+}
+
+/// The markers that keep the agent's text out of history, cloud sync and monitors.
+pub const FAKE_PRIVATE_MARKER: u32 = 0xC0DE;
+
+/// A saved clipboard; counts itself in `live_saves` until dropped.
+#[derive(Debug)]
+pub struct FakeSaved {
+    pub formats: Vec<(u32, Vec<u8>)>,
+    live: Rc<std::cell::Cell<usize>>,
+}
+
+impl Drop for FakeSaved {
+    fn drop(&mut self) {
+        self.live.set(self.live.get() - 1);
+    }
+}
+
+impl FakeClipboard {
+    pub fn holding(formats: Vec<(u32, Vec<u8>)>) -> Self {
+        FakeClipboard {
+            formats,
+            ..Default::default()
+        }
+    }
+    /// The agent's text (or its private marker) is on the clipboard.
+    pub fn holds_agent_text(&self) -> bool {
+        self.formats.iter().any(|(f, _)| *f == FAKE_PRIVATE_MARKER)
+    }
+}
+
+impl crate::paste::Clipboard for FakeClipboard {
+    type Saved = FakeSaved;
+    fn save(&mut self, max_bytes: usize) -> Result<FakeSaved, crate::paste::SaveRefused> {
+        self.cap_seen.set(max_bytes);
+        if let Some(why) = self.refuse_save.clone() {
+            return Err(why);
+        }
+        if self.formats.iter().map(|(_, b)| b.len()).sum::<usize>() > max_bytes {
+            return Err(crate::paste::SaveRefused::TooLarge);
+        }
+        self.live_saves.set(self.live_saves.get() + 1);
+        Ok(FakeSaved {
+            formats: self.formats.clone(),
+            live: self.live_saves.clone(),
+        })
+    }
+    fn put_private_text(&mut self, text: &str) -> Result<(), String> {
+        self.formats.clear();
+        if self.fail_put {
+            return Err("SetClipboardData failed (fake)".into());
+        }
+        self.private_puts.push(text.to_string());
+        let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        self.formats = vec![(13, utf16), (FAKE_PRIVATE_MARKER, vec![0; 4])];
+        Ok(())
+    }
+    fn put_back(&mut self, saved: FakeSaved) -> Result<(), String> {
+        if self.fail_put_back {
+            return Err("OpenClipboard failed (fake)".into());
+        }
+        self.formats = saved.formats.clone();
+        Ok(())
+    }
+    fn clear(&mut self) -> Result<(), String> {
+        self.formats.clear();
+        Ok(())
+    }
+}
