@@ -66,9 +66,7 @@ def spec_problem(spec: str, config: Config | None = None) -> str | None:
     `config`, a custom vendor with a configured base URL is accepted."""
     vendor, model = split_spec(spec)
     if VENDORS.get(vendor) is None:
-        custom_ok = (
-            config is not None and CUSTOM_VENDOR.match(vendor) is not None and config.base_url_unchecked(vendor)
-        )
+        custom_ok = config is not None and CUSTOM_VENDOR.match(vendor) is not None and config.base_url_unchecked(vendor)
         if not custom_ok:
             if config is not None and CUSTOM_VENDOR.match(vendor):
                 return (

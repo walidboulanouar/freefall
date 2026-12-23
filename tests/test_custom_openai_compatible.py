@@ -18,7 +18,7 @@ import pytest
 
 from freefall import cli
 from freefall.config import Config, ConfigError, custom_key_env, load_config
-from freefall.providers import _http, get_provider
+from freefall.providers import _http, get_provider, spec_problem
 from freefall.providers.base import Message
 from freefall.safety import egress
 from freefall.types import Frame
@@ -136,6 +136,15 @@ def test_a_keys_table_entry_overrides_the_custom_key_env(mock, monkeypatch, tmp_
     assert cfg.api_key_source("my-gateway") == "GATEWAY_TOKEN"
     collect(get_provider("my-gateway:m", cfg), images=())
     assert seen[0].headers["authorization"] == "Bearer fixture-table-key"
+
+
+def test_spec_problem_accepts_a_configured_custom_vendor_with_a_model():
+    cfg = Config(base_urls={**Config().base_urls, "my-gateway": "https://gateway.example/v1"})
+    assert spec_problem("my-gateway:vision-model", cfg) is None
+    assert "needs a model" in spec_problem("my-gateway", cfg)
+    assert "custom OpenAI-compatible vendor" in spec_problem("missing-gateway:model", cfg)
+    # Without config there is no way to know a custom base URL is set.
+    assert "unknown provider vendor" in spec_problem("my-gateway:vision-model")
 
 
 def test_unknown_vendor_without_a_base_url_is_refused_with_a_hint():
