@@ -82,8 +82,15 @@ struct SettingsView: View {
                             .accessibilityLabel("Speed")
                         Text("Fast").font(T.caption).foregroundStyle(P.ink3)
                     }
-                    Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Careful spaces actions at least 0.65 seconds apart. Fast adds no delay.").font(T.callout).foregroundStyle(P.ink2)
                 }
+                Toggle("Show Freefall in the Dock", isOn: Binding(
+                    get: { state.defaults.bool(forKey: "showFreefallDock") },
+                    set: { visible in
+                        state.defaults.set(visible, forKey: "showFreefallDock")
+                        NSApp.setActivationPolicy(visible ? .regular : .accessory)
+                        state.objectWillChange.send()
+                    }))
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
             }
@@ -108,6 +115,8 @@ struct SettingsView: View {
                     Text("Fast").tag(Theme.Buddy.Speed.fast)
                 }
                 .pickerStyle(.segmented)
+                Text("Changes the Drop and full-screen Drive cursor. Fast moves directly to the target.")
+                    .font(T.callout).foregroundStyle(P.ink2)
             }
             startupSection
             safetySection
@@ -322,6 +331,7 @@ struct SettingsView: View {
     var shortcuts: some View {
         Form {
             Section(header: FormHeader("Keys")) {
+                LabeledContent("Start or stop conversation") { Keycap(text: AppState.conversationKey.display) }
                 LabeledContent("Push to talk (hold)") {
                     ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
                                      clearable: false) { s in

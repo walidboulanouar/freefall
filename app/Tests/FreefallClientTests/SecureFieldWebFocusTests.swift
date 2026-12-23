@@ -613,6 +613,15 @@ import FreefallCore
         #expect(SecureFieldMask.wantsManualAccessibility(bundleID: bundle, electron: false))
     }
 
+    @Test func browserRequestRequiresAnExplicitOffStateAndNoPendingRequest() {
+        let chrome = "com.google.Chrome"
+        #expect(SecureFieldMask.shouldRequestBrowserTree(bundle: chrome, current: false, pending: false))
+        #expect(!SecureFieldMask.shouldRequestBrowserTree(bundle: chrome, current: true, pending: false))
+        #expect(!SecureFieldMask.shouldRequestBrowserTree(bundle: chrome, current: nil, pending: false))
+        #expect(!SecureFieldMask.shouldRequestBrowserTree(bundle: chrome, current: false, pending: true))
+        #expect(!SecureFieldMask.shouldRequestBrowserTree(bundle: "com.apple.Safari", current: false, pending: false))
+    }
+
     @Test func otherAppsAreAskedOnlyWhenBuiltOnElectron() {
         for bundle in ["com.apple.Safari", "org.mozilla.firefox", "com.apple.TextEdit", nil] {
             #expect(!SecureFieldMask.wantsManualAccessibility(bundleID: bundle, electron: false))

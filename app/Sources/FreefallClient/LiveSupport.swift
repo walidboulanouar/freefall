@@ -46,6 +46,50 @@ public enum AXSearch {
         role == "AXTextField" && subrole == "AXSearchField" ? "AXSearchField" : role
     }
 
+    // Desktop planner hints are deliberately narrower than a bound app table.
+    // A system-wide hit test rejects covered controls, including background tabs.
+    static func visibleControls(_ app: NSRunningApplication?, mapping: Mapping) -> [AXElementInfo] {
+        guard let app else { return [] }
+        let system = AXNode(AXUIElementCreateSystemWide())
+        AXUIElementSetMessagingTimeout(system.element, 0.1)
+        let (_, nodes) = collect(of: app, mapping: mapping, limit: 160, maxNodes: 1200, focusedOnly: true)
+        var controls: [AXElementInfo] = []
+        for (node, info) in nodes {
+            guard AXNode.pressRoles.contains(info.role) || AXNode.textRoles.contains(info.role),
+                  node.pid == app.processIdentifier, !node.isSecure,
+                  let frame = node.frame, let hit = system.element(at: CGPoint(x: frame.midX, y: frame.midY)),
+                  hit.pid == app.processIdentifier, !hit.isSecure else { continue }
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            guard let candidate = owningControl(hit, pid: app.processIdentifier, point: center),
+                  CFEqual(candidate.element, node.element) else { continue }
+            controls.append(controlHint(info, enabled: node.enabled))
+            if controls.count == 48 { break }
+        }
+        return controls
+    }
+
+    // Resolve the same hit in planning and execution. Never climb past
+    // a nested control, a secure field or a process boundary.
+    static func owningControl(_ hit: AXNode, pid: pid_t, point: CGPoint) -> AXNode? {
+        var node: AXNode? = hit
+        for _ in 0..<4 {
+            guard let child = node, child.pid == pid, !child.isSecure else { return nil }
+            if child.isText || AXNode.pressRoles.contains(child.role) {
+                return child.frame?.contains(point) == true ? child : nil
+            }
+            node = child.parent
+        }
+        return nil
+    }
+
+    static func controlHint(_ info: AXElementInfo, enabled: Bool) -> AXElementInfo {
+        // Editable controls may expose their contents as a title or label.
+        let field = AXNode.textRoles.contains(info.role)
+        return AXElementInfo(role: info.role, title: field ? nil : info.title, label: field ? nil : info.label,
+                             placeholder: info.placeholder, x: info.x, y: info.y, w: info.w, h: info.h,
+                             enabled: enabled, layer: info.layer)
+    }
+
     public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
         let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
         return (name, found.map(\.1))
@@ -53,11 +97,12 @@ public enum AXSearch {
 
     /// The walk behind `elements` and the element table (`ElementReader`):
     /// each listed element with its AX handle.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
+    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int, focusedOnly: Bool = false) -> (String?, [(AXNode, AXElementInfo)]) {
         guard let a, let m = mapping else { return (nil, []) }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
-        let windows = root.allWindows
+        // A large background tab must never consume the visible-control budget.
+        let windows = focusedOnly ? [root.node(kAXFocusedWindowAttribute)].compactMap { $0 } : root.allWindows
         // Open menus, popovers, sheets and dialogs are walked first, so the
         // node and element caps never cut them for controls behind them.
         // Only this app's tree: the same root, the same secure-field rule.
@@ -214,6 +259,9 @@ extension String {
 /// Plays the live agent's voice (PCM16 24 kHz mono chunks) as it streams in.
 public final class VoicePlayer {
     let engine = AVAudioEngine()
+    private let playbackLock = NSLock()
+    private var pending = 0
+    var playing: Bool { playbackLock.withLock { pending > 0 } }
     let node = AVAudioPlayerNode()
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     var started = false
@@ -237,7 +285,11 @@ public final class VoicePlayer {
             node.play()
             started = true
         }
-        node.scheduleBuffer(buf)
+        playbackLock.withLock { pending += 1 }
+        node.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            guard let self else { return }
+            self.playbackLock.withLock { self.pending -= 1 }
+        }
     }
 
     /// Barge-in: drop whatever is still queued.

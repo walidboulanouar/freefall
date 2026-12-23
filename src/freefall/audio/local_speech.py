@@ -368,7 +368,9 @@ class Model:
 
         m = MODELS[spec]
         opts = ort.SessionOptions()
-        opts.intra_op_num_threads = min(THREADS, os.cpu_count() or 1)
+        # Whisper Small on macOS benefits from a wider encoder pool.
+        threads = 6 if spec == "whisper:small" and sys.platform == "darwin" else THREADS
+        opts.intra_op_num_threads = min(threads, os.cpu_count() or 1)
         opts.log_severity_level = 3
         self.np, self.spec = np, spec
         self.options = {"language": language(m.languages)} if m.languages else {}

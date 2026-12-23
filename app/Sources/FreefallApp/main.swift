@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let popover = NSPopover()
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
+    var conversationHotkey: Hotkey?
     var stopHotkey: Hotkey?
     var openHotkey: Hotkey?
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
@@ -90,6 +91,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.model.visible = state.showBuddy
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
+        if state.defaults.bool(forKey: "showFreefallDock") { NSApp.setActivationPolicy(.regular) }
+        state.handsFree = HandsFree(state)
+        state.closeCommandBox = { [weak self] in
+            guard let self else { return }
+            self.popover.performClose(nil)
+            self.commandPanel?.orderOut(nil)
+            if NSApp.isActive { NSApp.deactivate() }
+        }
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening)
             .sink { [weak self] _ in
@@ -129,6 +138,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         windows["onboarding"] = nil
         show("onboarding")
     }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        let button = menu.addItem(withTitle: state.conversationActive || state.current != nil || state.live || state.listening ? "Stop Freefall" : "Start conversation",
+                                  action: #selector(toggleConversation), keyEquivalent: "")
+        button.target = self
+        return menu
+    }
+
+    @objc private func toggleConversation() { state.toggleConversation() }
 
     /// Opening Freefall again (Dock, Finder, Spotlight) opens the command box,
     /// so it is reachable even when the menu-bar icon hides behind the notch.
@@ -282,6 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Talk (hold), open the command box, and the optional extra stop
     /// shortcut, from Settings. Esc twice is separate (the input tap) and always on.
     func registerShortcuts() {
+        conversationHotkey = nil
         hotkey = nil
         stopHotkey = nil
         openHotkey = nil
@@ -314,12 +334,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         state.openShortcutNote = openProblem
         let held = systemHolds(talk)
+        let toggle = AppState.conversationKey
+        if ![c.open, c.stop, c.talk].contains(toggle) {
+            let key = Hotkey(id: 4, keyCode: UInt32(toggle.keyCode), modifiers: toggle.carbonModifiers,
+                             down: { [weak self] in self?.state.toggleConversation() }, up: {})
+            if key.registered { conversationHotkey = key } else { taken.append(toggle.display) }
+        } else { taken.append(toggle.display) }
         state.shortcutNote = !taken.isEmpty
             ? "\(taken.joined(separator: " and ")) is already used by another app. Pick another shortcut."
             : (held ? SystemShortcuts.note(talk) : nil)
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        state.handsFree?.shutdown()
         state.session?.close()
         state.cancelChatGPTSignIn?()  // a `codex login` still waiting stops with the app
         state.brain.stop()  // only stops a brain this app started

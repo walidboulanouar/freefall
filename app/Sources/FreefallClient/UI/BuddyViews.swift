@@ -291,6 +291,7 @@ public struct BubbleShape: Shape {
 }
 
 public struct SpeechBubble: View {
+    public var colors = ReplyColors()
     public let bubble: BuddyModel.Bubble
     public let time: Double
     public let tailOnLeft: Bool
@@ -300,7 +301,7 @@ public struct SpeechBubble: View {
         HStack(spacing: 1) {
             Text(shown)
                 .font(Theme.Typography.bubble)
-                .foregroundStyle(bubble.style == .transcript ? Theme.Palette.ink2 : Theme.Palette.ink)
+                .foregroundStyle(bubble.style == .transcript ? Theme.Palette.ink2 : (colors.text.map { Color(nsColor: $0) } ?? Theme.Palette.ink))
             if bubble.style == .transcript {
                 Rectangle().fill(Theme.Palette.canopy).frame(width: 1.5, height: 15)
                     .opacity(time.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0)
@@ -312,6 +313,11 @@ public struct SpeechBubble: View {
         .padding(.vertical, 9)
         .padding(.leading, 12 + (tailOnLeft ? 8 : 0))
         .padding(.trailing, 12 + (tailOnLeft ? 0 : 8))
+        .background {
+            if bubble.style == .say, let bg = colors.background {
+                BubbleShape(tailOnLeft: tailOnLeft).fill(Color(nsColor: bg))
+            }
+        }
         .floatingSurface(BubbleShape(tailOnLeft: tailOnLeft), material: .regularMaterial)
         .opacity(bubble.opacity(at: time))
         .offset(y: -4 * (1 - bubble.opacity(at: time)))

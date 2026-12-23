@@ -243,6 +243,7 @@ public struct LiveActivity: Codable, Equatable, Sendable {
 }
 
 public struct AXQuery: Codable, Equatable, Sendable {
+    public var visible_controls: Bool?
     public var query_id: String
     public var app: String?
 }
@@ -374,6 +375,7 @@ public struct InputNack: Codable, Equatable, Sendable {
 public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
     public var replay: Bool?
+    public var live: Bool? = nil
     public var routine_only: Bool? = nil
     /// The app's on-device transcript of a push to talk the brain could not
     /// transcribe: handled as speech (docs/PROTOCOL.md).
@@ -641,6 +643,13 @@ public struct NamedRoutine: Codable, Equatable, Sendable {
 }
 
 public struct TaskUpdated: Codable, Equatable, Sendable {
+    public var reply_colors: [String: String]?
+    public var new_editor: String?
+    public var new_reminder: Bool?
+    public var chrome_tab: Bool?
+    public var instant_open: Bool?
+    public var dictation: Bool?
+    public var needs_input: Bool?
     public var routine: RoutinePlan? = nil
     public var task_id: String
     public var state: String
@@ -678,6 +687,13 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
         }
         origin = try? c.decode(String.self, forKey: .origin)
         routine = try? c.decode(RoutinePlan.self, forKey: .routine)
+        reply_colors = try? c.decode([String: String].self, forKey: .reply_colors)
+        new_editor = try? c.decode(String.self, forKey: .new_editor)
+        new_reminder = try? c.decode(Bool.self, forKey: .new_reminder)
+        chrome_tab = try? c.decode(Bool.self, forKey: .chrome_tab)
+        instant_open = try? c.decode(Bool.self, forKey: .instant_open)
+        dictation = try? c.decode(Bool.self, forKey: .dictation)
+        needs_input = try? c.decode(Bool.self, forKey: .needs_input)
     }
 }
 

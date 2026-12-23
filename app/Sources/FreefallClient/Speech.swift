@@ -60,7 +60,10 @@ public enum Speech {
 
 public final class SystemSpeech: SpeechEngine {
     public let name = "system"
-    let synth = AVSpeechSynthesizer()
+    // A cloud fallback may never speak. Avoid starting and immediately
+    // releasing a synthesizer while macOS initializes its voice services.
+    private let synthLock = NSLock()
+    private var synth: AVSpeechSynthesizer?
     let voice: AVSpeechSynthesisVoice?
     let rate: Float
 
@@ -83,10 +86,17 @@ public final class SystemSpeech: SpeechEngine {
 
     public func speak(_ text: String) {
         guard let u = utterance(text) else { return }
-        synth.speak(u)  // queued after anything still speaking
+        let player = synthLock.withLock {
+            if let synth { return synth }
+            let created = AVSpeechSynthesizer()
+            synth = created
+            return created
+        }
+        player.speak(u)  // queued after anything still speaking
     }
 
-    public func stop() { synth.stopSpeaking(at: .immediate) }
+    var speaking: Bool { synthLock.withLock { synth }?.isSpeaking == true }
+    public func stop() { synthLock.withLock { synth }?.stopSpeaking(at: .immediate) }
 
     /// Installed voices for the Settings picker: (identifier, "Name (language)").
     public static var voices: [(id: String, name: String)] {
@@ -175,6 +185,10 @@ public final class OpenAISpeech: SpeechEngine {
         fallback?.stop()
     }
 
+    var speaking: Bool {
+        lock.withLock { worker != nil } || (sink as? VoicePlayer)?.playing == true || fallback?.playingReply == true
+    }
+
     func next(_ gen: Int) -> String? {
         lock.lock()
         defer { lock.unlock() }
@@ -252,5 +266,12 @@ public final class OpenAISpeech: SpeechEngine {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+}
+
+public extension SpeechEngine {
+    var playingReply: Bool {
+        if let system = self as? SystemSpeech { return system.speaking }
+        return (self as? OpenAISpeech)?.speaking ?? true
     }
 }

@@ -446,3 +446,146 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+def test_visible_voice_question_has_one_scoped_answer_without_memory(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [['say "Which project?"'], ['done "Project selected"'], ['done "Ready"']], seen)
+
+    async def run():
+        async with client("background", platform="macos") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await run_tasks(ws, s, ["Find the project for editing"])
+            assert not s.history
+            question = s.voice_question[0]
+            await s.listen(b"", transcript="The holiday one", answer_to=question)
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done", title="The holiday one")
+            await until(ws, "computer.label.updated", label="Listening")
+            assert s.voice_question is None
+            await run_tasks(ws, s, ["Check the status"])
+
+    asyncio.run(run())
+    assert "Which project?" in seen[1][1] and "Find the project for editing" in seen[1][1]
+    assert "Which project?" not in seen[2][1]
+
+
+@pytest.mark.parametrize(
+    "action,retry", [("press cmd+n", "press cmd+n"), ("click 42 51", "click 41 53"), ("click 42 51", "double 41 53")]
+)
+def test_duplicate_action_is_withheld_and_planner_can_inspect(monkeypatch, action, retry):
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [[action], [retry], ['say "Is a sheet open?"']], seen)
+
+    async def run():
+        async with client("background", platform="macos", capabilities=["ax.visible"]) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.app_response_timeout_s = 0.01
+            await send(ws, "input.text.append", text="Create a document in this window")
+            for expected in [action, 'say "Is a sheet open?"']:
+                (command,) = (await until(ws, "computer.commands"))["cmds"]
+                assert command["line"] == expected
+                await ack(ws, command)
+            assert (await until(ws, "task.updated", state="done"))["needs_input"]
+            assert not s.stopped
+
+    asyncio.run(run())
+    assert "already acknowledged" in seen[2][1]
+
+
+def test_visible_hint_excludes_values_and_offscreen_controls():
+    from freefall.server.dispatch import visible_hint
+
+    button = dict(role="AXButton", label="Show more", x=30, y=15, w=40, h=20, enabled=False, value="secret")
+    controls = [button, dict(button, x=300, label="outside"), dict(button, role="AXSecureTextField", label="hidden")]
+    hint = visible_hint(controls, 200, 100, "norm1000")
+    assert "Show more" in hint and "250,250" in hint and "disabled" in hint
+    assert not any(word in hint for word in ("secret", "outside", "hidden"))
+
+
+def test_mac_planner_observes_a_new_control_after_a_transition(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [["click 20 20", "click 80 80"], ['say "Which day?"']], seen)
+
+    async def run():
+        async with client("background", platform="macos", capabilities=["ax.query", "ax.visible"]) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.app_response_timeout_s = 0.01
+            await send(ws, "input.text.append", text="Choose a day from the calendar")
+            for label, expected in [("Calendar", "click 20 20"), ("Next month", 'say "Which day?"')]:
+                query = await until(ws, "ax.query")
+                assert query["visible_controls"]
+                await send(
+                    ws,
+                    "ax.result",
+                    query_id=query["query_id"],
+                    frame=[128, 96],
+                    elements=[dict(role="AXButton", label=label, x=15, y=15, w=10, h=10)],
+                )
+                (command,) = (await until(ws, "computer.commands"))["cmds"]
+                assert command["line"] == expected
+                await ack(ws, command)
+            assert (await until(ws, "task.updated", state="done"))["needs_input"]
+
+    asyncio.run(run())
+    assert "Calendar" in seen[0][1] and "Next month" in seen[1][1]
+    assert "Calendar" not in seen[1][1]
+
+
+def test_window_switch_during_planning_never_posts_the_old_click(monkeypatch):
+    from freefall.commands import parse_line
+    from freefall.server.dispatch import WireSink
+
+    async def run():
+        async with client("background", platform="macos") as (_, session):
+            sink = WireSink(session)
+            session.cmd_id = "c_000000000001"
+            session.state["frontmost_app"] = "Editor"
+            sink.planned_front = "Editor"
+
+            async def switch(_):
+                session.state["frontmost_app"] = "Unrelated app"
+
+            async def unexpected(*args, **kwargs):
+                pytest.fail("posted a stale click")
+
+            monkeypatch.setattr(session, "label", switch)
+            monkeypatch.setattr(session, "request", unexpected)
+            result = await sink.execute(parse_line("click 20 20"), session.ring.newest())
+            assert result.error == "stale_target"
+
+    asyncio.run(run())
+
+
+def test_control_setup_observes_new_frames_before_the_only_post(monkeypatch):
+    from test_server import frame
+
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [["click 20 20"], ["click 20 20"], ["click 45 45"], ['say "Which day?"']], seen)
+
+    async def run():
+        async with client("background", platform="macos", capabilities=["ax.visible"]) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.app_response_timeout_s = 0.01
+            await send(ws, "input.text.append", text="Choose a day from the calendar")
+            for seq, reason in enumerate(["loading_controls", "window_raised"], start=18):
+                (command,) = (await until(ws, "computer.commands"))["cmds"]
+                assert command["line"] == "click 20 20"
+                await refuse(ws, command, reason)
+                await asyncio.sleep(0.08)
+                await ws.send(frame(seq))
+            (command,) = (await until(ws, "computer.commands"))["cmds"]
+            assert command["line"] == "click 45 45"
+            await ack(ws, command)
+            (question,) = (await until(ws, "computer.commands"))["cmds"]
+            assert question["line"] == 'say "Which day?"'
+            await ack(ws, question)
+            assert (await until(ws, "task.updated", state="done"))["needs_input"]
+
+    asyncio.run(run())
+    assert "No click was posted" in seen[1][1]
+    assert "now focused" in seen[2][1]

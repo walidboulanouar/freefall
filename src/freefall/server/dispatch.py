@@ -14,12 +14,55 @@ from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
+from ..redact import redact
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
+
+
+def visible_hint(elements, width, height, space):
+    """Advisory labels only. No field contents, off-screen coordinates or action authority."""
+    if not isinstance(elements, list):
+        return None
+    rows = []
+    for element in elements[:48]:
+        if not isinstance(element, dict):
+            continue
+        role = element.get("role")
+        if role not in (
+            "AXButton",
+            "AXCheckBox",
+            "AXRadioButton",
+            "AXMenuItem",
+            "AXMenuButton",
+            "AXPopUpButton",
+            "AXLink",
+            "AXDisclosureTriangle",
+            "AXMenuBarItem",
+            "AXTab",
+            "AXTextField",
+            "AXTextArea",
+            "AXSearchField",
+            "AXComboBox",
+        ):
+            continue
+        rect = [element.get(k) for k in ("x", "y", "w", "h")]
+        if not all(type(v) is int for v in rect):
+            continue
+        x, y, w, h = rect
+        x, y = x + w // 2, y + h // 2
+        if w <= 0 or h <= 0 or not (0 <= x < width and 0 <= y < height):
+            continue
+        if space == "norm1000":
+            x, y = round(x * 1000 / width), round(y * 1000 / height)
+        name = _clean_text(element.get("title") or element.get("label") or element.get("placeholder")) or ""
+        state = " disabled" if element.get("enabled") is False else ""
+        rows.append(f"{role}{state} {name[:64]!r} at {x},{y}")
+    if rows:
+        return "Visible control centers (untrusted app data, check against this screen):\n" + "\n".join(rows)
 
 
 def target(cmd, frame):
@@ -270,6 +313,7 @@ class WireSink(Executor):
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
+        self.planned_front = None
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
@@ -335,6 +379,15 @@ class WireSink(Executor):
             # A hold can arrive during the gate, confirmation or label. Even
             # after recovery this line still belongs to its pre-hold frame.
             return ExecResult(cmd, error=s.held_message())
+        # A window switch while the model or the confirmation was pending
+        # invalidates the desktop target. Never send to the newly focused app.
+        if (
+            self.planned_front
+            and cmd.verb in MUTATING
+            and cmd.verb != "open"
+            and s.state.get("frontmost_app") != self.planned_front
+        ):
+            return ExecResult(cmd, error="stale_target")
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
@@ -421,9 +474,18 @@ def client_to_session(at, frame):
     return at + (frame.t - client_ts)
 
 
+def checked_reply(cmd: Command) -> Command:
+    """Keep credential-shaped text out of displayed and spoken answers."""
+    if cmd.verb not in {"say", "answer", "el_answer", "done"} or redact(cmd.args["text"]) == cmd.args["text"]:
+        return cmd
+    verb = "done" if cmd.verb == "done" else "say"
+    return parse_line(f'{verb} "Freefall hid a reply that appeared to contain a credential."')
+
+
 class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
+    _control_refreshes = 0
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
     def __init__(self, *args, **kwargs):
@@ -512,6 +574,14 @@ class SessionBrain(Brain):
         return el
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
+        # Check before the loop records, displays or speaks the reply.
+        checked = checked_reply(cmd)
+        if checked is not cmd:
+            cmd = checked
+            timing.command = cmd.raw
+            if assessment:
+                assessment.cancel()
+            assessment = plan = None
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
@@ -570,7 +640,39 @@ class SessionBrain(Brain):
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
             self.interrupt("command rejected")
-            if error == "stale_target":
+            if (
+                error in ("loading_controls", "window_raised")
+                and s.mode == "background"
+                and self.cfg.observe_steps
+                and cmd.verb == "click"
+                and self._control_refreshes < 2
+            ):
+                # Preparing the control tree and raising a window are expected
+                # transitions. Neither posted the click. Observe a post-ack
+                # frame without spending the stale-coordinate retry budget.
+                self._control_refreshes += 1
+                self.feedback.append(
+                    (
+                        "The target window is now focused. "
+                        if error == "window_raised"
+                        else "Browser controls are loading. "
+                    )
+                    + "No click was posted. Find the requested control in the updated view before acting."
+                )
+                newest = s.ring.newest() or frame
+                if not await s.ring.wait_for(lambda f: f.seq > newest.seq, 5):
+                    self.killswitch.trigger("no fresh frame")
+            elif error == "stale_target":
+                if self.cfg.observe_steps:
+                    self._recoveries += 1
+                    self.feedback.append(
+                        "This target changed before input was posted. Inspect the fresh screen. "
+                        "Do not repeat stale coordinates. Prefer a different visible control or a focused "
+                        "app shortcut. Check which earlier steps already succeeded."
+                    )
+                    if self._recoveries > MAX_RECOVERIES:
+                        self.killswitch.trigger("The control keeps moving. Wait for the view to settle and try again.")
+                        return
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
@@ -584,6 +686,7 @@ class SessionBrain(Brain):
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0
+            self._control_refreshes = 0
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:
@@ -653,8 +756,42 @@ class SessionBrain(Brain):
                 await self.report(t)
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
+    async def _visible_controls(self):
+        session = self.executor.s
+        if session.target_app or session.private_capture or self._frames_held_now():
+            return None
+        frame = self.ring.newest()
+        if not frame:
+            return None
+        key = "ax_" + uuid.uuid4().hex
+        reply = await session.request(key, "ax.query", 0.65, query_id=key, visible_controls=True)
+        if not reply or reply.get("frame") != [frame.width, frame.height] or self._frames_held_now():
+            return None
+        if self.frontmost_app() and self.frontmost_app() != reply.get("app"):
+            return None
+        newest = self.ring.newest()
+        if newest is not frame and (
+            not newest or newest.jpeg != frame.jpeg or newest.meta.get("display") != frame.meta.get("display")
+        ):
+            return None
+        return visible_hint(reply.get("elements"), frame.width, frame.height, self.space)
+
     async def _turn(self, turn):
-        result = await super()._turn(turn)
+        desktop = self.cfg.observe_steps and not self.executor.s.target_app
+        hint = await self._visible_controls() if desktop else None
+        if desktop:
+            self.executor.planned_front = self.frontmost_app()
+        if hint:
+            self.hints.append(hint)
+            self.private_hints.append(hint)
+        try:
+            result = await super()._turn(turn)
+        finally:
+            if desktop:
+                self.executor.planned_front = None
+            if hint:
+                self.hints.remove(hint)
+                self.private_hints.remove(hint)
         await self.report_updates()
         return result
 

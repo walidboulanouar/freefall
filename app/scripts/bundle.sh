@@ -106,8 +106,10 @@ BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 
 make_app() {
   name="$1"; exe="$2"; plist="$3"; ents="$4"; icon="${5:-}"
-  app="$OUT/$name.app"
-  rm -rf "$app"
+  # Desktop file providers can attach FinderInfo as soon as a bundle appears.
+  # Sign outside the synced tree and never replace a working copy on signing failure.
+  stage="$(mktemp -d)"
+  app="$stage/$name.app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   cp "$BIN/$exe" "$app/Contents/MacOS/$name"
   cp "$plist" "$app/Contents/Info.plist"
@@ -126,6 +128,20 @@ make_app() {
     codesign --force --options runtime --entitlements "$ents" --sign - "$app"
   fi
   codesign --verify --strict "$app"
+  destination="$OUT/$name.app"
+  if [ -e "$destination" ]; then mv "$destination" "$stage/previous.app"; fi
+  # File Provider may tag the root on move. Remove only that generated
+  # Finder metadata, never quarantine or other extended attributes.
+  if mv "$app" "$destination"; then
+    xattr -d com.apple.FinderInfo "$destination" 2>/dev/null || true
+  fi
+  if [ -e "$app" ] || ! codesign --verify --strict "$destination"; then
+    if [ -e "$destination" ]; then mv "$destination" "$stage/failed.app"; fi
+    if [ -e "$stage/previous.app" ]; then mv "$stage/previous.app" "$destination"; fi
+    exit 1
+  fi
+  rm -rf "$stage"
+  app="$destination"
   echo "    built $app ($(codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Signature)' | tr '\n' ' '))"
 }
 

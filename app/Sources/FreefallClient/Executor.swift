@@ -3,6 +3,19 @@ import ApplicationServices
 import Foundation
 import FreefallCore
 
+/// Only these applications have an explicit new-item shortcut and editor check.
+enum DraftApp: String, Sendable {
+    case reminders = "Reminders", notes = "Notes", textEdit = "TextEdit"
+
+    var bundleID: String {
+        switch self {
+        case .reminders: return "com.apple.reminders"
+        case .notes: return "com.apple.Notes"
+        case .textEdit: return "com.apple.TextEdit"
+        }
+    }
+}
+
 /// What happened when one command ran.
 public struct ExecOutcome: Sendable {
     public var ok: Bool
@@ -21,6 +34,9 @@ public struct ExecOutcome: Sendable {
     /// For the user only (client log, pill), never sent to the brain: may
     /// name other apps, e.g. "Blocked by Slack".
     public var localNote: String?
+    public var openedChrome = false
+    public var openedFolder: URL?
+    public var folderChoices: [URL] = []
     /// `point #N`: the element's frame now (global points), for the overlay.
     /// Local only, never sent.
     public var area: CGRect?
@@ -252,6 +268,172 @@ public final class Executor {
     /// the confirmation pill.
     var injected = InjectedInput.shared
 
+    /// Match the actual unmodified Command-N menu item, independent of locale.
+    /// Never send a second shortcut after an AX press, even if it times out.
+    static func isNewItemShortcut(role: String, key: String?, modifiers: Int?) -> Bool {
+        role == "AXMenuItem" && key?.lowercased() == "n" && modifiers == 0
+    }
+
+    static func newDraftItem(_ root: AXNode) -> AXNode? {
+        guard let bar = root.node(kAXMenuBarAttribute) else { return nil }
+        for menu in bar.children where menu.role == "AXMenuBarItem" {
+            for item in menu.children.first?.children ?? [] {
+                guard let key = item.string(kAXMenuItemCmdCharAttribute), key.lowercased() == "n" else { continue }
+                if isNewItemShortcut(role: item.role, key: key,
+                                     modifiers: (item.attr(kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue) {
+                    return item
+                }
+            }
+        }
+        return nil
+    }
+
+    // Background key routing can still point to an unrelated app.
+    func executeDraft(_ command: Command, mapping: Mapping?, front: pid_t?, destination: DraftApp) -> ExecOutcome {
+        guard mode == .background || mode == .drive else { return execute(command, mapping: mapping) }
+        // Only a gated explicit new-item command can switch
+        // apps. The following shortcut and write still require verified focus.
+        if case .open(let name) = command {
+            guard name == destination.rawValue, targetApp == nil, held.isEmpty,
+                  let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: destination.bundleID),
+                  Bundle(url: url)?.bundleIdentifier?.lowercased() == destination.bundleID.lowercased() else {
+                return ExecOutcome(ok: false, error: "Cannot open the requested editor. Check that the app is installed.", via: "none")
+            }
+            if let error = performOpen(.app(path: url.path), true) {
+                return ExecOutcome(ok: false, error: error, via: "none")
+            }
+            return ExecOutcome(ok: true, via: "workspace", postedAt: clock.now())
+        }
+        guard let pid = front, let app = Apps.frontmost, app.processIdentifier == pid,
+              app.bundleIdentifier?.lowercased() == destination.bundleID.lowercased(),
+              targetApp == nil || targetApp.flatMap({ Apps.find($0)?.processIdentifier }) == pid,
+              held.isEmpty else { return ExecOutcome(ok: false, error: "The destination changed. Bring the requested editor forward.", via: "none") }
+        switch command {
+        case .press(let keys) where keys == ["cmd", "n"]:
+            lastPID = pid
+            lastFocused = nil
+            selectedAll = nil
+            launchingPath = nil
+            let root = AXNode.application(pid: pid)
+            AXUIElementSetMessagingTimeout(root.element, 0.4)
+            guard let item = Self.newDraftItem(root), item.enabled, item.pid == pid,
+                  Apps.frontmost?.processIdentifier == pid else {
+                return ExecOutcome(ok: false, error: "New item unavailable in \(destination.rawValue). Check for a dialog or a read-only destination.", via: "none")
+            }
+            let start = clock.now()
+            guard item.perform(kAXPressAction) else {
+                return ExecOutcome(ok: false, error: "Could not verify creation in \(destination.rawValue). Check for an existing item before retrying.", via: "none")
+            }
+            return ExecOutcome(ok: true, via: "ax-press", postedAt: start)
+        case .type:
+            guard let field = AXNode.application(pid: pid).focused,
+                  field.pid == pid, field.enabled, !Self.mayBeSecure(field),
+                  Self.blankReminderEditor(role: field.role, subrole: field.subrole, value: field.value) else {
+                return ExecOutcome(ok: false, error: "dictation_focus", via: "none")
+            }
+            return executeDictation(command, mapping: mapping, front: front, blank: true)
+        default:
+            return ExecOutcome(ok: false, error: "unexpected_draft_command", via: "none")
+        }
+    }
+
+    static func blankReminderEditor(role: String, subrole: String, value: String?) -> Bool {
+        (role == "AXTextField" || role == "AXTextArea") &&
+            subrole != "AXSearchField" && subrole != "AXSecureTextField" && value == ""
+    }
+
+    // Only join consecutive utterances in the same, unchanged editor.
+    // Do not retain the document text or change spacing for a new draft.
+    private var previousInsertion: (element: AXUIElement, hash: Int, time: Double)?
+
+    static func joiningSentences(_ text: String, after before: String, at range: NSRange?) -> String {
+        guard let range, range.length == 0, range.location == before.utf16.count,
+              let last = before.last, ".!?".contains(last),
+              let first = text.first, first.isLetter || first.isNumber else { return text }
+        return " " + text
+    }
+
+    // The active field, never the app left behind by an earlier background command.
+    func executeDictation(_ command: Command, mapping: Mapping?, front: pid_t?, blank: Bool = false) -> ExecOutcome {
+        guard case .type(let text) = command, mode == .background || mode == .drive else {
+            return execute(command, mapping: mapping)
+        }
+        guard let pid = front, pid != ownPID, Apps.frontmost?.processIdentifier == pid,
+              targetApp == nil || targetApp.flatMap({ Apps.find($0)?.processIdentifier }) == pid,
+              held.isEmpty, let field = AXNode.application(pid: pid).focused,
+              field.pid == pid, field.isText, field.enabled, !Self.mayBeSecure(field) else {
+            return ExecOutcome(ok: false, error: "dictation_focus", via: "none")
+        }
+        lastFocused = nil
+        selectedAll = nil
+        lastPID = pid
+        launchingPath = nil
+        // A successful AX write may be reported late. Never follow it with
+        // a second write or a paste into a different field.
+        injected.begin()
+        defer { injected.end() }
+        return insertDictation(text, field: AXTextField(field), blank: blank, element: field.element) {
+            guard Apps.frontmost?.processIdentifier == pid,
+                  let current = AXNode.application(pid: pid).focused else { return false }
+            return CFEqual(field.element, current.element) && !Self.mayBeSecure(current) && current.enabled
+        }
+    }
+
+    func insertDictation(_ payload: String, field: AXTextField, blank: Bool, element: AXUIElement? = nil,
+                         focused: () -> Bool) -> ExecOutcome {
+        let prior = previousInsertion
+        previousInsertion = nil
+        var text = payload
+        let refused = ExecOutcome(ok: false, error: "dictation_focus", via: "none")
+        guard !text.isEmpty, !field.isSecure, let before = field.readValue(),
+              !blank || before.isEmpty else { return refused }
+        let range = field.readRange()
+        if !before.isEmpty {
+            guard let range, range.length == 0, range.location >= 0,
+                  range.location <= before.utf16.count else {
+                return ExecOutcome(ok: false, error: "Place the caret without selecting text, then say retry.", via: "none")
+            }
+        }
+        let selected = field.isSettable(kAXSelectedTextAttribute)
+        // A whole-value write is safe only for an empty editor.
+        guard selected || (before.isEmpty && field.isSettable(kAXValueAttribute)),
+              focused(), field.readValue() == before, field.readRange() == range else { return refused }
+        let at = clock.now()
+        if !blank, let prior, let element, CFEqual(prior.element, element),
+           prior.hash == before.hashValue, at - prior.time < 90 {
+            text = Self.joiningSentences(payload, after: before, at: range)
+        }
+        let expected = (before as NSString).replacingCharacters(
+            in: NSRange(location: before.isEmpty ? 0 : range?.location ?? 0, length: 0), with: text)
+        guard field.set(selected ? kAXSelectedTextAttribute : kAXValueAttribute, text),
+              waitForAXValue(field, matching: { Self.normalizeAXText($0) == Self.normalizeAXText(expected) }) != nil else {
+            return ExecOutcome(ok: false, error: "Could not verify insertion. Check the field before repeating.", via: "none")
+        }
+        if let element, !blank { previousInsertion = (element, expected.hashValue, at) }
+        return ExecOutcome(ok: true, via: selected ? "ax-insert" : "ax-value", postedAt: at)
+    }
+
+    func voiceOpen(_ name: String, context: VoiceFolders, mapping: Mapping?) -> ExecOutcome {
+        func normal() -> ExecOutcome { execute(.open(target: name), mapping: mapping) }
+        guard targetApp == nil, mode == .background || mode == .drive,
+              !name.contains("/"), !name.contains(":"), !name.hasPrefix("~") else { return normal() }
+        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+        let choices = context.candidates(name, finder: VoiceFolders.finderLocation(), desktop: desktop)
+        if let selection = context.selection {
+            guard choices.contains(where: { $0.path == selection.path }) else {
+                return ExecOutcome(ok: false, error: "folder_changed", via: "none")
+            }
+            return execute(.open(target: selection.path), mapping: mapping)
+        }
+        guard let first = choices.first else { return normal() }
+        if choices.count > 1 || resolveOpen(name) != nil {
+            var out = ExecOutcome(ok: false, error: "ambiguous_folder", via: "none")
+            out.folderChoices = choices
+            return out
+        }
+        return execute(.open(target: first.path), mapping: mapping)
+    }
+
     /// `confirmed`: the user said yes to this line (`WireCommand.confirmed`).
     /// Without it, typing into a password field is refused (`secure_field`).
     public func execute(_ cmd: Command, mapping: Mapping?, confirmed: Bool = false) -> ExecOutcome {
@@ -446,8 +628,39 @@ public final class Executor {
         // AX first.
         switch preferAX ? cmd : .wait(ms: 0) {
         case .click(_, _, let button, let count) where button == .left && count == 1:
-            if let p = cursor, let hit = app.elementOrDeepest(at: p) {
-                if let out = axClick(hit, planned: planned, cursor: p) { return out }
+            if let p = cursor {
+                let visible = AXNode.systemWide.element(at: p)
+                if targetApp == nil, let visible, visible.pid > 0, visible.pid != pid, visible.pid != ownPID {
+                    return fail("stale_target")
+                }
+                let exact = visible.flatMap { AXSearch.owningControl($0, pid: pid, point: p) }
+                let hit = exact ?? app.elementOrDeepest(at: p)
+                if let hit, hit.pid == pid {
+                    guard !hit.isSecure else { return fail("stale_target") }
+                    if let out = axClick(hit, planned: planned, cursor: p) { return out }
+                    if targetApp == nil, held.isEmpty,
+                       AXNode.pressRoles.contains(hit.role) || ["AXScrollArea", "AXWebArea", "AXGroup"].contains(hit.role),
+                       let visible, visible.pid == pid, !visible.isSecure {
+                        // A background page may not have built its controls yet.
+                        // No event has been posted. Re-plan on a new frame after
+                        // discovery or a focus change, never click old geometry.
+                        if SecureFieldMask.requestBrowserTree(pid) { return fail("loading_controls") }
+                        let intended = visible.node(kAXWindowAttribute)
+                        let focusedNow = app.node(kAXFocusedWindowAttribute)
+                        let sameWindow = intended.map { w in focusedNow.map { CFEqual(w.element, $0.element) } == true } ?? false
+                        if Apps.frontmost?.processIdentifier != pid || !sameWindow {
+                            lastPID = nil
+                            guard let running = NSRunningApplication(processIdentifier: pid),
+                                  let window = intended, window.pid == pid,
+                                  window.frame?.contains(p) == true, Apps.pidAt(p) == pid,
+                                  let again = AXNode.systemWide.element(at: p), CFEqual(again.element, visible.element),
+                                  window.perform(kAXRaiseAction), running.activate(options: []),
+                                  waitFrontmost(pid), let focused = app.node(kAXFocusedWindowAttribute),
+                                  CFEqual(window.element, focused.element) else { return fail("stale_target") }
+                            return fail("window_raised")
+                        }
+                    }
+                }
             }
         case .type(let text):
             if let out = axType(text, app: app, planned: planned) { return out }
@@ -494,9 +707,27 @@ public final class Executor {
                 obs["focused"] = String(AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false)
                 return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: obs, planned: planned, cursor: cursor)
             }
-            if AXNode.pressRoles.contains(n.role), n.actions.contains(kAXPressAction) {
+            // Chromium can acknowledge an unadvertised AXPress without
+            // acting. Ask for a fresh tree or focus before sending any input.
+            if AXNode.pressRoles.contains(n.role) {
+                guard n.pid == hit.pid, n.frame?.contains(cursor) == true else {
+                    return ExecOutcome(ok: false, error: "stale_target", via: "none")
+                }
                 let t = clock.now()
-                guard n.perform(kAXPressAction) else { return nil }
+                guard n.enabled, !n.isSecure else {
+                    return ExecOutcome(ok: false, error: "element_disabled", via: "none")
+                }
+                guard n.actions.contains(kAXPressAction) else { return nil }
+                let result = AXUIElementPerformAction(n.element, kAXPressAction as CFString)
+                // A timeout may mean the event already ran. Do not post a
+                // second click through the process event fallback.
+                if result == .cannotComplete {
+                    return ExecOutcome(ok: false, error: "Control did not acknowledge the press. Check its result before retrying.", via: "none")
+                }
+                if result == .actionUnsupported || result == .notImplemented { return nil }
+                guard result == .success else {
+                    return ExecOutcome(ok: false, error: "stale_target", via: "none")
+                }
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: n.summary, planned: planned, cursor: cursor)
             }
             node = n.parent
@@ -837,7 +1068,12 @@ public final class Executor {
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
         }
-        return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
+        var outcome = ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
+        if case .app(let path) = target {
+            outcome.openedChrome = Bundle(path: path)?.bundleIdentifier == "com.google.Chrome"
+        }
+        if case .folder(let path) = target { outcome.openedFolder = URL(fileURLWithPath: path) }
+        return outcome
     }
 
     // MARK: - copy X Y W H

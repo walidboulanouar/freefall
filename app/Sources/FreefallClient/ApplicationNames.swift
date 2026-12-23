@@ -9,6 +9,27 @@ enum ApplicationNames {
     /// translated name from one of its InfoPlist.strings.
     enum Match: Equatable { case identity, localized }
 
+    // Reading every InfoPlist.strings again for the next folder name can
+    // take seconds. Cache only translations, never a resolution or a PID.
+    // Keep enumerating installed apps and checking identities on each lookup.
+    private final class Translations: @unchecked Sendable {
+        private let cache = NSCache<NSString, NSArray>()
+        init() { cache.countLimit = 512 }
+
+        func names(in bundle: Bundle, keys: [String]) -> [String] {
+            let url = bundle.bundleURL
+            let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            let version = bundle.infoDictionary?["CFBundleVersion"] as? String ?? ""
+            let key = "\(url.path)|\(version)|\(modified?.timeIntervalSince1970 ?? 0)" as NSString
+            if modified != nil, let hit = cache.object(forKey: key) as? [String] { return hit }
+            let names = ApplicationNames.translations(in: bundle, keys: keys)
+            if modified != nil { cache.setObject(names as NSArray, forKey: key) }
+            return names
+        }
+    }
+
+    private static let localized = Translations()
+
     static func match(_ query: String, url: URL) -> Match? {
         func equal(_ candidate: String?) -> Bool {
             candidate?.caseInsensitiveCompare(query) == .orderedSame
@@ -18,6 +39,11 @@ enum ApplicationNames {
         if equal(bundle.bundleIdentifier) { return .identity }
         let keys = ["CFBundleDisplayName", "CFBundleName"]
         if keys.contains(where: { equal(bundle.infoDictionary?[$0] as? String) }) { return .identity }
+        return localized.names(in: bundle, keys: keys).contains(where: { equal($0) }) ? .localized : nil
+    }
+
+    private static func translations(in bundle: Bundle, keys: [String]) -> [String] {
+        var names = Set<String>()
         for key in keys {
             for tag in bundle.localizations {
                 let value: String?
@@ -28,10 +54,10 @@ enum ApplicationNames {
                     value = bundle.url(forResource: tag, withExtension: "lproj")
                         .flatMap { Bundle(url: $0) }?.localizedString(forKey: key, value: nil, table: "InfoPlist")
                 }
-                if value != key, equal(value) { return .localized }
+                if let value, value != key { names.insert(value) }
             }
         }
-        return nil
+        return Array(names)
     }
 
     static func matches(_ query: String, url: URL) -> Bool { match(query, url: url) != nil }
