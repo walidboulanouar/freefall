@@ -814,7 +814,7 @@ def test_bring_to_front_gives_up_after_the_timeout():
     sleeps = []
     front = FakeFront(front=TERMINAL, obeys=False)
     assert not bring_to_front(front, TARGET, timeout_s=0.2, poll_s=0.05, sleep=sleeps.append)
-    assert len(sleeps) == 4 and front.front == TERMINAL
+    assert len(sleeps) == 3 and front.front == TERMINAL
 
 
 def test_mac_front_pid_reads_lsappinfo(monkeypatch):
@@ -856,7 +856,10 @@ def test_only_macos_has_a_front_app_reader(monkeypatch):
 # ------------------------------------------------ activation fallback
 def test_bring_to_front_says_activation_brought_it():
     front = FakeFront(front=TERMINAL)
-    assert bring_to_front(front, TARGET, sleep=lambda s: None) == "activate"
+    sleeps = []
+    assert bring_to_front(front, TARGET, sleep=sleeps.append) == "activate"
+    assert sleeps == []
+    assert front.reads == 2
     assert front.opened == []
 
 

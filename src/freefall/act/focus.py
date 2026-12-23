@@ -128,10 +128,12 @@ def bring_to_front(
         return "already"
 
     def read_back() -> bool:
-        for _ in range(max(1, round(timeout_s / poll_s))):
-            sleep(poll_s)
+        attempts = max(1, round(timeout_s / poll_s))
+        for i in range(attempts):
             if front.front_pid() == pid:
                 return True
+            if i + 1 < attempts:
+                sleep(poll_s)
         return False
 
     if front.activate(pid) and read_back():
