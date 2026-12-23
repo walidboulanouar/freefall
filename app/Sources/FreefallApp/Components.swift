@@ -54,6 +54,7 @@ struct ModeSegments: View {
                 }
                 .buttonStyle(.plain)
                 .help(disabled ? "Turn on Allow Drive mode in Settings first" : m.note)
+                .disabled(disabled)
                 .accessibilityLabel(m.title)
                 .accessibilityAddTraits(mode == m ? .isSelected : [])
             }
@@ -76,8 +77,8 @@ extension InputMode {
     var note: String {
         switch self {
         case .dryRun: return "Shows what it would do. Nothing is clicked."
-        case .background: return "Acts in your apps while you keep working. Your pointer stays put."
-        case .drive: return "Uses your real mouse and keyboard. Move to take over."
+        case .background: return "Opens apps without bringing them forward."
+        case .drive: return "Brings apps forward. Move your mouse to take over."
         case .guide: return "Explains, points and draws. You do the clicking; it never acts."
         }
     }

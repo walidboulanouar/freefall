@@ -1123,15 +1123,15 @@ import Testing
         #expect(secureOut?.observed["value"] == nil)
         #expect(secureSets == 1)
 
-        // Genuine AX no-op still returns nil so pid-events fallback remains available.
+        // A stale read and a genuine no-op look identical. Never duplicate an accepted write.
         var noopSets = 0
         let noopField = Executor.AXTextField(
             readValue: { "" },
             isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
             set: { _, _ in noopSets += 1; return true }
         )
-        #expect(ex.axType("hello", field: noopField, planned: []) == nil)
-        #expect(noopSets == 2)
+        #expect(ex.axType("hello", field: noopField, planned: [])?.error == "insert_unverified")
+        #expect(noopSets == 1)
     }
 
     @Test func axTypeRequiresCountIncreaseWhenAppendingDuplicateTextViaAXValue() {
@@ -1146,7 +1146,7 @@ import Testing
             isSettable: { $0 == kAXValueAttribute },
             set: { _, _ in changed = true; return true }
         )
-        #expect(ex.axType("hello", field: field, planned: []) == nil)
+        #expect(ex.axType("hello", field: field, planned: [])?.error == "insert_unverified")
 
         // When it truly appends a second "hello", accept it.
         var appended = false
@@ -1157,5 +1157,16 @@ import Testing
         )
         let out = ex.axType("hello", field: okField, planned: [])
         #expect(out?.ok == true && out?.via == "ax-value")
+    }
+
+    @Test func selectedBrowserAddressIsReplacedOnce() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        var address = "https://old.example"
+        var writes = 0
+        var field = Executor.AXTextField(readValue: { address }, isSettable: { $0 == kAXValueAttribute },
+                                         set: { _, value in writes += 1; address = value; return true })
+        field.readRange = { NSRange(location: 0, length: address.utf16.count) }
+        #expect(ex.axType("https://example.com", field: field, planned: [])?.ok == true)
+        #expect(address == "https://example.com" && writes == 1)
     }
 }

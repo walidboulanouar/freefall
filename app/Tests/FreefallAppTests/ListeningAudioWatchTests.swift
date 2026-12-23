@@ -1,6 +1,6 @@
 import Foundation
-import FreefallClient
-import FreefallCore
+@testable import FreefallClient
+@testable import FreefallCore
 import Testing
 @testable import FreefallApp
 
@@ -48,7 +48,66 @@ private func watchState(_ mic: FakeMic) -> AppState {
     return s
 }
 
-// MARK: - Pure watchdog
+private final class UnusedRecognizer: OnDeviceRecognizer {
+    func supportsOnDevice(_ locale: Locale) -> Bool { false }
+    func authorize() async -> Bool { false }
+    func transcribe(_ pcm: Data, locale: Locale) async throws -> String { "" }
+}
+
+@MainActor @Test(arguments: [true, false])
+func firstTalkSurvivesConnection(releaseFirst: Bool) {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.session = nil
+    state.status = .off
+    var starts = 0
+    state.ensureBrain = { _, _ in starts += 1 }
+    state.startListening()
+    mic.emit(Data([1, 2]))
+    mic.emit(Data([3, 4]))
+    #expect(starts == 1)
+    if releaseFirst { state.stopListening() }
+    var config = SessionConfig()
+    config.onDeviceSpeech = UnusedRecognizer()
+    let s = ClientSession(config: config)
+    state.session = s
+    state.wire(s)
+    #expect(s.connection.sentFrames == 0)
+    s.events.connected(SessionCreated(session: "ready"))
+    #expect(s.connection.sentFrames == 1)
+    if !releaseFirst { mic.emit(Data([5, 6])); state.stopListening() }
+    #expect(s.talkPCM == (releaseFirst ? Data([1, 2, 3, 4]) : Data([1, 2, 3, 4, 5, 6])))
+    #expect(s.connection.sentFrames == (releaseFirst ? 1 : 2))
+    let count = s.connection.sentEvents
+    #expect(count >= 1)
+    state.stopListening()
+    #expect(s.connection.sentEvents == count)
+}
+
+@MainActor @Test(arguments: ["stop", "failure", "overflow", "disclosure", "mode"])
+func pendingTalkNeverReplaysAfterCancellation(reason: String) {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.session = nil
+    state.status = .connecting
+    state.ensureBrain = { _, _ in Issue.record("already connecting") }
+    state.startListening()
+    mic.emit(Data(count: reason == "overflow" ? 576002 : 8))
+    state.stopListening()
+    switch reason {
+    case "stop": state.stop()
+    case "failure": state.failPending("offline")
+    case "mode": state.mode = state.mode == .guide ? .dryRun : .guide
+    case "disclosure": state.consent = Disclosure.Consent(accepted: [])
+    default: break
+    }
+    let s = ClientSession(config: SessionConfig())
+    state.session = s
+    state.wire(s)
+    s.events.connected(SessionCreated(session: "ready"))
+    #expect(s.connection.sentFrames == 0)
+    #expect(!state.listening && !state.transcribing)
+}
 
 @Test func watchWarnsOnceAfterNoAudioAndRecoversWhenAudioReturns() {
     var watch = MicrophoneAudioWatch(timeout: 2)

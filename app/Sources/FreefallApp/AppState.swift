@@ -140,6 +140,7 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
+            if mode != oldValue { cancelRecording() }
             if mode != oldValue, let active = session {
                 active.close()
                 session = nil
@@ -422,6 +423,18 @@ final class AppState: ObservableObject {
     var session: ClientSession?
     let mic: any MicrophoneStreaming
     var audioSeq: UInt32 = 0
+    private var talkStartSeq: UInt32 = 0
+    // Only the first utterance while connecting. Never send a truncated command.
+    private final class PendingTalk {
+        let id = UUID()
+        let started = ProcessInfo.processInfo.systemUptime
+        var pcm = Data()
+        var released: CGPoint?
+        var overflow = false
+    }
+    private var pendingTalk: PendingTalk?
+    @Published var transcribing = false
+    @Published var commandResult: BuddyState?
     /// Monotonic clock for the microphone arrival watchdog; replaced in tests.
     var audioClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// Runs repeated audio arrival checks while capture is active; returns a
@@ -506,7 +519,10 @@ final class AppState: ObservableObject {
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
-        speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
+        // A separate local build can choose an installed model without changing
+        // the active release's defaults. A saved user selection always wins.
+        let bundledSpeech = Bundle.main.object(forInfoDictionaryKey: "FreefallDefaultSpeech") as? String
+        speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel") ?? bundledSpeech)?.id ?? ""
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
@@ -737,6 +753,7 @@ final class AppState: ObservableObject {
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
+        cancelRecording()
         reconnectWork?.cancel()  // a connect now replaces a scheduled retry
         reconnectWork = nil
         let attempt = UUID()
@@ -877,6 +894,7 @@ final class AppState: ObservableObject {
     }
 
     func failPending(_ why: String) {
+        cancelRecording()
         pendingText.removeAll()
         if firstLook {
             firstLookState = .failed(why)
@@ -961,6 +979,7 @@ final class AppState: ObservableObject {
             // close before anything is sent, and ask with that company named.
             // Queued requests wait for the answer.
             guard self.disclosureAccepted else {
+                self.cancelRecording()
                 s.close()
                 self.session = nil
                 self.status = .off
@@ -974,6 +993,7 @@ final class AppState: ObservableObject {
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
+            self.flushTalk()
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
@@ -1006,21 +1026,33 @@ final class AppState: ObservableObject {
             self?.demoSaid = text
             self?.showAnswer(text)
         }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.label = { [weak self] l in
+            self?.label = BuddyState(label: l.label)
+            if l.label == "Paused" {
+                self?.transcribing = false
+                if self?.commandResult != .error { self?.commandResult = .paused }
+            }
+        }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
+        s.onUserStop = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.cancelInput()
+        }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
         }
         s.events.error = { [weak self] e in
+            self?.transcribing = false
+            self?.commandResult = .error
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
             let n = CompanionNotice.error(code: e.code, message: e.message)
-            if n.full != n.short { self?.showProblem(n.full) }
+            if n.full != n.short || self?.answer == nil { self?.showProblem(n.full) }
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
         s.events.log = { NSLog("Freefall: %@", $0) }
@@ -1032,6 +1064,8 @@ final class AppState: ObservableObject {
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        commandResult = nil
+        if answerIsProblem { answer = nil }
         // Name a missing permission now, instead of sending a request no frame can follow.
         if let problem = checkReadiness(for: .typed) {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
@@ -1174,9 +1208,16 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
-        pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        cancelInput()
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
+    }
+
+    private func cancelInput() {
+        commandResult = .paused
+        cancelRecording()
+        if live { endLive(notify: true) }
+        pendingText.removeAll()  // a request still waiting for the brain is dropped too
     }
 
     /// Ends a first look that did not finish (Stop, a mode change).
@@ -1206,12 +1247,21 @@ final class AppState: ObservableObject {
         mic.onChunk = { [weak self] c in
             guard let self else { return }
             self.audioWatchLock.lock()
-            let current = self.audioGeneration
+            guard self.audioGeneration == gen, !requiresLive || self.live else {
+                self.audioWatchLock.unlock()
+                return
+            }
+            if let talk = self.pendingTalk {
+                if talk.pcm.count + c.count <= 12 * 48_000 {
+                    talk.pcm.append(c)
+                } else {
+                    talk.overflow = true
+                }
+            } else {
+                self.audioSeq &+= 1
+                self.session?.sendAudio(c, seq: self.audioSeq)
+            }
             self.audioWatchLock.unlock()
-            guard current == gen else { return }
-            if requiresLive && !self.live { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
             self.noteAudio(gen, at: self.audioClock())
         }
         stopAudioWatch?()
@@ -1301,6 +1351,7 @@ final class AppState: ObservableObject {
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
+        guard pendingTalk == nil, !transcribing else { return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
@@ -1344,25 +1395,42 @@ final class AppState: ObservableObject {
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
-        guard !listening, !live else { return }
+        guard !listening, !live, !transcribing, label != .waiting else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         // A denied microphone records silence: say so instead of showing Listening.
         if let problem = checkReadiness(for: .spoken) {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
             return
         }
-        if session == nil || status != .connected { connect() }
-        session?.resumeInput()
+        guard pendingTalk == nil else { return }
+        commandResult = nil
+        if answerIsProblem { answer = nil }
+        if status != .connecting && (session == nil || status != .connected) { connect() }
+        if let session, status == .connected {
+            session.resumeInput()
+            session.beginTalk()
+        } else {
+            guard status == .connecting else { return }
+            let talk = PendingTalk()
+            pendingTalk = talk
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self, id = talk.id] in
+                guard let self, self.pendingTalk?.id == id else { return }
+                self.cancelRecording()
+                self.recordingError("Connection took too long. Try again.")
+            }
+        }
         mic.deviceID = chosenMicrophone
-        session?.beginTalk()
+        talkStartSeq = audioSeq
         beginAudioCapture(requiresLive: false)
         do {
             try mic.start()
             listening = true
+            transcribing = false
             overlay.model.set(state: .listening)
         } catch {
             endAudioCapture()
-            overlay.model.showError("Microphone unavailable")
+            pendingTalk = nil
+            recordingError("Microphone unavailable")
         }
     }
 
@@ -1371,8 +1439,53 @@ final class AppState: ObservableObject {
         mic.stop()
         endAudioCapture()
         listening = false
-        session?.endAudio()
+        transcribing = audioSeq != talkStartSeq || pendingTalk?.pcm.isEmpty == false
         overlay.model.set(state: .thinking)
+        if pendingTalk != nil {
+            pendingTalk?.released = Displays.pointer
+            flushTalk()
+        } else {
+            session?.endAudio()
+        }
+    }
+
+    private func recordingError(_ message: String) {
+        commandResult = .error
+        showProblem(message)
+        overlay.model.showError(message)
+    }
+
+    private func cancelRecording() {
+        if listening {
+            mic.stop()
+            endAudioCapture()
+            listening = false
+        }
+        pendingTalk = nil
+        transcribing = false
+    }
+
+    private func flushTalk() {
+        guard let talk = pendingTalk, let session, status == .connected else { return }
+        // Serialize the prefix with the mic thread so new chunks cannot overtake it.
+        audioWatchLock.lock()
+        pendingTalk = nil
+        guard disclosureAccepted, !live, !talk.overflow, listening || !talk.pcm.isEmpty,
+              ProcessInfo.processInfo.systemUptime - talk.started < 12 else {
+            audioGeneration &+= 1
+            audioWatchLock.unlock()
+            cancelRecording()
+            recordingError("Recording discarded. Try again.")
+            return
+        }
+        session.resumeInput()
+        session.beginTalk()
+        if !talk.pcm.isEmpty {
+            audioSeq &+= 1
+            session.sendAudio(talk.pcm, seq: audioSeq)
+        }
+        audioWatchLock.unlock()
+        if let pointer = talk.released { session.endAudio(at: pointer) }
     }
 
     // MARK: - Companion: microphone, answer, memory
@@ -1493,6 +1606,13 @@ final class AppState: ObservableObject {
     // MARK: - Task bookkeeping
 
     func taskUpdated(_ t: TaskUpdated) {
+        if t.state == "active" {
+            transcribing = false
+            commandResult = nil
+        } else if current?.run == TaskBook.run(session: brainSession, task: t.task_id), commandResult != .error {
+            if t.state == "done" { commandResult = .done }
+            if t.state == "stopped" { commandResult = .paused }
+        }
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         // Task ids restart with each brain session; this set is cleared on connect.
         if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),

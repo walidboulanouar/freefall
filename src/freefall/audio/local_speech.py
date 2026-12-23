@@ -90,28 +90,27 @@ MODELS = {
         "nemo-conformer-tdt",
         "int8",
     ),
-    # The int8 encoder invents text on CPUs without VNNI (Intel Macs), so this
-    # pairs the full-precision encoder with the int8 decoder.
+    # Upstream fixed non-VNNI quantization. Keep the new files separate from mixed precision.
     "canary:180m-flash": LocalModel(
-        "canary-180m-flash-mix",
+        "canary-180m-flash-int8",
         "istupakov/canary-180m-flash-onnx",
-        "a9b578f6113a23995e1e75224ead44db1582e74b",
+        "ff367fd5fdee8c217714dbbdae89122874aab97a",
         {
             "config.json": ("config.json", 193, "9aaa81c1b2c812b338e9ad4fbe008ce5e8f0dea54adcf7730b5409af0e494734"),
             "vocab.txt": ("vocab.txt", 53555, "2dae6fc7815f9640645e0c765522b278ee0cef49b482d91f6913e334628d3e77"),
-            "decoder-model.mix.onnx": (
+            "decoder-model.int8.onnx": (
                 "decoder-model.int8.onnx",
-                85218444,
-                "e606b2a5560c1d6f2438c81bca47788ba2a23fa084d2175bb3671d164dc80a2a",
+                85230868,
+                "8016425eca11218194d0a6b0809e36f321f2aec1773004d3c282f10f1abf6842",
             ),
-            "encoder-model.mix.onnx": (
-                "encoder-model.onnx",
-                497039619,
-                "412ba7a5e2c8c4b925ac3a3d7c2447e631c4d19c7908311a0709c3db36eb051f",
+            "encoder-model.int8.onnx": (
+                "encoder-model.int8.onnx",
+                133449056,
+                "c2f6bd7b5f1e91438498fc42b05d8037845659dea03f5f45652a9cfefe231148",
             ),
         },
         "nemo-conformer-aed",
-        "mix",
+        "int8",
         ("en", "de", "es", "fr"),
     ),
     "whisper:small": LocalModel(

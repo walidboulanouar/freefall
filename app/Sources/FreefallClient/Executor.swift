@@ -633,7 +633,9 @@ public final class Executor {
 
     func axType(_ text: String, field: AXTextField, planned: [OSEvent]) -> ExecOutcome? {
         guard !text.isEmpty else { return nil }
-        let before = field.isSecure ? "" : (field.readValue() ?? "")
+        let original = field.isSecure ? nil : field.readValue()
+        let before = original ?? ""
+        let uncertain = ExecOutcome(ok: false, error: "insert_unverified", via: "ax", planned: planned)
         let t = clock.now()
         // 1) Replace the selection (inserts at the caret, like typing).
         if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, text) {
@@ -645,20 +647,32 @@ public final class Executor {
                 obs["value"] = after
                 return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: obs, planned: planned)
             }
+            // A delayed renderer may still commit this write. Never send it twice.
+            return uncertain
         }
         // 2) Set the whole value. Empty Chromium/Electron `contenteditable`
         // fields report `"\n"` as their empty-block sentinel; drop it so we do
         // not prepend a stray leading newline/space before the dictated text.
-        let nextValue = (before == "\n" || before == "\r\n") && !text.hasPrefix("\n") ? text : before + text
+        guard let original else { return nil }
+        let nextValue: String
+        let selection = field.readRange()
+        if let selection {
+            guard let range = Range(selection, in: original) else { return nil }
+            nextValue = original.replacingCharacters(in: range, with: text)
+        } else {
+            nextValue = (before == "\n" || before == "\r\n") && !text.hasPrefix("\n") ? text : before + text
+        }
         if field.isSettable(kAXValueAttribute), field.set(kAXValueAttribute, nextValue) {
-            if field.isSecure {
-                return ExecOutcome(ok: true, via: "ax-value", postedAt: clock.now(), observed: field.summary(), planned: planned)
-            }
-            if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: true) {
+            if let after = waitForAXValue(field, matching: {
+                let actual = Self.normalizeAXText($0)
+                let expected = Self.normalizeAXText(nextValue)
+                return actual == expected || actual == expected + "\n"
+            }) {
                 var obs = field.summary()
                 obs["value"] = after
                 return ExecOutcome(ok: true, via: "ax-value", postedAt: clock.now(), observed: obs, planned: planned)
             }
+            return uncertain
         }
         return nil
     }
@@ -808,9 +822,21 @@ public final class Executor {
             }
         }
         var observed = ["open": kind]
-        if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
-           let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
-            observed["opened_app"] = app.localizedName
+        if mode == .drive {
+            // Workspace completion doesn't guarantee that subsequent keys land
+            // in the requested app. Do not retry an open that already ran.
+            let path: String?
+            switch target {
+            case .app(let app): path = app
+            case .link(_, let browser): path = browser?.path
+            case .folder: path = nil
+            }
+            if let path {
+                guard let pid = runningPID(path), waitFrontmost(pid) else { return fail("target_not_front") }
+                if kind == "app", let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
+                    observed["opened_app"] = app.localizedName
+                }
+            }
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
     }

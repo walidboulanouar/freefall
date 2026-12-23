@@ -137,14 +137,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return false
     }
 
-    /// The command box: the popover under the menu-bar icon when the icon is
-    /// on screen and clear of the notch, else a floating window (CommandBox).
+    /// The keyboard shortcut opens the floating command bar on the pointer's screen.
     func openCommandBox() {
-        NSApp.activate(ignoringOtherApps: true)
-        showCommandBox()
+        showCommandPanel()
     }
 
-    /// The menu-bar click and the open shortcut both come here. The popover
+    /// The menu-bar click comes here. The popover
     /// is sized for the screen of the icon before it is shown, and checked
     /// once shown: if any of it is outside that screen's visible frame
     /// (under the menu bar, behind the notch, past an edge), the floating
@@ -238,7 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let screens = NSScreen.screens
         let pointer = CommandBox.visibleFrame(at: NSEvent.mouseLocation, screens: screens.map { ($0.frame, $0.visibleFrame) })
         guard let screen = screen ?? screens.first(where: { $0.visibleFrame == pointer }) ?? NSScreen.main else { return }
-        let host = NSHostingController(rootView: commandView(on: screen).background(P.surface))
+        let host = NSHostingController(rootView: commandView(on: screen).padding(.top, 22).background(P.surface))
         host.sizingOptions = [.preferredContentSize]
         host.view.setFrameSize(host.preferredContentSize)  // placed from its real size, as the popover
         let p = NSPanel(contentViewController: host)
@@ -246,6 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         p.title = "Freefall"
         p.titleVisibility = .hidden
         p.titlebarAppearsTransparent = true
+        p.isMovableByWindowBackground = true
         p.level = .floating
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false

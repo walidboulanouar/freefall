@@ -564,7 +564,20 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                # Never echo a planner argument or the client's free-form error.
+                code = str(error or "").partition(":")[0]
+                reason = {
+                    "insert_unverified": "could not verify the write. Check the field before retrying",
+                    "no_target_app": "no receiving app",
+                    "off_target_app": "outside the shared app",
+                    "target_not_front": "requested app is not in front",
+                    "target_changed": "focus changed",
+                    "open_not_found": "app or folder not found",
+                    "open_timeout": "open timed out",
+                    "open_failed": "macOS could not open the target",
+                    "background_focus": "focus requires Drive",
+                }.get(code, "safety check denied" if timing.extra.get("verdict") == "deny" else "execution failed")
+                self.killswitch.trigger(f"{cmd.verb} stopped: {reason}")
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:

@@ -1304,6 +1304,8 @@ class Session:
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
+        "target_not_front": "the requested app did not come to the front",
+        "insert_unverified": "could not verify the write. Check the field before retrying",
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",
         "open_invalid_url": "check the link or mail address",
         "open_not_found": "no app or folder by that name",

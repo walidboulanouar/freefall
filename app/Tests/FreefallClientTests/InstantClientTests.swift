@@ -11,6 +11,8 @@ import Testing
 
     func executor(_ mode: InputMode, target: String? = nil, opens: Opens) -> Executor {
         let e = Executor(mode: mode, targetApp: target)
+        e.runningPID = { _ in 4242 }
+        e.frontmostPID = { 4242 }
         e.resolveOpen = { name in
             switch name.lowercased() {
             case "safari": return .app(path: "/Applications/Safari.app")
@@ -24,6 +26,25 @@ import Testing
             return nil
         }
         return e
+    }
+
+    @Test func driveChecksActualForegroundBeforeContinuing() {
+        let opens = Opens()
+        let e = executor(.drive, target: "Safari", opens: opens)
+        e.targetBrowser = { URL(fileURLWithPath: "/Applications/Safari.app") }
+        e.frontmostWait = 0
+        e.frontmostPID = { 13 }
+        for target in ["Safari", "https://example.com"] {
+            #expect(e.execute(.open(target: target), mapping: nil).error == "target_not_front")
+        }
+        #expect(opens.calls.count == 2 && e.postedCount == 0)
+        e.frontmostWait = 0.5
+        var polls = 0
+        e.frontmostPID = { polls += 1; return polls == 1 ? 13 : 4242 }
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(polls == 2 && opens.calls.count == 3)
+        e.runningPID = { _ in nil }
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).error == "target_not_front")
     }
 
     @Test func webAndDraftUseOnlyTheWorkspace() throws {
@@ -148,6 +169,7 @@ import Testing
         for mode in [InputMode.dryRun, .drive] {
             let other = executor(mode, opens: opens)
             other.runningPID = { _ in 4242 }
+            other.frontmostPID = { 4242 }
             #expect(other.execute(.open(target: "Safari"), mapping: nil).ok && other.lastPID == nil)
         }
     }
