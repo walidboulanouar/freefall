@@ -37,7 +37,7 @@ use windows::core::{BOOL, Interface};
 use super::{monitor, probe};
 use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
-use crate::winlist;
+use crate::winlist::{self, ExcludedApps};
 
 const MAX_ANCESTOR_DEPTH: usize = 40;
 /// UIA connection and transaction timeout for this client's own calls.
@@ -60,6 +60,17 @@ pub struct WinInput {
     /// When the last drive batch was a Start-key line (`keys::is_start_key`);
     /// any later batch that is not only pauses clears it.
     start_key_at: Option<Instant>,
+    /// `--exclude-app`: never pointed at, typed into or posted to.
+    excluded: ExcludedApps,
+}
+
+impl WinInput {
+    pub fn new(excluded: ExcludedApps) -> Self {
+        WinInput {
+            excluded,
+            ..Default::default()
+        }
+    }
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -553,6 +564,9 @@ impl WinInput {
                     };
                     // SAFETY: plain queries; the result is checked before use.
                     let h = unsafe { WindowFromPoint(screen) };
+                    if probe::excluded_at(x, y, &self.excluded) {
+                        return Err(winlist::EXCLUDED_APP.into());
+                    }
                     if !owned_by(h, target) {
                         return Err("off_target_window".into());
                     }
@@ -579,6 +593,9 @@ impl WinInput {
                     };
                     // SAFETY: as above.
                     let h = unsafe { WindowFromPoint(screen) };
+                    if probe::excluded_at(x, y, &self.excluded) {
+                        return Err(winlist::EXCLUDED_APP.into());
+                    }
                     if !owned_by(h, target) {
                         return Err("off_target_window".into());
                     }
@@ -697,15 +714,25 @@ impl WinInput {
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
+        let mut cursor = POINT::default();
+        // SAFETY: plain reads; results are checked before use.
+        let (cursor, front) = unsafe {
+            let _ = GetCursorPos(&mut cursor);
+            (cursor, GetForegroundWindow())
+        };
+        let excluded = &self.excluded;
+        if !excluded.is_empty() {
+            // Full screen and Private mode: never at or into an excluded app.
+            keys::require_not_excluded(
+                events,
+                (cursor.x as f64, cursor.y as f64),
+                &|x, y| probe::excluded_at(x, y, excluded),
+                probe::excluded_window(front, excluded),
+            )?;
+        }
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent.
-            let mut cursor = POINT::default();
-            // SAFETY: plain reads; results are checked before use.
-            let (cursor, front) = unsafe {
-                let _ = GetCursorPos(&mut cursor);
-                (cursor, GetForegroundWindow())
-            };
             let on_target = |x: f64, y: f64| {
                 // SAFETY: a plain query; the window is checked against the target.
                 owned_by(
@@ -736,7 +763,10 @@ impl WinInput {
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
         // SAFETY: a plain read.
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
-        let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
+        let on_target = |w: isize| {
+            let w = HWND(w as *mut _);
+            target.is_none_or(|t| owned_by(w, t)) && !probe::excluded_window(w, excluded)
+        };
         let is_start =
             |w: isize| probe::image_path(probe::pid_of(probe::hwnd(w))).is_some_and(|p| keys::is_start_image(&p));
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);

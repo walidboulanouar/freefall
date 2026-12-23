@@ -178,13 +178,33 @@ pub fn password_manager_rects_for(
     exe: &dyn Fn(u32) -> Option<String>,
     title: &dyn Fn(isize) -> String,
 ) -> Vec<[f64; 4]> {
+    hidden_window_rects(raws, target_pid, exe, title, true, &ExcludedApps::default())
+}
+
+/// The visible parts of the windows every frame blacks out: password
+/// managers' (unless `password_managers` is false, `--show-password-managers`)
+/// and the apps the user excluded (`--exclude-app`), whose image only is
+/// read, never their title. One window list serves both. `target_pid` as for
+/// [`password_manager_rects_for`].
+pub fn hidden_window_rects(
+    raws: &[RawWindow],
+    target_pid: Option<u32>,
+    exe: &dyn Fn(u32) -> Option<String>,
+    title: &dyn Fn(isize) -> String,
+    password_managers: bool,
+    excluded: &ExcludedApps,
+) -> Vec<[f64; 4]> {
     // EnumWindows lists top first: each vault loses the parts that opaque,
     // captured windows in front of it cover (privacy::visible_vaults_for).
     visible_vaults_for(
         raws,
         |w| {
+            if !w.on_screen() {
+                return false;
+            }
             let (pid, _) = owner(w);
-            w.on_screen() && is_password_manager(&exe(pid).unwrap_or_default(), &title(w.hwnd))
+            let image = exe(pid).unwrap_or_default();
+            excluded.matches(&image) || (password_managers && is_password_manager(&image, &title(w.hwnd)))
         },
         |w| w.on_screen() && !w.see_through && !w.excluded_from_capture,
         |w| target_pid.is_some_and(|pid| owner(w).0 == pid),
@@ -199,6 +219,55 @@ pub fn password_manager_rects(
     title: &dyn Fn(isize) -> String,
 ) -> Vec<[f64; 4]> {
     password_manager_rects_for(raws, None, exe, title)
+}
+
+/// The apps named with `--exclude-app EXE` (repeatable): by executable file
+/// name, case-insensitive, `.exe` and any folder optional, matched as
+/// `--private` matches (`KeePassXC.exe`, `keepassxc` and a full path name
+/// the same app). Their windows are blacked out of every frame, never bound,
+/// read or acted on, and never named to the brain.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExcludedApps(Vec<String>);
+
+impl ExcludedApps {
+    /// Blank names are dropped (the argument parser refuses them first).
+    pub fn new(names: impl IntoIterator<Item = String>) -> Self {
+        ExcludedApps(names.into_iter().filter(|n| !n.trim().is_empty()).collect())
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn names(&self) -> &[String] {
+        &self.0
+    }
+    /// The image path (or file name) is one of the excluded apps.
+    pub fn matches(&self, image: &str) -> bool {
+        !image.is_empty() && self.0.iter().any(|n| exe_matches(image, n))
+    }
+    /// The process is an excluded app; `image` reads its image path. A
+    /// process whose image cannot be read is not matched (it cannot be
+    /// named either), as for password managers.
+    pub fn owns(&self, pid: u32, image: &dyn Fn(u32) -> Option<String>) -> bool {
+        !self.is_empty() && image(pid).is_some_and(|p| self.matches(&p))
+    }
+}
+
+/// Refused for an app named with `--exclude-app`: a Private-mode binding, a
+/// drive point over its window, keys while it is in front, background
+/// lines and element actions. Never names the app (the brain reads it).
+pub const EXCLUDED_APP: &str =
+    "off_target_window: that window belongs to an app the user excluded (--exclude-app); Freefall does not act on it";
+
+/// `--private NAME` names an excluded app, or the instance it bound is one
+/// (`bound_image`, its image path): refused before anything is shared.
+pub fn refuse_excluded_target(name: &str, bound_image: Option<&str>, excluded: &ExcludedApps) -> Result<(), String> {
+    if excluded.matches(name) || bound_image.is_some_and(|p| excluded.matches(p)) {
+        return Err(format!(
+            "--private {name} names an app excluded with --exclude-app: an excluded app is never \
+             shared, read or acted on. Drop one of the two"
+        ));
+    }
+    Ok(())
 }
 
 /// The target's windows to capture in Private mode, bottom first (paint
@@ -770,6 +839,91 @@ mod tests {
             password_manager_rects_for(&raws, Some(store_pid), &exe, &title),
             vec![[200.0, 0.0, 200.0, 300.0], [0.0, 0.0, 200.0, 300.0]]
         );
+    }
+
+    #[test]
+    fn excluded_apps_are_blacked_out_like_password_managers() {
+        // Top first: Brave (excluded) over the right half of a KeePassXC
+        // window (excluded by its full file name, any case), a FixtureApp
+        // window, and a minimized excluded window.
+        let raws = vec![
+            raw(1, 30, [200, 0, 600, 400]),
+            raw(2, 31, [0, 0, 400, 300]),
+            raw(3, 11, [700, 0, 900, 300]),
+            RawWindow {
+                iconic: true,
+                ..raw(4, 30, [0, 500, 100, 600])
+            },
+        ];
+        let exe = |pid: u32| {
+            Some(
+                match pid {
+                    30 => r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                    31 => r"C:\fixture\KeePassXC.exe",
+                    _ => r"C:\fixture\FixtureApp.exe",
+                }
+                .to_string(),
+            )
+        };
+        let titled = std::cell::RefCell::new(Vec::new());
+        let title = |h: isize| {
+            titled.borrow_mut().push(h);
+            String::from("FixtureApp")
+        };
+        let excluded = ExcludedApps::new(["Brave".to_string(), "keepassxc.EXE".to_string()]);
+        // Password-manager hiding off (--show-password-managers): the
+        // excluded apps are still hidden; KeePassXC only where Brave does not
+        // already cover it.
+        assert_eq!(
+            hidden_window_rects(&raws, None, &exe, &title, false, &excluded),
+            vec![[200.0, 0.0, 400.0, 400.0], [0.0, 0.0, 200.0, 300.0]]
+        );
+        assert!(
+            titled.borrow().is_empty(),
+            "titles are read only for the password manager list"
+        );
+        // Nothing excluded and hiding off: nothing hidden.
+        assert!(hidden_window_rects(&raws, None, &exe, &title, false, &ExcludedApps::default()).is_empty());
+        // Hiding on, nothing excluded: KeePassXC as a password manager,
+        // where the (now shared) Brave window does not cover it.
+        assert_eq!(
+            hidden_window_rects(&raws, None, &exe, &title, true, &ExcludedApps::default()),
+            vec![[0.0, 0.0, 200.0, 300.0]]
+        );
+    }
+
+    #[test]
+    fn excluded_apps_match_by_file_name_in_any_case() {
+        let excluded = ExcludedApps::new(["KeePassXC.exe".to_string(), "brave".to_string(), "  ".to_string()]);
+        assert_eq!(excluded.names().len(), 2, "a blank name is dropped");
+        for image in [
+            r"C:\Program Files\KeePassXC\KeePassXC.exe",
+            r"C:\x\keepassxc.EXE",
+            "KEEPASSXC",
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+        ] {
+            assert!(excluded.matches(image), "{image}");
+        }
+        for image in [r"C:\x\KeePassXC-cli.exe", r"C:\x\bravery.exe", r"C:\x\notepad.exe", ""] {
+            assert!(!excluded.matches(image), "{image}");
+        }
+        let image = |pid: u32| (pid == 1).then(|| r"C:\a\brave.exe".to_string());
+        assert!(excluded.owns(1, &image));
+        assert!(!excluded.owns(2, &image), "an unreadable process is not matched");
+        assert!(!ExcludedApps::default().owns(1, &image));
+    }
+
+    #[test]
+    fn private_mode_never_binds_an_excluded_app() {
+        let excluded = ExcludedApps::new(["brave".to_string()]);
+        let e = refuse_excluded_target("Brave.exe", None, &excluded).unwrap_err();
+        assert!(e.contains("excluded with --exclude-app"), "{e}");
+        // Named differently (a full path) but bound to the excluded image.
+        assert!(refuse_excluded_target(r"C:\x\other", Some(r"C:\B\brave.exe"), &excluded).is_err());
+        assert!(refuse_excluded_target("notepad", Some(r"C:\Windows\notepad.exe"), &excluded).is_ok());
+        assert!(refuse_excluded_target("notepad", None, &ExcludedApps::default()).is_ok());
+        assert!(EXCLUDED_APP.starts_with("off_target_window"));
+        assert!(!EXCLUDED_APP.to_lowercase().contains("brave"), "never names the app");
     }
 
     #[test]

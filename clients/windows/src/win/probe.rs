@@ -2,23 +2,25 @@
 //! window list (EnumWindows, visible, not cloaked). The decisions are in
 //! [`crate::winlist`]; this only reads the raw values.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::Mutex;
 
 use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    EnumChildWindows, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindowDisplayAffinity,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
-use crate::winlist::{self, RawWindow};
+use crate::winlist::{self, ExcludedApps, RawWindow};
 
 struct Process(HANDLE);
 
@@ -45,7 +47,10 @@ fn open(pid: u32) -> Option<Process> {
 /// The creation time of a running process (FILETIME ticks), None when the
 /// pid is gone, has exited, or cannot be opened.
 pub fn start_time(pid: u32) -> Option<u64> {
-    let p = open(pid)?;
+    start_time_of(&open(pid)?)
+}
+
+fn start_time_of(p: &Process) -> Option<u64> {
     // A process object outlives its process while anyone holds a handle.
     // Signalled means exited. (GetProcessTimes' exit time is undefined while
     // the process runs, so it cannot answer this.)
@@ -74,7 +79,10 @@ pub fn memo_start_time() -> impl Fn(u32) -> Option<u64> {
 
 /// Full image path of a process (for `--private NAME`).
 pub fn image_path(pid: u32) -> Option<String> {
-    let p = open(pid)?;
+    image_of(&open(pid)?)
+}
+
+fn image_of(p: &Process) -> Option<String> {
     let mut buf = vec![0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: buf holds len u16s; len is updated to the written length.
@@ -218,9 +226,80 @@ pub fn password_manager_windows() -> Vec<[f64; 4]> {
 /// On-screen password manager windows for `target_pid` (Private mode: only
 /// that process's own windows can cover its vaults; None for full screen).
 pub fn password_manager_windows_for(target_pid: Option<u32>) -> Vec<[f64; 4]> {
+    hidden_windows(true, &ExcludedApps::default(), target_pid)
+}
+
+/// The windows every frame blacks out (winlist::hidden_window_rects): password
+/// managers' when `password_managers`, and the excluded apps'. One window
+/// enumeration, as before; image names come from [`cached_image`].
+/// `target_pid` as for [`password_manager_windows_for`].
+pub fn hidden_windows(password_managers: bool, excluded: &ExcludedApps, target_pid: Option<u32>) -> Vec<[f64; 4]> {
     let seen = std::cell::RefCell::new(std::collections::HashMap::new());
-    let exe = |pid: u32| seen.borrow_mut().entry(pid).or_insert_with(|| image_path(pid)).clone();
-    winlist::password_manager_rects_for(&raw_windows(), target_pid, &exe, &title)
+    let exe = |pid: u32| {
+        seen.borrow_mut()
+            .entry(pid)
+            .or_insert_with(|| cached_image(pid))
+            .clone()
+    };
+    winlist::hidden_window_rects(&raw_windows(), target_pid, &exe, &title, password_managers, excluded)
+}
+
+/// Image file names by pid, each with the creation time it was read for:
+/// a (pid, creation time) pair is one process, whose image never changes.
+static IMAGES: Mutex<Option<ImageCache>> = Mutex::new(None);
+/// pid to (creation time, image file name).
+type ImageCache = HashMap<u32, (u64, Option<String>)>;
+/// Entries kept before the cache starts over (a few KB at most).
+const MAX_IMAGES: usize = 256;
+
+/// A process's image file name (no folder), cached per pid and creation
+/// time, so the per-frame blackout and the drive checks open each process
+/// once (GetProcessTimes) and read its image (QueryFullProcessImageNameW)
+/// only the first time. None when the process cannot be opened or has exited.
+pub fn cached_image(pid: u32) -> Option<String> {
+    let p = open(pid)?;
+    let start = start_time_of(&p)?;
+    let mut cache = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+    let map = cache.get_or_insert_with(HashMap::new);
+    if let Some((s, image)) = map.get(&pid)
+        && *s == start
+    {
+        return image.clone();
+    }
+    let image = image_of(&p).map(|path| path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string());
+    if map.len() >= MAX_IMAGES {
+        map.clear();
+    }
+    map.insert(pid, (start, image.clone()));
+    image
+}
+
+/// The process (pid) is one of the excluded apps (by [`cached_image`]).
+pub fn is_excluded(pid: u32, excluded: &ExcludedApps) -> bool {
+    excluded.owns(pid, &cached_image)
+}
+
+/// The top-level window under a screen point belongs to an excluded app
+/// (a Store app's frame: the app inside it). No window enumeration.
+pub fn excluded_at(x: f64, y: f64, excluded: &ExcludedApps) -> bool {
+    // SAFETY: plain queries; a stale or null handle yields pid 0.
+    let root = unsafe {
+        let h = WindowFromPoint(POINT {
+            x: x.floor() as i32,
+            y: y.floor() as i32,
+        });
+        GetAncestor(h, GA_ROOT)
+    };
+    excluded_window(root, excluded)
+}
+
+/// The window belongs to an excluded app (its owner, see [`owner_of`]).
+pub fn excluded_window(h: HWND, excluded: &ExcludedApps) -> bool {
+    if excluded.is_empty() || h.0.is_null() {
+        return false;
+    }
+    let (pid, _) = owner_of(h);
+    is_excluded(pid, excluded) || is_excluded(pid_of(h), excluded)
 }
 
 /// The real process probe for the frame guard.
@@ -253,6 +332,19 @@ mod tests {
         // the exited process must answer None anyway. (From public #75.)
         assert_eq!(start_time(pid), None);
         assert_eq!(start_time(0), None);
+    }
+
+    #[test]
+    fn image_names_are_cached_per_process_instance() {
+        let me = std::process::id();
+        let name = cached_image(me).expect("own image");
+        assert!(name.to_ascii_lowercase().ends_with(".exe"), "{name}");
+        assert!(!name.contains('\\'), "the file name only: {name}");
+        assert_eq!(cached_image(me), Some(name.clone()), "served from the cache");
+        let excluded = ExcludedApps::new([name]);
+        assert!(is_excluded(me, &excluded));
+        assert!(!is_excluded(me, &ExcludedApps::default()));
+        assert_eq!(cached_image(0), None);
     }
 
     #[test]

@@ -31,7 +31,7 @@ use windows::core::BSTR;
 
 use super::probe;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
-use crate::winlist;
+use crate::winlist::{self, ExcludedApps};
 
 // The pure module's ids are the SDK's: checked when this compiles for Windows.
 const _: () = {
@@ -71,6 +71,9 @@ unsafe fn cached_bool(e: &IUIAutomationElement, id: i32) -> bool {
 pub struct WinAx {
     /// Background mode (#747): focus-stealing UIA actions are refused.
     background: bool,
+    /// `--exclude-app`: never read or acted on (Private mode already
+    /// refuses to bind one; checked again on every read and action).
+    excluded: ExcludedApps,
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
     /// Live elements of the last read, indexed by `UiaElement::handle`.
@@ -79,7 +82,7 @@ pub struct WinAx {
 }
 
 impl WinAx {
-    pub fn new(background: bool) -> Result<WinAx, String> {
+    pub fn new(background: bool, excluded: ExcludedApps) -> Result<WinAx, String> {
         // SAFETY: COM is initialized (MTA) by win::init.
         unsafe {
             let uia: IUIAutomation =
@@ -98,6 +101,7 @@ impl WinAx {
                 .map_err(err("tree filter"))?;
             Ok(WinAx {
                 background,
+                excluded,
                 uia,
                 cache,
                 store: Vec::new(),
@@ -205,6 +209,9 @@ impl Accessibility for WinAx {
         if probe::start_time(target.pid) != Some(target.start_time) {
             return Err("uia: the target app exited".into());
         }
+        if probe::is_excluded(target.pid, &self.excluded) {
+            return Err(winlist::EXCLUDED_APP.into());
+        }
         // Only the target's own top-level windows: no other process is read.
         // File Explorer's desktop and taskbars are left out (winlist::ax_windows).
         let windows = probe::windows();
@@ -242,6 +249,9 @@ impl Accessibility for WinAx {
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+        if probe::is_excluded(target.pid, &self.excluded) {
+            return Err(winlist::EXCLUDED_APP.into());
+        }
         let start = probe::memo_start_time();
         let found = uia::locate(&self.last, element, &start, target)
             .ok_or("stale_target")?

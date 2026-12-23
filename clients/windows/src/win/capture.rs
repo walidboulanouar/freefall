@@ -41,7 +41,7 @@ use windows::core::{BOOL, IInspectable, Interface};
 use super::jpeg::Jpeg;
 use super::probe;
 use crate::frame::{self, Bgra};
-use crate::winlist;
+use crate::winlist::{self, ExcludedApps};
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
@@ -327,10 +327,29 @@ pub struct WinCapture {
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+    /// What every frame blacks out besides the plan's own list.
+    blackout: Blackout,
+}
+
+/// The windows every frame blacks out: password managers' unless the user
+/// turned that off (`--show-password-managers`), and the apps named with
+/// `--exclude-app` always.
+#[derive(Debug, Clone, Default)]
+pub struct Blackout {
+    pub password_managers: bool,
+    pub excluded: ExcludedApps,
+}
+
+impl Blackout {
+    /// `target_pid`: Private mode's bound process (see
+    /// winlist::hidden_window_rects); None for full screen.
+    fn windows(&self, target_pid: Option<u32>) -> Vec<[f64; 4]> {
+        probe::hidden_windows(self.password_managers, &self.excluded, target_pid)
+    }
 }
 
 impl WinCapture {
-    pub fn new(target: Option<TargetBinding>) -> Result<WinCapture, String> {
+    pub fn new(target: Option<TargetBinding>, blackout: Blackout) -> Result<WinCapture, String> {
         let mut session = 0u32;
         // SAFETY: a plain out-parameter call on this process's own id.
         let session = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }
@@ -351,6 +370,7 @@ impl WinCapture {
             monitors,
             streams: HashMap::new(),
             target,
+            blackout,
         })
     }
 
@@ -465,7 +485,7 @@ impl Capture for WinCapture {
             // Full screen: the monitor, cropped to the plan's region.
             let (img, rect) = self.monitor_stream(display)?;
             let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
-            let hide = plan.hidden_after_grab(|| probe::password_manager_windows_for(plan.target_pid));
+            let hide = plan.hidden_after_grab(|| self.blackout.windows(plan.target_pid));
             black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
             return self.encode(img, None);
         };
@@ -538,16 +558,18 @@ impl Capture for WinCapture {
         // A refused window is painted black in its place in the paint order,
         // so the windows under it never show where it really sits.
         let mut img = frame::composite_windows(plan.region, &wanted, &read);
-        let hide = plan.hidden_after_grab(|| probe::password_manager_windows_for(plan.target_pid));
+        let hide = plan.hidden_after_grab(|| self.blackout.windows(plan.target_pid));
         black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
         self.encode(img, Some(target))
     }
 
+    /// Password managers' and excluded apps' windows (the session asks only
+    /// while hiding is on, which `--exclude-app` keeps on).
     fn password_manager_windows(&self) -> Vec<[f64; 4]> {
-        probe::password_manager_windows()
+        self.blackout.windows(None)
     }
 
     fn password_manager_windows_for(&self, target_pid: Option<u32>) -> Vec<[f64; 4]> {
-        probe::password_manager_windows_for(target_pid)
+        self.blackout.windows(target_pid)
     }
 }
