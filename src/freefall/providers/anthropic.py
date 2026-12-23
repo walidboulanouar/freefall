@@ -2,12 +2,29 @@
 
 from __future__ import annotations
 
+import re
 from typing import AsyncIterator, Sequence
 
 from ._http import sse_json
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec, token_count
 
 API_VERSION = "2023-06-01"
+
+# Claude counts thinking against max_tokens, and Claude 5 models think unless
+# told not to. At the planner's 600 tokens a turn that thinks for longer ends
+# with no command. The same room Gemini and OpenRouter turns get, on top of
+# the caller's own max_tokens; unused room costs nothing.
+THINKING_HEADROOM = 2048
+
+
+def output_budget(model: str, max_tokens: int) -> int:
+    """max_tokens for a reply of `max_tokens` visible tokens. Claude 4 and
+    older think only when asked, which Freefall never does, and a model that
+    is not Claude (a compatible server) may have a lower output cap."""
+    if "claude" not in model:
+        return max_tokens
+    m = re.search(r"claude-(?:[a-z]+-)?(\d+)", model)  # claude-haiku-5-5, claude-3-5-haiku-20241022
+    return max_tokens if m and int(m.group(1)) < 5 else max_tokens + THINKING_HEADROOM
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -25,7 +42,7 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         ]
         # Images before the text of the last user turn, as Anthropic recommends.
         convo[-1]["content"] = blocks + convo[-1]["content"]
-    payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
+    payload = {"model": model, "max_tokens": output_budget(model, max_tokens), "messages": convo, "stream": True}
     if system:
         payload["system"] = system
     return payload
@@ -80,7 +97,9 @@ class AnthropicProvider:
                 usage = ev.get("message", {}).get("usage", {})
                 self.timing.input_tokens = usage.get("input_tokens")
             elif kind == "message_delta":
-                self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
+                usage = ev.get("usage", {})
+                self.timing.output_tokens = usage.get("output_tokens")
+                self.timing.thinking_tokens = token_count(usage.get("output_tokens_details"), "thinking_tokens")
                 if (ev.get("delta") or {}).get("stop_reason") == "max_tokens":
                     self.timing.truncated = True
             elif kind == "error":

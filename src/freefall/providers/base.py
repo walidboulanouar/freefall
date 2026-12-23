@@ -92,6 +92,13 @@ def parse_retry_after(value: str | None) -> float | None:
     return s if s >= 0 and math.isfinite(s) else None
 
 
+def token_count(details: object, key: str) -> int | None:
+    """One count from a usage breakdown, None when the server sends none or
+    something else: a statistic never fails a turn."""
+    n = details.get(key) if isinstance(details, dict) else None
+    return n if type(n) is int else None
+
+
 def _chain(exc: BaseException):
     seen: set[int] = set()
     e: BaseException | None = exc
@@ -170,6 +177,7 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    thinking_tokens: int | None = None  # the part of output_tokens spent thinking, when reported
     # The reply stopped at the output token limit (max_tokens): its last
     # line may be cut in the middle, so the loop does not run it.
     truncated: bool = False
