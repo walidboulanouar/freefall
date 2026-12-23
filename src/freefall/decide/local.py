@@ -112,6 +112,15 @@ RISKY_I18N_PLAIN = re.compile(
     "लॉग इन|लॉगिन|साइन इन|सदस्यता रद्द|अनसब्सक्राइब|ऑर्डर करें|"  # hi
     "发送|删除|购买|付款|支付|发布|转账|提交|登录|登入|密码|退订|取消订阅|下单|移除|清空回收站|清空废纸篓|"
     "發送|刪除|購買|轉帳|密碼|取消訂閱|"  # zh (simplified, traditional)
+    # Format, reply (Outlook says 答复), post, wire and transfer, cancel an
+    # order or a membership, and close an account: these ask in English too.
+    # States stay out, as in English: 未格式化 (unformatted), 正在格式化
+    # (formatting), 已答复 (replied), 发表于 (posted on). So does 注销 alone,
+    # which is Windows' Sign out. Each lookbehind sits after the first
+    # character: a choice that starts with one makes the whole search slower.
+    "格(?<![未已]格)(?<!正在格)式化|答(?<!已答)复|发(?<!已发)表(?![于於])|發(?<!已發)表(?![于於])|汇款|匯款|转帐|轉賬|"
+    "取(?<!已取)消(?:我的|这个|這個|此|该|該)?(?:订单|訂單|会员|會員)|"
+    "注销(?:我的|这个|此|该)?(?:账户|账号|帐户|帐号)|註銷(?:我的|這個|此|該)?(?:帳戶|帳號|賬戶|賬號)|"
     "送信|送って|削除|購入|支払|投稿|送金|提出|ログイン|サインイン|パスワード|配信停止|購読解除|登録解除|"
     "注文する|注文を確定|注文確定|消去|"  # ja
     "보내|전송|삭제|구매|결제|게시|송금|제출|로그인|비밀번호|암호(?!화)|구독 취소|구독취소|수신 거부|수신거부|"
