@@ -433,12 +433,16 @@ pub fn require_on_target(
 /// the batch is that one line's text, at least `paste_over` characters long,
 /// and the agent holds no key (a held Shift would turn Ctrl+V into another
 /// shortcut). Returns the text to paste; the caller still checks the
-/// focused field (`paste::should_paste`). Shorter text keeps the 15 ms
-/// per-character path (public #939).
+/// focused field (`paste::should_paste`). Text with any non-ASCII character
+/// is pasted at any length (paste on, `paste_over` > 0): Windows 11 Notepad
+/// dropped or repeated KEYEVENTF_UNICODE characters such as `ü` and `—` even
+/// with every character settled, while the paste path was exact on every
+/// run. Shorter ASCII text keeps the 15 ms per-character path (public #939).
 pub fn paste_candidate<'a>(events: &'a [PlannedEvent], paste_over: usize, held: &Held) -> Option<&'a str> {
+    use freefall_client_core::paste::should_paste;
     match events {
         [PlannedEvent::Unicode { text }]
-            if held.is_empty() && freefall_client_core::paste::should_paste(text, paste_over, false) =>
+            if held.is_empty() && (should_paste(text, paste_over, false) || (paste_over > 0 && !text.is_ascii())) =>
         {
             Some(text)
         }
@@ -1971,6 +1975,31 @@ mod tests {
         );
         let batch = [PlannedEvent::KeyDown { key: "a".into() }, long.clone()];
         assert_eq!(paste_candidate(&batch, 40, &none), None, "only a lone type line");
+    }
+
+    #[test]
+    fn short_non_ascii_text_is_pasted_unless_paste_is_off() {
+        let none = Held::default();
+        let accented = PlannedEvent::Unicode { text: "✓ ü".into() };
+        assert_eq!(paste_candidate(std::slice::from_ref(&accented), 40, &none), Some("✓ ü"));
+        assert_eq!(
+            paste_candidate(std::slice::from_ref(&accented), 0, &none),
+            None,
+            "--paste-over 0 types"
+        );
+        let mut shift = Held::default();
+        shift.apply(&PlannedEvent::KeyDown { key: "shift".into() });
+        assert_eq!(
+            paste_candidate(std::slice::from_ref(&accented), 40, &shift),
+            None,
+            "a held key types"
+        );
+        let ascii = PlannedEvent::Unicode { text: "hi".into() };
+        assert_eq!(
+            paste_candidate(&[ascii], 40, &none),
+            None,
+            "short ASCII keeps the typed path"
+        );
     }
 
     fn ctrl_v_records() -> Vec<Record> {
