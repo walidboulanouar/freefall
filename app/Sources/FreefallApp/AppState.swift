@@ -188,8 +188,8 @@ final class AppState: ObservableObject {
             session?.confirmCountdown = Double(countdown)
         }
     }
-    @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
-    @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
+    @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); if !disableOverlay { overlay.model.visible = showBuddy } } }
+    @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); if !disableOverlay { overlay.model.followPointer = followCursor } } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
     /// Drawings (Settings > General): the model may draw on screen, sees its
@@ -374,6 +374,8 @@ final class AppState: ObservableObject {
     enum DemoState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
 
     let defaults: UserDefaults
+    let disableOverlay: Bool
+    let onDemandCapture: Bool
     let overlay = OverlayController()
     let brain = BrainProcess()
     /// Keychain read for the brain we start; `--self-test` reads nothing.
@@ -493,6 +495,9 @@ final class AppState: ObservableObject {
         }
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
+        let noOverlayArg = CommandLine.arguments.contains("--no-overlay") || CommandLine.arguments.contains("--headless")
+        disableOverlay = d.bool(forKey: "disableOverlay") || noOverlayArg
+        onDemandCapture = (d.object(forKey: "onDemandCapture") as? Bool) ?? disableOverlay
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
@@ -531,8 +536,10 @@ final class AppState: ObservableObject {
         }
         if talkMoved { talkMovedNote = SystemShortcuts.movedNote() }
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
-        overlay.drawing.setVisibleToModel(drawingsVisible)
-        if !drawingOn { overlay.drawing.store.setPaused(true) }
+        if !disableOverlay {
+            overlay.drawing.setVisibleToModel(drawingsVisible)
+            if !drawingOn { overlay.drawing.store.setPaused(true) }
+        }
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -918,11 +925,16 @@ final class AppState: ObservableObject {
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
+        cfg.onDemandCapture = onDemandCapture
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
-        overlay.setVisibleToCapture(letModelSeeFreefall)
-        cfg.drawingsVisible = drawingsVisible
-        overlay.drawing.setVisibleToModel(drawingsVisible)
+        if !disableOverlay {
+            overlay.setVisibleToCapture(letModelSeeFreefall)
+        }
+        cfg.drawingsVisible = disableOverlay ? false : drawingsVisible
+        if !disableOverlay {
+            overlay.drawing.setVisibleToModel(drawingsVisible)
+        }
         cfg.speakLive = liveVoice
         cfg.speech = speechSettings
         // Read only when the cloud voice is picked; it stays in this process.
@@ -933,7 +945,7 @@ final class AppState: ObservableObject {
         if quietSessions || firstLook {
             cfg = Self.withoutCapture(cfg, drawOnScreen: !quietSessions)
         }
-        let s = ClientSession(config: cfg, overlay: overlay)
+        let s = ClientSession(config: cfg, overlay: disableOverlay ? nil : overlay)
         wire(s)
         status = .connecting
         session = s

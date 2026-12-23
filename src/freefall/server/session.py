@@ -871,10 +871,8 @@ class Session:
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
-                # Only from a client bound to one target app: its tables hold
-                # that app's elements and nothing else (PROTOCOL.md).
-                if not self.target_app or self.local:
-                    raise ValueError("element tables need a client with a target app")
+                if self.local:
+                    raise ValueError("element tables need a connected client")
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
@@ -1005,7 +1003,7 @@ class Session:
             gate=WireGate(self, decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            elements=self.elements if not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
@@ -1543,13 +1541,22 @@ class Session:
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
-    async def ax_query(self):
+    async def wake_capture(self):
+        if self.local:
+            return
+        await self.emit("capture.wake")
+
+    async def ax_query(self, app: str | None = None):
         """Actionable elements of the session's target app (only that app when
-        one is set; the frontmost app only without a target), in frame px."""
+        one is set; the requested or frontmost app without a target), in frame px."""
         key = "ax_" + uuid.uuid4().hex
-        reply = await self.request(key, "ax.query", 2.0, query_id=key)
+        payload = {"query_id": key}
+        if app:
+            payload["app"] = app
+        reply = await self.request(key, "ax.query", 2.0, **payload)
         if not reply:
             return None
+        self.last_ax_app = reply.get("app")
         wins = reply.get("windows")
         self.ax_windows = [r for r in wins if isinstance(r, list)] if isinstance(wins, list) else []
         self.ax_frame = reply.get("frame")
@@ -1732,22 +1739,76 @@ class Session:
             ).start()
         if self.local and op in ("act", "decide") and not await self.ring.wait_first():
             raise ValueError("no screen frame")
+        if op in ("observe", "elements", "run_task", "act", "decide"):
+            await self.wake_capture()
         if op in ("act", "observe", "decide") and self.frames_held is not None:
             # MCP: the newest frame may be stale, so nothing is shown, judged or acted on.
             raise ValueError(self.held_message())
         match op:
+            case "elements":
+                if self.local:
+                    raise ValueError("elements requires a connected desktop client")
+                app_arg = args.get("app")
+                if app_arg is not None and not isinstance(app_arg, str):
+                    raise ValueError("app must be a string")
+                await self.ax_query(app=app_arg)
+                tbl = self.elements.latest
+                if tbl is None:
+                    return dict(
+                        app=getattr(self, "last_ax_app", None),
+                        table=None,
+                        seq=0,
+                        frame=self.ax_frame,
+                        mode=self.mode,
+                        count=0,
+                        truncated=False,
+                        elements=[],
+                        items=[],
+                    )
+                items = [
+                    dict(
+                        n=n,
+                        cx=el["x"] + el["w"] // 2,
+                        cy=el["y"] + el["h"] // 2,
+                        **el,
+                    )
+                    for n, el in tbl.elements.items()
+                ]
+                return dict(
+                    app=getattr(self, "last_ax_app", None),
+                    table=tbl.table,
+                    seq=tbl.frame_seq,
+                    frame=[tbl.width, tbl.height],
+                    mode=self.mode,
+                    count=len(tbl),
+                    truncated=tbl.truncated,
+                    elements=tbl.lines(space="pixels"),
+                    items=items,
+                )
             case "observe":
                 if not await self.ring.wait_first():
                     raise ValueError("no screen frame")
+                newest = self.ring.newest()
+                if newest is not None and self.clock.now() - newest.t > 2.0:
+                    want_after = newest.t
+                    await self.ring.wait_for(lambda f, want=want_after: f.t > want, 3.0)
                 await self.fresh()
                 f = self.ring.newest()
-                return dict(
+                out = dict(
                     jpeg=f.b64(),
                     seq=f.seq,
+                    width=f.width,
+                    height=f.height,
                     label=self.status,
                     mode=self.mode,
                     tasks=await self.call("tasks"),
                 )
+                if args.get("elements"):
+                    el_data = await self.call("elements", app=args.get("app"))
+                    out["app"] = el_data.get("app")
+                    out["table"] = el_data.get("table")
+                    out["elements"] = el_data.get("elements")
+                return out
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
             case "task_status":
@@ -1784,6 +1845,8 @@ class Session:
                 self.validate_mode(self.mode)
 
                 async def act():
+                    if not await self.ring.wait_first():
+                        raise ValueError("no screen frame")
                     await self.fresh()
                     return await self.brain().raw(args["lines"])
 

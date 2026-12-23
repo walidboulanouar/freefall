@@ -28,6 +28,11 @@ public struct SessionConfig {
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
     public var captureEnabled = true
+    /// Start screen capture on demand when the brain sends a wake/command/AX
+    /// request, and pause capture + idle state polling after idleCaptureTimeout
+    /// seconds of inactivity so idle CPU and WindowServer load stay near zero.
+    public var onDemandCapture = false
+    public var idleCaptureTimeout: TimeInterval = 15
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
@@ -133,6 +138,7 @@ public final class ClientSession {
     public private(set) var stopped = false
     private var planning = false
     private var takeoverPending = false
+    private var idleCaptureTimer: Timer?
     var acceptsTakeover: Bool {
         config.interruptsOnInput && !takeoverPending && !stopped &&
             (planning || busy || !executor.held.isEmpty)
@@ -334,6 +340,8 @@ public final class ClientSession {
         tap?.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
+        idleCaptureTimer?.invalidate()
+        idleCaptureTimer = nil
         connection.close()
     }
 
@@ -384,12 +392,42 @@ public final class ClientSession {
         }
         brainVerified = true
         if config.captureEnabled {
-            startCapture()
+            if !config.onDemandCapture {
+                startCapture()
+            }
         } else if config.blankFrames {
             startBlankFrames()
         }
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
         return true
+    }
+
+    /// Wake screen capture for an incoming brain request and push back the idle
+    /// sleep deadline. No-op when capture is disabled or already stopped.
+    func wakeCapture() {
+        guard config.captureEnabled, !stopped else { return }
+        if !capturing {
+            startCapture()
+        }
+        guard config.onDemandCapture else { return }
+        idleCaptureTimer?.invalidate()
+        idleCaptureTimer = Timer.scheduledTimer(withTimeInterval: config.idleCaptureTimeout, repeats: false) { [weak self] _ in
+            self?.pauseCaptureIfIdle()
+        }
+    }
+
+    func pauseCaptureIfIdle() {
+        guard config.onDemandCapture, !stopped else { return }
+        if busy || planning || live != nil {
+            wakeCapture()
+            return
+        }
+        idleCaptureTimer?.invalidate()
+        idleCaptureTimer = nil
+        guard capturing else { return }
+        capturer?.stop()
+        capturer = nil
+        capturing = false
     }
 
     public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it."
@@ -417,7 +455,7 @@ public final class ClientSession {
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
                 self?.events.log(e)
-                if e.contains("target app exited") { self?.capturing = false }
+                if e.contains("target app exited") || e.contains("capture stopped:") { self?.capturing = false }
                 if e == ScreenCapturer.needsAccessibility {
                     self?.overlay?.model.showError("Allow Accessibility to share the screen")
                     self?.events.error(ErrorEvent(code: "accessibility", message: e))
@@ -649,16 +687,22 @@ public final class ClientSession {
         // A session with a target app answers about that target only (in
         // Private mode, the process the capture is bound to); the query's own
         // `app` is ignored.
+        wakeCapture()
         let target = config.targetApp ?? q.app
         let bound = config.isPrivate ? capturer?.bound : nil
-        let mapping = latest
+        let mapping = latest ?? Displays.all().first.map { Displays.mapping(for: $0) }
+        let seq = max(lastFrameSeq, 1)
         let t0 = Date()
         axWork.async { [weak self] in
             let app = AXSearch.app(target: target, bound: bound)
             let (name, els) = AXSearch.elements(of: app, mapping: mapping)
             let wins = AXSearch.windowRects(of: app, mapping: mapping)
+            let tableResult: ([ElementEntry<AXNode>], Bool)? = mapping.map { ElementReader.table(of: app, mapping: $0) }
             DispatchQueue.main.async {
                 guard let self else { return }
+                if let mapping, let (entries, truncated) = tableResult {
+                    self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
+                }
                 self.send(EventType.axResult, AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
                                                           frame: mapping.map { [$0.shotW, $0.shotH] }))
                 self.events.axQuery(q, els.count, Date().timeIntervalSince(t0) * 1000)
@@ -835,6 +879,7 @@ public final class ClientSession {
 
     func publishState(force: Bool = false) {
         guard mayTalk else { return }
+        if config.onDemandCapture, !force, !capturing, !busy, !planning, live == nil { return }
         let front = Apps.frontmost
         let p = Displays.pointer
         guard !busy || force else { return }
@@ -915,6 +960,7 @@ public final class ClientSession {
             }
         case EventType.commands:
             guard !takeoverPending else { return }  // old commands may still be in flight
+            wakeCapture()
             if let c = try? env.payload(CommandsEvent.self) {
                 // A command delivered again never runs twice; the brain
                 // already has (or will get) the first run's result.
@@ -949,8 +995,11 @@ public final class ClientSession {
             }
         case EventType.axQuery:
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
+        case EventType.captureWake:
+            wakeCapture()
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
+                if l.on { wakeCapture() }
                 live = l.on ? l : nil
                 if !l.on { voice.flush() }
                 overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)

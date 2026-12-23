@@ -907,8 +907,15 @@ public final class Executor {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
-        guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
+        let pid: pid_t
+        if let name = targetApp {
+            guard let found = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
+            guard expected.pid == found, node.pid == found else { return fail("off_target_element") }
+            pid = found
+        } else {
+            guard expected.pid > 0, expected.pid == node.pid else { return fail("off_target_element") }
+            pid = expected.pid
+        }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }

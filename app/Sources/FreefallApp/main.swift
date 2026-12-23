@@ -87,9 +87,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.behavior = .transient
         popover.delegate = self
 
-        state.overlay.model.visible = state.showBuddy
-        state.overlay.model.followPointer = state.followCursor
-        state.overlay.show()
+        if !state.disableOverlay {
+            state.overlay.model.visible = state.showBuddy
+            state.overlay.model.followPointer = state.followCursor
+            state.overlay.show()
+        }
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening)
             .sink { [weak self] _ in
