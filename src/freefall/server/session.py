@@ -663,7 +663,7 @@ class Session:
                 text = await self.transcribe(pcm) if heard_speech(pcm, 24000) else ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
-            text = clean_transcript(text)
+            text = instant.spoken_app_name(clean_transcript(text))
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
