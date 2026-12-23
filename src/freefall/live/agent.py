@@ -383,6 +383,8 @@ class LiveAgent:
     async def _frames(self) -> None:
         """Change-gated frames at <= the backend's fps (paced by activity);
         crops of small changes for backends that bill each image separately."""
+        if getattr(self.backend, "accepts_frames", True) is False:
+            return
         ring = self.s.ring
         last_seq, last_sent, prev = 0, -1e9, None
         while True:
@@ -486,7 +488,7 @@ class LiveAgent:
                     self._cancelled_calls.add(cid_str)
                     task.cancel()
         elif ev.kind == "transcript_in":
-            self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            self.user_text = ev.text if (ev.final or ev.replace) else (self.user_text + ev.text)
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
             if ev.final and self.duplex and is_stop(ev.text):

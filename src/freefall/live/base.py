@@ -8,8 +8,12 @@ agent transcripts, agent audio, function calls, barge-in, usage). The
 
 from __future__ import annotations
 
+import ssl
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Protocol, Sequence
+from urllib.parse import urlencode, urlsplit, urlunsplit
+
+import certifi
 
 from ..types import Frame, ToolSpec
 
@@ -22,6 +26,9 @@ PRICES: dict[str, dict[str, float]] = {
     "gemini-live-duplex-1": dict(in_text=1.50, in_audio=0, in_image=0, out_text=7.50, out_audio=0),
     "gpt-realtime-2.1": dict(in_text=4.00, in_audio=32.00, in_image=5.00, out_text=24.00, out_audio=64.00),
     "gpt-realtime-2.1-mini": dict(in_text=0.60, in_audio=10.00, in_image=0.80, out_text=2.40, out_audio=20.00),
+    "grok-voice-latest": dict(in_text=4.00, in_audio=0, in_image=0, out_text=0, out_audio=0),
+    "grok-voice-3.0": dict(in_text=4.00, in_audio=0, in_image=0, out_text=0, out_audio=0),
+    "grok-voice-think-fast-1.0": dict(in_text=4.00, in_audio=0, in_image=0, out_text=0, out_audio=0),
     "qwen3.8-omni-flash-realtime": dict(in_text=0.23, in_audio=0.93, in_image=0.23, out_text=0.70, out_audio=1.87),
     # planner and helper models
     "gemini-3.5-flash-lite": dict(in_text=0.30, in_audio=0.30, in_image=0.30, out_text=2.50, out_audio=2.50),
@@ -30,7 +37,12 @@ PRICES: dict[str, dict[str, float]] = {
 }
 # $ per session minute for models billed by time (paid tier, 2026-12-17):
 # gemini-live-duplex-1 is $0.09 audio + $0.015 for 1 fps video.
-PER_MINUTE: dict[str, float] = {"gemini-live-duplex-1": 0.105}
+PER_MINUTE: dict[str, float] = {
+    "gemini-live-duplex-1": 0.105,
+    "grok-voice-latest": 0.08,
+    "grok-voice-3.0": 0.08,
+    "grok-voice-think-fast-1.0": 0.08,
+}
 DECISIONS_PER_M_INPUT = 0.10  # OpenAI Decisions API, output free
 STT_PER_MIN = {"gpt-4o-mini-transcribe": 0.003, "gpt-4o-transcribe": 0.006}
 
@@ -70,6 +82,7 @@ class LiveEvent:
     kind: str
     text: str = ""
     final: bool = False
+    replace: bool = False
     call_id: str = ""
     name: str = ""
     args: dict[str, Any] = field(default_factory=dict)
@@ -94,6 +107,31 @@ class LiveBackend(Protocol):
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None: ...
     def events(self) -> AsyncIterator[LiveEvent]: ...
     async def close(self) -> None: ...
+
+
+def realtime_ws_url(base_url: str, model: str) -> str:
+    """Build a ws:// or wss:// `/realtime?model=...` URL from a base URL."""
+    raw = (base_url or "").rstrip("/")
+    parts = urlsplit(raw)
+    scheme = parts.scheme.lower()
+    if scheme == "https":
+        scheme = "wss"
+    elif scheme == "http":
+        scheme = "ws"
+    path = parts.path.rstrip("/")
+    if not path.endswith("/realtime"):
+        path = f"{path}/realtime"
+    query = urlencode({"model": model})
+    if parts.query:
+        query = f"{parts.query}&{query}"
+    return urlunsplit((scheme, parts.netloc, path, query, ""))
+
+
+def ws_ssl(url: str) -> ssl.SSLContext | None:
+    """Return a certifi SSLContext for wss:// URLs, or None for ws://."""
+    if url.startswith("wss://"):
+        return ssl.create_default_context(cafile=certifi.where())
+    return None
 
 
 def resample_pcm16(pcm: bytes, src: int, dst: int) -> bytes:

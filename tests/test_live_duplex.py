@@ -91,9 +91,16 @@ def test_default_live_model_is_gemini_live_1():
 def test_fallbacks_stay_with_the_same_company():
     assert fallbacks("gemini-live:gemini-live-1") == ("gemini-live:gemini-4-live",)
     assert fallbacks("gemini-duplex:gemini-live-duplex-1")[0] == "gemini-live:gemini-live-1"
-    assert fallbacks("openai-realtime:gpt-realtime-2.1") == ()
-    for alts in FALLBACKS.values():
-        assert all(a.startswith("gemini-") for a in alts)  # Google only
+    assert fallbacks("openai-realtime:gpt-realtime-2.1") == ("openai-realtime:gpt-realtime-2.1-mini",)
+    assert fallbacks("xai:grok-voice-3.0") == ("xai:grok-voice-latest",)
+    company_prefixes = {
+        "gemini": ("gemini-",),
+        "interactions": ("gemini-",),
+        "openai": ("openai-realtime:",),
+        "xai": ("xai:",),
+    }
+    for (mod, _), alts in FALLBACKS.items():
+        assert all(a.startswith(company_prefixes[mod]) for a in alts)
 
 
 def test_make_backend_builds_the_duplex_backend_and_needs_a_key(monkeypatch):

@@ -36,6 +36,11 @@ LIVE_VENDORS = {
     "openai-realtime": "openai",
     "realtime": "openai",
     "openai": "openai",
+    "xai": "xai",
+    "xai-realtime": "xai",
+    "grok": "xai",
+    "openai-compatible": "openai_compatible",
+    "openai-realtime-compatible": "openai_compatible",
     "qwen": "qwen",
     "qwen-omni": "qwen",
     "dashscope": "qwen",
@@ -58,6 +63,8 @@ def make_backend(spec: str | None, config, **kw) -> LiveBackend:
 FALLBACKS: dict[tuple[str, str], tuple[str, ...]] = {
     ("gemini", "gemini-live-1"): ("gemini-live:gemini-4-live",),
     ("interactions", "gemini-live-duplex-1"): ("gemini-live:gemini-live-1", "gemini-live:gemini-4-live"),
+    ("openai", "gpt-realtime-2.1"): ("openai-realtime:gpt-realtime-2.1-mini",),
+    ("xai", "grok-voice-3.0"): ("xai:grok-voice-latest",),
 }
 
 

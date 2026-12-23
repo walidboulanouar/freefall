@@ -87,6 +87,13 @@ import Testing
         // Local and Demo models keep frames on the Mac.
         #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false).isEmpty)
         #expect(Disclosure.recipients(provider: "Demo", liveProvider: nil, openAIKey: true) == ["OpenAI"])
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: "xai:grok-voice-latest", openAIKey: false)
+            == ["Anthropic", "xAI"])
+        #expect(Disclosure.recipients(provider: "Demo", liveProvider: "openai-compatible:default", openAIKey: false,
+                                      baseURL: { $0 == "openai-compatible" ? "http://127.0.0.1:8000/v1" : nil }).isEmpty)
+        #expect(Disclosure.recipients(provider: "Demo", liveProvider: "openai-realtime-compatible:m", openAIKey: false,
+                                      baseURL: { $0 == "openai-compatible" ? "https://voice.example.com/v1" : nil })
+            == ["the model server at voice.example.com"])
         #expect(Disclosure.list(["A", "B"]) == "A and B")
     }
 

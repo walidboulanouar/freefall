@@ -1350,6 +1350,32 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .idle)
     }
 
+    /// Select a Live voice provider independently of the planner model.
+    func selectLiveProvider(vendor: String) {
+        let spec = LiveProviders.spec(vendor: vendor, model: "")
+        guard spec != liveProvider else { return }
+        liveProvider = spec
+        liveSettingsChanged()
+    }
+
+    /// Update the Live voice model while preserving the selected Live vendor.
+    func setLiveModel(_ model: String) {
+        let vendor = LiveProviders.option(for: liveProvider).vendor
+        let spec = LiveProviders.spec(vendor: vendor, model: model)
+        guard spec != liveProvider else { return }
+        liveProvider = spec
+        liveSettingsChanged()
+    }
+
+    /// Apply a Live voice provider or model change: end an active Live session
+    /// so audio never keeps streaming to the old provider and disclosure is
+    /// re-checked on the next start, then restart an app-managed brain with the
+    /// updated Live key accounts.
+    func liveSettingsChanged() {
+        if live { endLive(notify: true) }
+        brainSettingsChanged()
+    }
+
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once

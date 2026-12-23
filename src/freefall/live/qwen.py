@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 
 from ..types import Frame
+from .base import realtime_ws_url
 from .openai import OpenAIRealtimeBackend
 
 DEFAULT_BASE_URL = "https://dashscope-intl.aliyuncs.com/api-ws/v1"
@@ -38,7 +39,7 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
     function_call_event = "response.function_call_arguments.done"
 
     def url(self) -> str:
-        return self.base_url.replace("https://", "wss://", 1) + f"/realtime?model={self.model}"
+        return realtime_ws_url(self.base_url, self.model)
 
     def session_update(self, system: str, tools) -> dict:
         session = {
@@ -48,6 +49,8 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
             "turn_detection": {"type": "server_vad", "silence_duration_ms": self.silence_ms},
             "input_audio_transcription": {"model": "gummy-realtime-v1"},
         }
+        if self.voice:
+            session["voice"] = self.voice
         if tools:
             session["tools"] = [
                 {"type": "function", "name": t.name, "description": t.description, "parameters": t.parameters}

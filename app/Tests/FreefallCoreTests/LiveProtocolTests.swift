@@ -40,6 +40,20 @@ import Testing
         #expect(LiveProviders.forApp(nil) == LiveProviders.appDefault)
         #expect(LiveProviders.forApp("openai-realtime:gpt-realtime-2.1") == "openai-realtime:gpt-realtime-2.1")
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
+        #expect(LiveProviders.forApp("xai:grok-voice-latest") == "xai:grok-voice-latest")
+        #expect(LiveProviders.forApp("openai-compatible:default") == "openai-compatible:default")
+    }
+
+    @Test func liveProviderOptionsAndHelpersCoverAllAppChoices() {
+        #expect(LiveProviders.options.map(\.vendor) == [
+            "gemini-live", "gemini-duplex", "openai-realtime", "xai", "openai-compatible",
+        ])
+        #expect(LiveProviders.option(for: "grok:grok-voice-3.0").vendor == "xai")
+        #expect(LiveProviders.option(for: "openai-realtime-compatible:m").vendor == "openai-compatible")
+        #expect(LiveProviders.model(in: "xai:grok-voice-3.0") == "grok-voice-3.0")
+        #expect(LiveProviders.model(in: "xai:  ") == "grok-voice-latest")
+        #expect(LiveProviders.spec(vendor: "xai", model: "") == "xai:grok-voice-latest")
+        #expect(LiveProviders.spec(vendor: "openai-compatible", model: "local-voice") == "openai-compatible:local-voice")
     }
 
     @Test func defaultIsGeminiLive1AndDuplexIsAChoice() {

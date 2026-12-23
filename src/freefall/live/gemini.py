@@ -66,6 +66,7 @@ class GeminiLiveBackend:
         proactive_video: bool = False,
         thinking_level: str | None = None,
         media_resolution: str | None = "MEDIA_RESOLUTION_LOW",
+        voice: str | None = None,
     ):
         if not api_key:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
@@ -79,6 +80,7 @@ class GeminiLiveBackend:
             proactive_video=proactive_video,
             thinking_level=thinking_level,
             media_resolution=media_resolution,
+            voice=voice,
             max_reconnects=1_000_000,
         )
         self.session: GeminiLiveSession | None = None
@@ -186,6 +188,7 @@ class GeminiLiveBackend:
 
 
 def create(model: str, config, **kw) -> GeminiLiveBackend:
+    kw.pop("speak", None)  # Gemini Live always streams audio; LiveAgent gates playback
     return GeminiLiveBackend(
         model or "gemini-live-1",
         api_key=config.api_key("gemini"),

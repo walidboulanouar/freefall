@@ -34,11 +34,12 @@ fn company(vendor: &str) -> Option<&'static str> {
         "openai" | "openai-responses" | "openai-realtime" | "realtime" | "openai-decisions" | "decisions"
         | "chatgpt" | "codex" => "OpenAI",
         "anthropic" | "claude" => "Anthropic",
-        "gemini" | "google" | "gemini-live" | "gemini-computer-use" => "Google",
+        "gemini" | "google" | "gemini-live" | "gemini-duplex" | "gemini-computer-use" => "Google",
         "deepseek" => "DeepSeek",
         "dashscope" | "qwen" | "qwen-omni" => "Alibaba Cloud",
         "vercel" => "Vercel",
         "groq" => "Groq",
+        "xai" | "xai-realtime" | "grok" => "xAI",
         "jev" | "typesafe" => "TypeSafe",
         _ => return None,
     })
@@ -71,7 +72,7 @@ fn self_hosted(vendor: &str) -> Option<&'static str> {
         "lmstudio" => "LM Studio",
         "vllm" => "vLLM",
         "nemotron" => "Nemotron",
-        "openai-compatible" => "OpenAI-compatible",
+        "openai-compatible" | "openai-realtime-compatible" => "OpenAI-compatible",
         _ => return None,
     })
 }
@@ -112,11 +113,16 @@ pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Optio
         return Some("OpenRouter".into());
     }
     if let Some(label) = self_hosted(&vendor) {
-        return match base_url(&vendor).filter(|u| !u.trim().is_empty()) {
+        let lookup = if vendor == "openai-realtime-compatible" {
+            "openai-compatible"
+        } else {
+            vendor.as_str()
+        };
+        return match base_url(lookup).filter(|u| !u.trim().is_empty()) {
             Some(url) if is_loopback(host(url.trim())) => None,
             Some(url) => Some(format!("the {label} server at {}", host(url.trim()))),
             // Ollama, LM Studio, vLLM and Nemotron default to this computer.
-            None if vendor != "openai-compatible" => None,
+            None if lookup != "openai-compatible" => None,
             None => Some(format!("the {label} server set in the brain's config")),
         };
     }
@@ -315,6 +321,26 @@ mod tests {
             recipient("openai-compatible:x", &none).as_deref(),
             Some("the OpenAI-compatible server set in the brain's config")
         );
+        assert_eq!(recipient("openai-realtime-compatible:m", &lo), None);
+        assert_eq!(
+            recipient("openai-realtime-compatible:m", &lan).as_deref(),
+            Some("the OpenAI-compatible server at gpu-box.lan")
+        );
+        assert_eq!(
+            recipient("openai-realtime-compatible:m", &none).as_deref(),
+            Some("the OpenAI-compatible server set in the brain's config")
+        );
+    }
+
+    #[test]
+    fn live_voice_vendors_map_to_their_companies() {
+        assert_eq!(
+            recipient("gemini-duplex:gemini-live-duplex-1", &none).as_deref(),
+            Some("Google")
+        );
+        assert_eq!(recipient("xai:grok-voice-latest", &none).as_deref(), Some("xAI"));
+        assert_eq!(recipient("xai-realtime:grok-voice-3.0", &none).as_deref(), Some("xAI"));
+        assert_eq!(recipient("grok:grok-voice-latest", &none).as_deref(), Some("xAI"));
     }
 
     #[test]

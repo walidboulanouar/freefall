@@ -18,6 +18,7 @@ public enum Disclosure {
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
         case "vercel": return "Vercel"
         case "groq": return "Groq"  // speech-to-text
+        case "xai", "xai-realtime", "grok": return "xAI"
         case "jev", "typesafe": return "TypeSafe"  // the Jev safety check
         default: return nil
         }
@@ -62,6 +63,7 @@ public enum Disclosure {
     /// Servers the user runs: named only when their address is not loopback.
     private static let selfHosted: [String: String] = [
         "ollama": "Ollama", "lmstudio": "LM Studio", "vllm": "vLLM", "nemotron": "Nemotron", "openai-compatible": "model",
+        "openai-realtime-compatible": "model",
     ]
 
     /// Stands in for the speech-to-text of an older brain that reports its
@@ -83,7 +85,10 @@ public enum Disclosure {
         if offlineSpecs.contains(vendor) { return nil }
         if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL) }  // structured:<provider spec>
         if vendor == "jev" || vendor == "typesafe", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
-        if let label = selfHosted[vendor] { return remoteServer(baseURL: baseURL(vendor), label: label) }
+        if let label = selfHosted[vendor] {
+            let lookup = vendor == "openai-realtime-compatible" ? "openai-compatible" : vendor
+            return remoteServer(baseURL: baseURL(lookup), label: label)
+        }
         guard let company = company(vendor: vendor) else { return vendor }
         if let routed = modelCompany(rest), routed != company { return "\(company) (\(routed) model)" }
         return company
@@ -113,8 +118,8 @@ public enum Disclosure {
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
-        if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
-            add(company(vendor: String(vendor)))
+        if !voiceLocal, let live = liveProvider {
+            add(recipient(spec: live, baseURL: baseURL))
         }
         add(deciderCompany(decider))
         if openAIKey { add("OpenAI") }

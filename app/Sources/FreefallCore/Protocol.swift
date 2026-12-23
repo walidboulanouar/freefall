@@ -140,8 +140,81 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 /// Live backends the app may start. Untested ones (the Qwen Omni stub) and
 /// the offline fake stay reachable from `freefall-client` for development only.
 public enum LiveProviders {
+    public struct Option: Equatable, Sendable {
+        public let name: String
+        public let vendor: String
+        public let defaultModel: String
+        public let keyAccount: String?
+        public let keyHint: String
+
+        public init(name: String, vendor: String, defaultModel: String, keyAccount: String?, keyHint: String) {
+            self.name = name
+            self.vendor = vendor
+            self.defaultModel = defaultModel
+            self.keyAccount = keyAccount
+            self.keyHint = keyHint
+        }
+    }
+
     public static let appDefault = "gemini-live:gemini-live-1"
-    public static let appVendors: Set<String> = ["gemini-live", "gemini", "gemini-duplex", "openai-realtime", "realtime", "openai"]
+    public static let options: [Option] = [
+        Option(name: "Gemini Live", vendor: "gemini-live", defaultModel: "gemini-live-1",
+               keyAccount: "GEMINI_API_KEY", keyHint: "aistudio.google.com/apikey"),
+        Option(name: "Gemini Live Duplex", vendor: "gemini-duplex", defaultModel: "gemini-live-duplex-1",
+               keyAccount: "GEMINI_API_KEY", keyHint: "Full-duplex voice from Google (aistudio.google.com/apikey)"),
+        Option(name: "OpenAI Realtime", vendor: "openai-realtime", defaultModel: "gpt-realtime-2.1",
+               keyAccount: "OPENAI_API_KEY", keyHint: "platform.openai.com/api-keys"),
+        Option(name: "xAI Grok Voice", vendor: "xai", defaultModel: "grok-voice-latest",
+               keyAccount: "XAI_API_KEY", keyHint: "Audio-only realtime voice with tool use (console.x.ai)"),
+        Option(name: "OpenAI-compatible", vendor: "openai-compatible", defaultModel: "default",
+               keyAccount: "OPENAI_COMPATIBLE_API_KEY", keyHint: "Optional key for local or proxy /v1/realtime servers"),
+    ]
+    public static let appVendors: Set<String> = [
+        "gemini-live", "gemini", "gemini-duplex",
+        "openai-realtime", "realtime", "openai",
+        "xai", "xai-realtime", "grok",
+        "openai-compatible", "openai-realtime-compatible",
+    ]
+
+    /// Canonical option for a vendor alias, or the default option.
+    public static func option(vendor: String) -> Option {
+        let v = vendor.trimmingCharacters(in: .whitespaces).lowercased()
+        let canonical: String
+        switch v {
+        case "gemini", "gemini-live": canonical = "gemini-live"
+        case "gemini-duplex": canonical = "gemini-duplex"
+        case "openai", "realtime", "openai-realtime": canonical = "openai-realtime"
+        case "xai", "xai-realtime", "grok": canonical = "xai"
+        case "openai-compatible", "openai-realtime-compatible": canonical = "openai-compatible"
+        default: canonical = "gemini-live"
+        }
+        return options.first { $0.vendor == canonical } ?? options[0]
+    }
+
+    /// Option matching a `vendor:model` spec.
+    public static func option(for spec: String?) -> Option {
+        let raw = (spec ?? appDefault).trimmingCharacters(in: .whitespaces)
+        let vendor = raw.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+        return option(vendor: vendor)
+    }
+
+    /// Model portion of a `vendor:model` spec, or the option's default model.
+    public static func model(in spec: String?) -> String {
+        let raw = (spec ?? appDefault).trimmingCharacters(in: .whitespaces)
+        let parts = raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count == 2 {
+            let m = parts[1].trimmingCharacters(in: .whitespaces)
+            if !m.isEmpty { return m }
+        }
+        return option(for: raw).defaultModel
+    }
+
+    /// Build a `vendor:model` spec, falling back to the vendor's default model.
+    public static func spec(vendor: String, model: String) -> String {
+        let opt = option(vendor: vendor)
+        let trimmed = model.trimmingCharacters(in: .whitespaces)
+        return "\(opt.vendor):\(trimmed.isEmpty ? opt.defaultModel : trimmed)"
+    }
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {
