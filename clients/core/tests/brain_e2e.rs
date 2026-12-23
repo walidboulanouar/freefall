@@ -11,8 +11,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::fakes;
-use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
-use freefall_client_core::protocol::{BrainEvent, Mode};
+use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::privacy::{self, AxNode, CaptureScope, TargetBinding};
+use freefall_client_core::protocol::{BrainEvent, CommandResult, Mode};
 use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
@@ -21,6 +22,14 @@ const APP: TargetBinding = TargetBinding {
     pid: 4242,
     start_time: 1,
 };
+
+/// The brain lets one agent act on a computer at a time ("Another Freefall
+/// agent is acting"): tests whose sessions act take turns.
+static ACTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn acting() -> std::sync::MutexGuard<'static, ()> {
+    ACTING.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 struct FakeBrain {
     child: Child,
@@ -53,6 +62,12 @@ fn brain() -> Option<FakeBrain> {
 
 /// The fake brain, started with `token` as its owner token (as a launcher does).
 fn brain_with_token(token: Option<&str>) -> Option<FakeBrain> {
+    brain_with(token, &[], &[])
+}
+
+/// The fake brain with extra arguments (`--provider fake:scripted`) and
+/// environment (`FREEFALL_FAKE_SCRIPT_FILE`).
+fn brain_with(token: Option<&str>, args: &[&str], envs: &[(&str, &str)]) -> Option<FakeBrain> {
     let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
         eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
         return None;
@@ -64,6 +79,7 @@ fn brain_with_token(token: Option<&str>) -> Option<FakeBrain> {
         .arg(root.join("clients/scripts/fake_brain.py"))
         .arg("--data-dir")
         .arg(&data)
+        .args(args)
         .current_dir(&root)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
@@ -72,6 +88,9 @@ fn brain_with_token(token: Option<&str>) -> Option<FakeBrain> {
         // Only the token given here: never one from the test's environment.
         .env_remove("FREEFALL_OWNER_TOKEN")
         .envs(token.map(|t| ("FREEFALL_OWNER_TOKEN", t)))
+        .env_remove("FREEFALL_FAKE_SCRIPT_FILE")
+        .env_remove("FREEFALL_FAKE_TTFT_MS")
+        .envs(envs.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -280,6 +299,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
 
 #[test]
 fn private_background_demo_with_the_real_brain_stays_on_the_target() {
+    let _turn = acting();
     let Some(b) = brain() else { return };
     let (backends, h) = fakes::backends(Some(APP));
     h.tree.borrow_mut().push(AxNode {
@@ -393,4 +413,116 @@ fn a_brain_this_launch_did_not_start_is_named_unverified() {
             .any(|l| l == &format!("{} at {}", freefall_client_core::runner::NOT_VERIFIED, b.url)),
         "{out:?}"
     );
+}
+
+/// Background mode on a fake Notepad: one turn clicks its editor (a
+/// "document", which the brain does not count as a text field by itself),
+/// the next types a phrase with spaces. Returns the session log, results and
+/// what was posted.
+fn click_then_type(focus: Option<privacy::FocusRead>) -> Option<(Vec<String>, Vec<CommandResult>, usize)> {
+    let root = repo();
+    let dir = root.join(".scratch/fake-brain");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join(format!(
+        "click-then-type-{}-{}.txt",
+        std::process::id(),
+        focus.is_some()
+    ));
+    std::fs::write(
+        &script,
+        "click 640 360
+---
+type \"hello from Freefall\"
+done \"typed\"
+",
+    )
+    .unwrap();
+    // A model's latency: the focus report after the click has arrived when the type is planned.
+    let b = brain_with(
+        None,
+        &["--provider", "fake:scripted"],
+        &[
+            ("FREEFALL_FAKE_SCRIPT_FILE", script.to_str().unwrap()),
+            ("FREEFALL_FAKE_TTFT_MS", "1500"),
+        ],
+    )?;
+    let (backends, h) = fakes::backends(Some(APP));
+    h.tree.borrow_mut().push(AxNode {
+        role: "document".into(),
+        title: Some("Text editor".into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [400, 200, 600, 400],
+        ..Default::default()
+    });
+    *h.focus.borrow_mut() = focus;
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Background;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: APP,
+        name: "Notepad".into(),
+    };
+    assert_eq!(cfg.confirm, ConfirmPolicy::Deny);
+    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let mut c = Client::new(cfg, t, backends);
+    c.start(Duration::from_secs(5)).unwrap();
+    // As the runner does: client.state, then a frame.
+    c.report_state().unwrap();
+    c.capture_once().unwrap();
+    c.send_text("type hello in notepad").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut last = Instant::now();
+    while Instant::now() < deadline {
+        if let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::from_millis(100)).unwrap()
+            && matches!(t.state.as_str(), "done" | "stopped")
+        {
+            break;
+        }
+        if last.elapsed() > Duration::from_millis(500) {
+            c.report_state().unwrap();
+            c.capture_once().unwrap();
+            last = Instant::now();
+        }
+    }
+    let _ = std::fs::remove_file(&script);
+    let typed = h
+        .posted
+        .borrow()
+        .iter()
+        .filter(|(_, e)| matches!(e, PlannedEvent::Unicode { .. }))
+        .count();
+    Some((c.log.clone(), c.results.clone(), typed))
+}
+
+#[test]
+fn a_reported_document_focus_lets_typing_after_a_click_run_in_background() {
+    let editor = privacy::FocusRead {
+        role: "document".into(),
+        title: "Text editor".into(),
+        context: String::new(),
+        secure: false,
+        owner: Some(APP),
+    };
+    let _turn = acting();
+    let Some((log, results, typed)) = click_then_type(Some(editor)) else {
+        return;
+    };
+    assert!(
+        !log.iter().any(|l| l.starts_with("confirm ")),
+        "nothing asks: {log:?} {results:?}"
+    );
+    assert!(results.len() >= 2, "the click and the type ran: {results:?} {log:?}");
+    assert!(results.iter().all(|r| r.ok), "{results:?}");
+    assert!(typed > 0, "the phrase was typed into the fake target");
+
+    // The same run without a focus report: the brain cannot name what has
+    // focus, so it asks, and this client (no UI) says no. Nothing is typed.
+    let (log, _, typed) = click_then_type(None).unwrap();
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("confirm false") && l.contains("the focused element is unknown")),
+        "{log:?}"
+    );
+    assert_eq!(typed, 0);
 }

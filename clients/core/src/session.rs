@@ -22,6 +22,11 @@ use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
 use crate::typed::without_typed_text;
 
+/// A `client.state` sent this soon after a command finished may be too early
+/// for the brain to trust its focus (it waits 1.2 s after a focus move,
+/// `FOCUS_REPORT_LAG_S`), so the next state goes out even when unchanged.
+pub const STATE_SETTLE: Duration = Duration::from_millis(1500);
+
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     /// `client` in session.create, e.g. "freefall-windows/0.2".
@@ -208,6 +213,13 @@ pub struct Client<T: Transport> {
     /// What [`Client::keep_alive`] read and did not act on, oldest first;
     /// `pump` hands it over before reading the socket again.
     unread: VecDeque<Result<Incoming, String>>,
+    /// The last command run (its id) and when it finished: `after_cmd` of
+    /// the focus read in `client.state`.
+    last_ran: Option<(String, Instant)>,
+    /// The last `client.state` sent (pointer coarse) and when.
+    last_state: Option<(ClientState, Instant)>,
+    /// The last focus read error logged (each new one is logged once).
+    focus_err: Option<String>,
 }
 
 /// Messages `keep_alive` holds at most; past that it stops reading (TCP holds
@@ -244,6 +256,9 @@ impl<T: Transport> Client<T> {
             results: Vec::new(),
             refusals: Vec::new(),
             unread: VecDeque::new(),
+            last_ran: None,
+            last_state: None,
+            focus_err: None,
         }
     }
 
@@ -598,6 +613,7 @@ impl<T: Transport> Client<T> {
 
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
         let outcome = self.run(c);
+        self.last_ran = Some((c.cmd_id.clone(), Instant::now()));
         let at = self.now();
         match outcome {
             Ok(observed) => CommandResult {
@@ -964,13 +980,74 @@ impl<T: Transport> Client<T> {
         pointer: Point,
         frontmost: Option<TargetBinding>,
     ) -> Result<(), String> {
-        let state = ClientState {
+        let state = self.state(held, pointer, frontmost);
+        self.send(ev::CLIENT_STATE, &state)
+    }
+
+    /// `client.state` from the backends (held keys, pointer, front app, the
+    /// focused element), sent before a frame when it changed, and again once
+    /// a command has settled (`STATE_SETTLE`) so the brain has a focus read
+    /// it trusts. One focus read per call; no polling of its own.
+    pub fn report_state(&mut self) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        let held = self.b.input.held();
+        let pointer = self.b.input.pointer().unwrap_or_default();
+        let frontmost = self.b.ax.frontmost();
+        let state = self.state(
+            held,
+            Point {
+                x: pointer[0].round(),
+                y: pointer[1].round(),
+            },
+            frontmost,
+        );
+        // The pointer only coarsely, to keep traffic low (as on macOS).
+        let mut coarse = state.clone();
+        coarse.pointer = Point {
+            x: (pointer[0] / 50.0).round() * 50.0,
+            y: (pointer[1] / 50.0).round() * 50.0,
+        };
+        let due = match (&self.last_state, &self.last_ran) {
+            (None, _) => true,
+            (Some((last, _)), _) if *last != coarse => true,
+            (Some((_, sent)), Some((_, ran))) => *sent < *ran + STATE_SETTLE,
+            (Some(_), None) => false,
+        };
+        if !due {
+            return Ok(());
+        }
+        self.send(ev::CLIENT_STATE, &state)?;
+        self.last_state = Some((coarse, Instant::now()));
+        Ok(())
+    }
+
+    fn state(&mut self, held: Vec<String>, pointer: Point, frontmost: Option<TargetBinding>) -> ClientState {
+        // The last command run before the read: the brain discards a read a
+        // later focus-moving command may have made stale.
+        let after_cmd = self.last_ran.as_ref().map(|(id, _)| id.clone());
+        let read = match self.b.ax.focused(self.binding()) {
+            Ok(read) => {
+                self.focus_err = None;
+                read
+            }
+            Err(e) => {
+                // Unknown focus: the brain asks before Space, Return or spaced text.
+                if self.focus_err.as_deref() != Some(e.as_str()) {
+                    self.log.push(format!("focus read failed: {e}"));
+                    self.focus_err = Some(e);
+                }
+                None
+            }
+        };
+        ClientState {
             held,
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
-        };
-        self.send(ev::CLIENT_STATE, &state)
+            ax_focus: privacy::focus_for_wire(read.as_ref(), &self.cfg.scope, after_cmd.as_deref()),
+        }
     }
 
     /// The CLI prints these once at exit, after releasing input.

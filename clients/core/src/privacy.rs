@@ -11,7 +11,7 @@
 //! everything under them are never listed. The OS crates normalize roles
 //! (UI Automation control types, AT-SPI roles) before calling in here.
 
-use crate::protocol::{AxElement, DisplayInfo};
+use crate::protocol::{AxElement, AxFocus, DisplayInfo};
 
 /// One app instance. A pid alone can be reused; the start time pins it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -573,6 +573,69 @@ pub fn frontmost_for_wire(frontmost: Option<TargetBinding>, scope: &CaptureScope
         CaptureScope::Private { binding, name, .. } if frontmost == Some(*binding) => Some(name.clone()),
         _ => None,
     }
+}
+
+/// The element with keyboard focus as a backend read it
+/// (`Accessibility::focused`). Never a value.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FocusRead {
+    /// Normalized role, as in [`AxNode`] (the element table's mapping).
+    pub role: String,
+    /// Its name (title, description, placeholder, help), else its nearest
+    /// named ancestor's; "" when none.
+    pub title: String,
+    /// The title and text of the dialog around it; "" outside one.
+    pub context: String,
+    /// A password field (or something under one).
+    pub secure: bool,
+    /// The app instance the element belongs to.
+    pub owner: Option<TargetBinding>,
+}
+
+/// Longest focus title sent, in characters.
+pub const FOCUS_TITLE_LIMIT: usize = 100;
+
+/// `client.state.ax_focus`: the focus read when the brain may know it. In
+/// Private mode only the bound instance's element (never another app's); in
+/// full screen the frontmost app's (the backend leaves out a password
+/// manager whose windows frames hide). A password field is its role alone (`SECURE_ROLE`): no name,
+/// no dialog text. `after_cmd` is the last command run before the read.
+pub fn focus_for_wire(read: Option<&FocusRead>, scope: &CaptureScope, after_cmd: Option<&str>) -> Option<AxFocus> {
+    let f = read?;
+    let owner = f.owner?;
+    if let CaptureScope::Private { binding, .. } = scope
+        && owner != *binding
+    {
+        return None;
+    }
+    let one_line = |s: &str, limit: usize| -> String {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(limit)
+            .collect()
+    };
+    let after_cmd = after_cmd.map(str::to_string);
+    if f.secure || f.role == SECURE_ROLE {
+        return Some(AxFocus {
+            role: SECURE_ROLE.into(),
+            title: String::new(),
+            context: None,
+            after_cmd,
+        });
+    }
+    let role = one_line(&f.role, 64);
+    if role.is_empty() {
+        return None;
+    }
+    let context = one_line(&f.context, DIALOG_LIMIT);
+    Some(AxFocus {
+        role,
+        title: one_line(&f.title, FOCUS_TITLE_LIMIT),
+        context: (!context.is_empty()).then_some(context),
+        after_cmd,
+    })
 }
 
 #[cfg(test)]

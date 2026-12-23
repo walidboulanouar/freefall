@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
 use crate::plan::{Held, PlannedEvent};
-use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
+use crate::privacy::{AxNode, CapturePlan, FocusRead, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
 
 /// 1280x800 JPEG: white, a blue button-sized block in the middle.
@@ -110,6 +110,12 @@ pub struct FakeAccessibility {
     /// Every tree read fails with this error while it is set (a timeout, a
     /// dead AT-SPI bus).
     pub fail: Rc<RefCell<Option<String>>>,
+    /// What `focused` answers (the fake reads no real focus).
+    pub focus: Rc<RefCell<Option<FocusRead>>>,
+    /// The target of every focus read, in order.
+    pub focus_reads: Rc<RefCell<Vec<Option<TargetBinding>>>>,
+    /// What `frontmost` answers.
+    pub front: Rc<RefCell<Option<TargetBinding>>>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -128,6 +134,16 @@ impl Accessibility for FakeAccessibility {
             AxAction::Focus => "ax-focus",
             AxAction::Insert(_) => "ax-insert",
         })
+    }
+    fn focused(&mut self, target: Option<TargetBinding>) -> Result<Option<FocusRead>, String> {
+        self.focus_reads.borrow_mut().push(target);
+        if let Some(e) = self.fail.borrow().clone() {
+            return Err(e);
+        }
+        Ok(self.focus.borrow().clone())
+    }
+    fn frontmost(&mut self) -> Option<TargetBinding> {
+        *self.front.borrow()
     }
 }
 
@@ -214,6 +230,9 @@ pub struct FakeHandles {
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
     pub ax_fail: Rc<RefCell<Option<String>>>,
+    pub focus: Rc<RefCell<Option<FocusRead>>>,
+    pub focus_reads: Rc<RefCell<Vec<Option<TargetBinding>>>>,
+    pub front: Rc<RefCell<Option<TargetBinding>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
@@ -248,6 +267,9 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
         ax_fail: ax.fail.clone(),
+        focus: ax.focus.clone(),
+        focus_reads: ax.focus_reads.clone(),
+        front: ax.front.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),

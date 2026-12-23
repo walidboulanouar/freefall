@@ -330,6 +330,8 @@ pub fn run_with_output(
         // (public #2555). Nothing read here is acted on before the yes.
         gate.check(&recipients, &mut output, &mut || c.keep_alive(KEEP_ALIVE_READ))?;
     }
+    // The state first, so the brain has it when the frame starts a turn.
+    c.report_state()?;
     let sent = c.capture_once()?;
     for line in log_lines("capture", c.log.drain(..)) {
         output(line);
@@ -453,6 +455,8 @@ fn wait_for_task<T: Transport>(
             break;
         }
         if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
+            // client.state (focus read once) before each frame, on change.
+            c.report_state()?;
             c.capture_once()?;
             last_frame = elapsed();
         }
