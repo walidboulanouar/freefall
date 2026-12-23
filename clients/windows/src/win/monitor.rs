@@ -43,6 +43,16 @@ pub fn user_input_count() -> u64 {
     USER_INPUT.load(Ordering::SeqCst)
 }
 
+/// The agent's own key events (EVENT_TAG) the keyboard hook has seen. Typing
+/// waits for each character to get this far, so a slow window never gets a
+/// burst of queued KEYEVENTF_UNICODE packets (`input::Settle`).
+static AGENT_KEYS: AtomicU64 = AtomicU64::new(0);
+
+/// How many of the agent's own key events have passed the keyboard hook.
+pub fn agent_key_count() -> u64 {
+    AGENT_KEYS.load(Ordering::SeqCst)
+}
+
 fn forward(e: Option<UserEvent>) {
     if let Some(e) = &e
         && hooks::counts_as_user_input(e)
@@ -61,6 +71,9 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if k.dwExtraInfo == crate::keys::EXTRA_INFO {
+            AGENT_KEYS.fetch_add(1, Ordering::SeqCst);
+        }
         forward(hooks::keyboard(wparam.0 as u32, k.vkCode, k.dwExtraInfo, now()));
     }
     // SAFETY: always pass the event on; the monitor never swallows input.
