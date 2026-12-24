@@ -24,6 +24,8 @@ public struct ExecOutcome: Sendable {
     /// `point #N`: the element's frame now (global points), for the overlay.
     /// Local only, never sent.
     public var area: CGRect?
+    /// Set when the frame fence refused the line: why, and the generations now.
+    public var fence: FrameFence.Verdict?
 
     public init(ok: Bool, error: String? = nil, via: String, postedAt: Double? = nil, observed: [String: String] = [:],
                 planned: [OSEvent] = [], cursor: CGPoint? = nil)
@@ -40,6 +42,10 @@ public struct ExecOutcome: Sendable {
     public var observedJSON: JSONValue {
         var o: [String: JSONValue] = ["via": .string(via)]
         for (k, v) in observed { o[k] = .string(v) }
+        if let f = fence, let why = f.reason {
+            o["fence"] = .object(["reason": .string(why.rawValue), "frame_gen_id": .number(Double(f.now.frame)),
+                                  "focus_gen_id": .number(Double(f.now.focus))])
+        }
         return .object(o)
     }
 }

@@ -315,6 +315,8 @@ If screen capture cannot start, the overlay says why. Check Screen Recording for
 
 In Drive and Dry-run, moving the mouse or typing can interrupt a request while the model is still planning. Use the confirmation prompt normally when Freefall asks for approval.
 
+**The screen can move while the model thinks.** Right before the Mac app sends a click or a key, it compares the screen with the one the model planned on. A click is refused when something changed around its target, and any input is refused when another window or dialog took the focus. Freefall then plans again on a new screenshot; after six refusals in a row it stops and says so. `freefall serve --fence strict` refuses a click after any newer changed frame, `--fence off` turns the check off (also `FREEFALL_FENCE`). Dry-run makes the same check, and `freefall-client connect` prints each result as a `[FENCE PASS]` or `[FENCE REJECT]` line. The Windows and Linux clients do not have it yet.
+
 In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
 
 <p align="center">

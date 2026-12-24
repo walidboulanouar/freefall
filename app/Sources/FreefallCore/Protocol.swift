@@ -461,8 +461,12 @@ public struct FrameMeta: Codable, Equatable, Sendable {
     /// ts). The brain counts a frame captured after a command's `at` as
     /// showing it, even when the frame arrives before the acknowledgement.
     public var captured: Double?
+    /// The screen and focus generations these pixels show (FrameFence). The
+    /// brain returns both with every command planned on this frame.
+    public var frame_gen_id: UInt64?
+    public var focus_gen_id: UInt64?
     public init(seq: UInt32, width: Int, height: Int, display: UInt32, scale: Double, changedRect: [Int]?, region: [Double]? = nil,
-                windows: Int? = nil, captured: Double? = nil) {
+                windows: Int? = nil, captured: Double? = nil, fence: FenceStamp? = nil) {
         self.seq = seq
         self.width = width
         self.height = height
@@ -472,6 +476,8 @@ public struct FrameMeta: Codable, Equatable, Sendable {
         self.region = region
         self.windows = windows
         self.captured = captured
+        self.frame_gen_id = fence?.frame
+        self.focus_gen_id = fence?.focus
     }
 }
 
@@ -490,6 +496,12 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
     /// to the app that started it. Absent from any other brain.
     public var owner_proof: String? = nil
+    /// How strictly this client checks a command against the screen before
+    /// it runs (`FenceMode`). Absent from brains that do not return the
+    /// generations: then nothing is checked against them.
+    public var fence: String? = nil
+    /// A word this client does not know is a newer brain's: check as by default.
+    public var fenceMode: FenceMode { fence.map { FenceMode(rawValue: $0) ?? .on } ?? .off }
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {
@@ -552,8 +564,11 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// The user said yes to this line. The client types into a password
     /// field only with it (`secure_field` otherwise).
     public var confirmed: Bool?
+    /// The generations of the frame the line was planned on (FrameMeta).
+    public var frame_gen_id: UInt64?
+    public var focus_gen_id: UInt64?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
-                axOnly: Bool? = nil, confirmed: Bool? = nil) {
+                axOnly: Bool? = nil, confirmed: Bool? = nil, fence: FenceStamp? = nil) {
         self.cmd_id = cmdID
         self.line = line
         self.frame_seq = frameSeq
@@ -561,6 +576,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
         self.element = element
         self.ax_only = axOnly
         self.confirmed = confirmed
+        self.frame_gen_id = fence?.frame
+        self.focus_gen_id = fence?.focus
     }
 }
 
