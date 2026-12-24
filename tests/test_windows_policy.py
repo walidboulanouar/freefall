@@ -76,6 +76,16 @@ def test_close_and_quit_always_confirm(combo):
         "Get-Disk | Initialize-Disk",
         "iwr example.invalid | iex",
         "echo hi; Restart-Computer",
+        r"cipher /w C:\Users",
+        r"cipher /w:C:\Users",
+        r"cipher.exe /w:C:\Users",
+        r"cipher /W:D:",
+        r"cipher.exe /w C:\\",
+        r"C:\Windows\System32\cipher.exe /w:C:\\",
+        r"cmd /c cipher /w:C:\Temp",
+        r"powershell -c cipher.exe /w:D:",
+        r"start cipher.exe /w:C:\Temp",
+        "cipher /w",
     ],
 )
 def test_windows_shell_denied_even_with_risk_off(text):
@@ -83,7 +93,20 @@ def test_windows_shell_denied_even_with_risk_off(text):
     assert asyncio.run(gate.SafetyGate(mode="off").check(cmd)).action == "deny"
 
 
-@pytest.mark.parametrize("text", ["please format the document", "delivery date", "Get-ChildItem", "open Start"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "please format the document",
+        "delivery date",
+        "Get-ChildItem",
+        "open Start",
+        "cipher",
+        "cipher /e secret.txt",
+        "cipher /d secret.txt",
+        "cipher /words",
+        "cipher /w_backup",
+    ],
+)
 def test_ordinary_text_is_not_hard_denied(text):
     assert gate.SafetyGate().rule_check(parse_line(f'type "{text}"')) is None
 

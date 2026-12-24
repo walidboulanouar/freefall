@@ -7,13 +7,14 @@ pub const DENY_TEXT: &str = r#"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo
 pub const WINDOWS_DENY_TEXT: &str = r#"(?:(?:^|[;&|({'\r\n"]|(?:(?:\b(?:cmd|powershell|pwsh)(?:\.exe)?|%comspec%|\$env:comspec\b|\$\{env:comspec\})\"?(?:(?:[\s'",@(]*+(?:-(?:ep|ex\w*+|w\w*+|v\w*+|o\w*+|if|inp\w*+|psc\w*+|config\w*+|custom\w*+|settings\w*+)\s++(?:"[^"\r\n]*+"|'[^'\r\n]*+'|[^\s;&|()<>"'/-][^\s;&|()<>"']*+)|[/-](?!(?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher|remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex|format|sc|reg|vssadmin|wmic)(?:\.exe|\.com)?\b)[\w:]++))++\s*+|(?:[\s'",@(]*+[/-][\w:]++)++\s++|\s++)))(?:\s|[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f])*+(?:(?:start-process|saps|start)\b(?:\s++(?:[-/](?:verb|wi\w*+|wo\w*+|cr\w*+|red\w*+|d)\s++(?:"[^"\r\n]*+"|'[^'\r\n]*+'|[^\s;&|()<>"'/-][^\s]*+)|[-/][\w:]++|"[^"\r\n]*+"))*+\s++['"]?)?|(?:@|=\s*+|\b(?:do|call|else)\s++|\bif\s[^;&|\r\n]{0,256}?\s)(?:start-process|saps|start)\b(?:\s++(?:[-/](?:verb|wi\w*+|wo\w*+|cr\w*+|red\w*+|d)\s++(?:"[^"\r\n]*+"|'[^'\r\n]*+'|[^\s;&|()<>"'/-][^\s]*+)|[-/][\w:]++|"[^"\r\n]*+"))*+\s++['"]?)
         @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;"']|$)
           | (?:invoke-expression|iex)\s*+\(
           | \[scriptblock\]::create\s*+\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | cipher(?:\.exe)?\s+/w\b
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
@@ -74,12 +75,13 @@ pub const INVISIBLE_MARKS: &str = r#"\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\
 pub const WINDOWS_DENY_COMMAND: &str = r#"(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?(?:[\s,;=]++|(?=/\w+\s))(?:(?![/-](?:cmd|powershell|pwsh)\b|
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
           | (?:invoke-expression|iex)\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | cipher(?:\.exe)?\s+/w\b
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
@@ -87,12 +89,13 @@ pub const WINDOWS_DENY_COMMAND: &str = r#"(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell
         ))[/-]\w+\s+)*+|\bset\s+(?:/[ap]\s+)?["']?[\w.#$@-]+=)\s*+(?:call\s+)?
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
           | (?:invoke-expression|iex)\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | cipher(?:\.exe)?\s+/w\b
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
@@ -106,12 +109,13 @@ pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:c
         (?:[\s:]++(?![-/–—―]|
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
           | (?:invoke-expression|iex)\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | cipher(?:\.exe)?\s+/w\b
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
@@ -123,12 +127,13 @@ pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:c
     \s+)*+\s*+
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
           | (?:invoke-expression|iex)\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | cipher(?:\.exe)?\s+/w\b
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
@@ -140,12 +145,13 @@ pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:c
         (?:[\s:]++(?![-/–—―]|
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
           | (?:invoke-expression|iex)\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | cipher(?:\.exe)?\s+/w\b
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
@@ -157,12 +163,13 @@ pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:c
     \s+)*+(?:["']?[-/–—―](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)[\s:]|\s*+
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
           | (?:invoke-expression|iex)\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | cipher(?:\.exe)?\s+/w\b
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
@@ -174,12 +181,13 @@ pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:c
         (?:[\s:]++(?![-/–—―]|
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
           | (?:invoke-expression|iex)\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | cipher(?:\.exe)?\s+/w\b
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
@@ -192,12 +200,13 @@ pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:c
             (?:["']?[-/–—―](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)[\s:]|\s*+
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
           | (?:invoke-expression|iex)\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | cipher(?:\.exe)?\s+/w\b
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
