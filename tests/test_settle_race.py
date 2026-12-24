@@ -14,7 +14,6 @@ import asyncio
 import time
 from io import BytesIO
 
-from PIL import Image
 
 from brain_host import as_brain_host
 from freefall.act.executor import ExecResult
@@ -24,13 +23,14 @@ from freefall.providers.fake import FakeProvider
 from freefall.server.session import HEADER
 from freefall.types import Frame
 from test_server import client, send, until
+from screens import screen
 
 TIMEOUT = 1.5
 
 
 def jpeg(color):
     buf = BytesIO()
-    Image.new("RGB", (128, 96), color).save(buf, "JPEG")
+    screen((128, 96), color).save(buf, "JPEG")
     return buf.getvalue()
 
 

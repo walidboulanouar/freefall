@@ -11,6 +11,7 @@ from freefall.capture import encode_jpeg
 from freefall.config import Config
 from freefall.privacy import FrameGuard
 from freefall.server.session import HEADER, Session
+from screens import screen
 
 
 @pytest.fixture
@@ -27,7 +28,7 @@ def packet(seq, jpeg):
 
 
 def test_heartbeat_reuses_only_the_jpeg(session):
-    jpeg = encode_jpeg(Image.new("RGB", (160, 90), "blue"))
+    jpeg = encode_jpeg(screen((160, 90), "blue"))
     with (
         patch.object(session.clock, "now", side_effect=[10.0, 11.0]),
         patch.object(Image, "open", wraps=Image.open) as decode,

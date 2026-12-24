@@ -4,10 +4,11 @@ import asyncio
 
 import pytest
 
+from freefall.commands import NORM1000, RESIZED, space_size
 from freefall.providers.base import ProviderError
 from freefall.types import DisplayGeometry, Frame
 
-from test_guide import guide_brain
+from test_guide import H, W, guide_brain
 from test_server import frame
 from brain_host import as_brain_host
 
@@ -64,6 +65,18 @@ def test_outside_inspect_does_not_report_an_unrelated_edge_control():
     call = brain.provider.calls[1]
     assert call["images"] == 1
     assert "outside the screenshot" in call["messages"][1].content
+
+
+@pytest.mark.parametrize("space", [NORM1000, RESIZED])
+def test_zoom_bounds_are_in_the_numbers_the_model_writes(space):
+    w, h = space_size(space, W, H)
+    brain, _ = guide_brain([f"inspect 0 0 {w - 1} {h - 1}\n", 'say "OK"\n'])
+    brain.space = space
+    asyncio.run(brain.run("Explain the fields"))
+    told = brain.provider.calls[1]["messages"][1].content
+    right, bottom = (int(n) for n in told.split("shows inspect (")[1].split(")")[0].split(",")[2:])
+    assert (w, h) != (W, H)
+    assert abs(right - w) <= w / 50 and abs(bottom - h) <= h / 50, (right, bottom, w, h)
 
 
 @pytest.mark.parametrize("change_on_call", [None, 1, 2], ids=["same-frame", "during-inspect", "during-error"])

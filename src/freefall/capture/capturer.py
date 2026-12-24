@@ -11,6 +11,7 @@ from PIL import Image
 from ..clock import SessionClock
 from ..types import DisplayGeometry, Frame
 from .gate import ChangeGate, encode_jpeg
+from .real import is_blank
 from .ring import FrameRing
 
 
@@ -75,6 +76,8 @@ class Capturer:
             diff=round(score, 2),
             meta={"grab_ms": self.stats["grab_ms"], "encode_ms": self.stats["encode_ms"], "backend": self.backend.name},
         )
+        if is_blank(img):
+            frame.meta["blank"] = True  # no click is made on it (real.py)
         self.ring.push(frame)
         if self.on_frame:
             self.on_frame(frame)

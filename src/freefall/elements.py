@@ -22,7 +22,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from .commands import element_name, element_role, quote
+from .commands import element_name, element_role, px_to_space, quote
 
 # Password field roles (macOS AXSecureTextField; "password" from the Windows
 # and Linux clients; AT-SPI's own name, password text).
@@ -125,13 +125,12 @@ class ElementTable:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 
         The point is the element's centre in the coordinate space the model
-        writes (pixels or the 0-1000 grid), so it can match ids to the image.
+        writes (pixels, the 0-1000 grid or resized pixels), so it can match ids to the image.
         """
         out = []
         for n, el in list(self.elements.items())[:limit]:
             cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
-            if space == "norm1000":
-                cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
+            cx, cy = px_to_space(cx, cy, self.width, self.height, space)
             name = element_name(el)
             line = f"#{n} {element_role(el)}"
             if name:

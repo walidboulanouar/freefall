@@ -729,10 +729,13 @@ pub fn parse_line(
 pub const PIXELS: &str = "pixels";
 pub const NORM1000: &str = "norm1000";
 
-/// 0-1000 grid -> [0, size - 1] pixels (same rule as Gemini computer use).
+/// Scale first, then cap the endpoint to the last addressable pixel.
 pub fn grid_to_px(value: i64, size: i64) -> i64 {
-    let v = value.clamp(0, GRID - 1);
-    ((v as f64 / GRID as f64 * size as f64) as i64).min(size - 1).max(0)
+    if size <= 0 {
+        return 0; // callers reject invalid dimensions before conversion
+    }
+    let v = value.clamp(0, GRID) as i128;
+    ((v * size as i128 / GRID as i128) as i64).min(size - 1)
 }
 
 /// A width or height on the grid -> pixels, at least 1.
@@ -772,6 +775,13 @@ pub fn format_command(cmd: &Command) -> String {
 
 /// A command written on the 0-1000 grid, in frame pixels.
 pub fn grid_to_frame(cmd: Command, width: i64, height: i64) -> Parsed {
+    if width <= 0 || height <= 0 {
+        return Parsed::Rejected(Rejected {
+            raw: cmd.raw,
+            reason: "normalized coordinates need positive integer screenshot dimensions".into(),
+            index: cmd.index,
+        });
+    }
     if draw::is_any_draw_verb(&cmd.verb) {
         return draw::to_frame(cmd, width, height);
     }

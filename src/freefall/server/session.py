@@ -29,6 +29,7 @@ from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
+from ..capture.real import is_blank
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
@@ -558,7 +559,7 @@ class Session:
         payload = bytes(payload)
         previous = self._validated_jpeg
         if previous is not None and payload == previous[0]:
-            payload, w, h = previous
+            payload, w, h, blank = previous
         else:
             try:
                 image = Image.open(BytesIO(payload), formats=["JPEG"])
@@ -569,6 +570,7 @@ class Session:
                     raise ValueError("frame too large")
                 im.load()
                 w, h = im.size
+                blank = is_blank(im)
         if self.frame_guard is not None and not self.frame_guard(payload):
             # Dropped before the ring, so no model ever sees it. A tripped
             # guard ends Live and any task at once; a frame of a new size
@@ -587,9 +589,11 @@ class Session:
                     work.close()  # no event loop (unit tests)
             return
         if self.cfg.ring_size:
-            self._validated_jpeg = (payload, w, h)
+            self._validated_jpeg = (payload, w, h, blank)
         prev = self.ring.newest()
         meta = {"client_ts": ts, "display": self.display}
+        if blank:
+            meta["blank"] = True  # no click is made on it (capture/real.py)
         if self._frame_generation:
             meta["hold_generation"] = self._frame_generation if self.frames_held is None else -1
         self.ring.push(
@@ -1328,6 +1332,7 @@ class Session:
         "open_not_found": "no app or folder by that name",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
+        "no_screen_capture": "Freefall has no picture of the screen, so nothing was clicked. Check Screen Recording",
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }

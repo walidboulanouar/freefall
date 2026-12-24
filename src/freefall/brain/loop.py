@@ -22,6 +22,7 @@ from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
 from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
+from ..capture.model_view import model_view
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
@@ -31,6 +32,7 @@ from ..commands import (
     MAX_STROKES_PER_TURN,
     MUTATING,
     NORM1000,
+    SHOW_VERBS,
     Command,
     LineParser,
     Rejected,
@@ -39,8 +41,10 @@ from ..commands import (
     element_name,
     element_names,
     element_describe,
+    parse_all,
     parse_line,
     quote,
+    px_to_space,
 )
 from ..decide import base as dq
 from ..decide.base import Decider
@@ -68,6 +72,7 @@ from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
 from ..types import Frame
 from ..platforms import resolve_platform
+from .rows import MAX_ASKED, asked_rows, find_row, is_row_mark, pick, read_rows, row_hint, row_marks, row_unmoved
 from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
@@ -240,7 +245,8 @@ class BrainConfig:
     replan_min_area: float = 0.02  # changes smaller than this share of the frame never trigger needs_replan
     show_events: bool = True
     # How the planner writes X Y: "auto" (the provider's convention), "pixels"
-    # or "norm1000" (a 0-1000 grid, converted to the frame's pixels).
+    # "norm1000" (a 0-1000 grid) or "resized" (pixels of the image the model is
+    # sent). Both are converted to the frame's pixels.
     coordinate_space: str = "auto"
     # The user's spoken language (ISO 639-1, "" = not set): a hint in the
     # planner prompt. Command words stay English whatever it is.
@@ -659,6 +665,10 @@ class Brain:
         self.hints: list[str] = []
         # Hints that go to the model but stay out of run logs (the user's memory).
         self.private_hints: list[str] = []
+        # Guide, a request that names rows by place: the frame they were
+        # counted on, each row's height on it (0-1) and the lines marking them.
+        self._rows_shown: tuple[Frame, dict[int, float], str] | None = None
+        self._rows_text = ""
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self._inspect_source: Frame | None = None
@@ -853,11 +863,44 @@ class Brain:
         el = dict(labels)[answers[0].choice]
         m = Mapping.for_frame(frame)
         center = m.to_shot(el.x + el.w / 2, el.y + el.h / 2) if el.w else None
-        if center and self.space == NORM1000:
-            center = (round(center[0] * 1000 / frame.width), round(center[1] * 1000 / frame.height))
+        if center:
+            center = px_to_space(*center, frame.width, frame.height, self.space)
         where = f" at {center[0]} {center[1]}" if center else ""
         self.hints.append(f"User most likely means: {answers[0].choice}{where}")
         self.print(f"target -> {answers[0].choice}{where}")
+
+    async def _count_rows(self, utterance: str, frame: Frame) -> None:
+        """A request that names a row by its place ("row 5"): find out which row
+        that is (rows.py) once, before anything on screen can move."""
+        asked = asked_rows(utterance)
+        if not asked or not self.provider.supports_images:
+            return
+        rows: list[str] = []
+        at: dict[int, tuple[int, int]] = {}
+        if len(asked) <= MAX_ASKED:
+            t0 = self.clock.now()
+            try:
+                shown = model_view(frame, self.space)
+                rows = await read_rows(self.provider, shown, lambda: self.killswitch.stopped)
+                for n in asked:
+                    text = pick(rows, n)
+                    if text and rows.count(text) == 1 and not self.killswitch.stopped:
+                        if (spot := await find_row(self.provider, shown, text, self.space)) is not None:
+                            at[n] = spot
+            except Exception as exc:
+                self.print(f"rows could not be read: {error_text(exc, limit=200)}")
+            # Row text is the user's data: only the count is printed and logged.
+            self.print(f"rows read: {len(rows)} for {asked}")
+            self._log("rows", asked=asked, read=len(rows), s=round(self.clock.now() - t0, 2))
+        now = self.ring.newest() or frame
+        high = 1000 if self.space == NORM1000 else model_view(frame, self.space).height
+        at = {n: spot for n, spot in at.items() if row_unmoved(frame, now, spot[1] / high)}
+        if self.cfg.guide:
+            self._rows_shown = (frame, {n: spot[1] / high for n, spot in at.items()}, row_marks(utterance, at))
+            self._rows_text = " ".join(pick(rows, n) or "" for n in at)
+        hint = row_hint(asked, rows, at, self.cfg.guide)
+        self.hints.append(hint)
+        self.private_hints.append(hint)
 
     # ---------------------------------------------------------------- dispatch
     def refuses(self, cmd: Command) -> bool:
@@ -2001,6 +2044,9 @@ class Brain:
             self.feedback.append("inspect failed: region outside the screenshot")
             return
         box = (left, top, right, bottom)
+        # In the numbers the model writes, or it would click by the wrong scale.
+        size = frame.width, frame.height, self.space
+        told = (*px_to_space(left, top, *size), *px_to_space(right, bottom, *size))
         try:
             img = Image.open(BytesIO(frame.jpeg))
             crop = img.crop(box)
@@ -2011,7 +2057,7 @@ class Brain:
             crop.convert("RGB").save(buf, "JPEG", quality=80)
             self._inspect_source = frame
             self.extra_images.append(
-                Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
+                Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {told}")
             )
         except Exception as exc:
             self.feedback.append(f"inspect failed: {exc}")
@@ -2024,7 +2070,7 @@ class Brain:
             except Exception:
                 chain = []
             if chain:
-                self.feedback.append(f"AX at inspect {box} center: " + " < ".join(e.label() for e in chain[:3]))
+                self.feedback.append(f"AX at inspect {told} center: " + " < ".join(e.label() for e in chain[:3]))
 
     # -------------------------------------------------------------- app watch
     async def _watch_app_response(self, timing: ActionTiming) -> None:
@@ -2110,18 +2156,24 @@ class Brain:
                 t.feedback_t = request_t
         if self.extra_images:
             # The number of full screenshots is only known on this turn.
+            bounds = "0-1000 grid" if self.space == NORM1000 else "pixel"
             zooms = ". ".join(
                 f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
             )
             self.feedback.append(
                 f"Use image {len(frames)} for screen coordinates. "
-                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
+                f"Zooms from the previous turn use {bounds} bounds (left, top, right, bottom). {zooms}."
             )
+        # What the model looks at, and the only size it is told: `frame` itself
+        # unless it answers in resized pixels.
+        shown = model_view(frame, self.space)
         cursor_px = self._cursor_px(frame)
+        if cursor_px is not None and shown is not frame:
+            cursor_px = px_to_space(*cursor_px, frame.width, frame.height, self.space)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
             task=self.task,
-            frame=frame,
+            frame=shown,
             turn=turn,
             max_turns=self.cfg.max_turns,
             held=self.executor.held.describe(),
@@ -2145,7 +2197,7 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
-        images = list(frames) + self.extra_images
+        images = [*(model_view(f, self.space) for f in frames[:-1]), shown, *self.extra_images]
         self.extra_images = []
         prompt = system_prompt(
             self.space,
@@ -2258,6 +2310,32 @@ class Brain:
                 if p.verb == "done":
                     done_queued = True
 
+        marks: list = []
+        handle_line = handle
+        if self._rows_shown is not None:
+            counted, heights, lines = self._rows_shown
+            if all(row_unmoved(counted, frame, y) for y in heights.values()):
+                marks = parse_all(lines, width=frame.width, height=frame.height, space=self.space)
+            else:
+                self.print("the rows moved since they were counted: not marked")
+
+            def handle(parsed: list, now: float, ls: float | None) -> None:
+                """The rows' own marks go up with the answer; the model's marks for them are left out."""
+                nonlocal marks
+                kept: list = []
+                for p in parsed:
+                    if isinstance(p, Command) and p.verb in SHOW_VERBS - {"answer", "el_answer", "clear", "erase"}:
+                        label = str(p.args.get("label") or p.args.get("text") or "")
+                        if is_row_mark(label, self.task, self._rows_text):
+                            self._log("row_mark_replaced", turn=turn, verb=p.verb)
+                            continue
+                    ends = isinstance(p, Command) and p.verb == "done"
+                    told = isinstance(p, Command) and p.verb in {"answer", "el_answer", "say"}
+                    kept += [*marks, p] if ends else [p, *marks] if told else [p]
+                    if ends or told:
+                        marks, self._rows_shown = [], None
+                handle_line(kept, now, ls)
+
         guard = StreamGuard()
         try:
             async for raw_chunk in stream:
@@ -2312,6 +2390,9 @@ class Brain:
                     )
                 else:
                     handle(parser.flush(), self.clock.now(), line_start)
+                    if marks and not self._inspected and not rejected:
+                        self._rows_shown = None
+                        handle_line(marks, self.clock.now(), None)
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
@@ -2975,6 +3056,7 @@ class Brain:
             )
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
+        await self._count_rows(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
         turn = 0
         self._retry_zoom = None
