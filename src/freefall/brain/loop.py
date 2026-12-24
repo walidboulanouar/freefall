@@ -1343,7 +1343,24 @@ class Brain:
         release that let go of a held mouse button (those run after a stop)."""
         return (self.killswitch.stopped or self.interrupted.is_set()) and not self._releasing
 
-    def _skip_stopped(self, cmd: Command, timing: ActionTiming, held: set[str] | None = None) -> None:
+    async def _start_retry(self, cmd: Command, frame: Frame) -> None:
+        """Prepare a fresh wire attempt before retrying a refused command."""
+
+    def _restore_gate(self, held: set[str], typed_state: tuple[str, bool]) -> None:
+        """Undo finalize's held-key and typed-line tracking for a line that never ran."""
+        if held != self.gate.held:
+            self.gate.held.clear()
+            self.gate.held.update(held)
+        if hasattr(self.gate, "typed_line"):
+            self.gate.typed_line, self.gate.typed_overflow = typed_state
+
+    def _skip_stopped(
+        self,
+        cmd: Command,
+        timing: ActionTiming,
+        held: set[str] | None = None,
+        typed_state: tuple[str, bool] | None = None,
+    ) -> None:
         """The run stopped while this line waited for the gate (the decider,
         or the user's answer): it is not sent. Not a failure or a denial, so
         an interrupt stays an interrupt and does not become a stop. `held` is
@@ -1354,6 +1371,8 @@ class Brain:
             # finalize counted a hold (or a release) that never reached the OS.
             self.gate.held.clear()
             self.gate.held.update(held)
+        if typed_state is not None and hasattr(self.gate, "typed_line"):
+            self.gate.typed_line, self.gate.typed_overflow = typed_state
         if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
             self._turn_actions.pop()  # _repeats recorded a line that never ran
         if cmd.verb in draw.ALL_DRAW_VERBS:
@@ -1659,6 +1678,7 @@ class Brain:
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
         hold_at = self._hold_points.pop(id(cmd), None) if mouse and cmd.verb == "hold" else None
         held = set(self.gate.held)  # restored if a stop skips this line after finalize
+        typed_state = (getattr(self.gate, "typed_line", ""), getattr(self.gate, "typed_overflow", False))
         if mouse and cmd.verb == "hold" and hold_at is None:
             # With no known point, a refused release could not move back to
             # where the button went down: refuse the hold instead.
@@ -1714,42 +1734,18 @@ class Brain:
         if self._stopping():
             # Stopped while the gate ran (a decider call, a confirmation):
             # a stopped run sends nothing more.
-            self._skip_stopped(cmd, timing, held)
+            self._skip_stopped(cmd, timing, held, typed_state)
             return
         refocus_error = refocus_error or await self._still_in_front(cmd)
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
         if refocus_error:
+            self._restore_gate(held, typed_state)
             res = ExecResult(cmd, error=refocus_error)
         else:
             res = await self.executor.execute(_flagged(cmd, verdict), frame)
-        if res.error and res.error.startswith(SECURE_FIELD) and not verdict.confirmed:
-            # The client found a password field the brain could not name (it
-            # refuses to type there without a yes, and posted nothing). Ask
-            # the user, whatever the confirmations setting, then send the
-            # line again with the yes.
-            self.print(f"  {cmd.raw}: the client says the focused field is or may be a password field, asking first")
-            remember_typed(cmd.args.get("text"), "password")
-            self._log("secure_field_ask", line=cmd.raw)
-            self._secure_focus = True  # Space and Return there ask too
-            verdict = await self._finalize(cmd, Verdict("confirm", SECURE_FOCUS_REASON, force=True))
-            timing.extra["verdict"] = verdict.action
-            if verdict.action == "deny":
-                res = ExecResult(cmd, error=f"denied: {verdict.reason}")
-            elif self._stopping():
-                self._skip_stopped(cmd, timing, held)
-                return
-            elif refocus_error := await self._refocus(cmd):  # the question took time
-                res = ExecResult(cmd, error=refocus_error)
-            elif self._stopping():
-                self._skip_stopped(cmd, timing, held)
-                return
-            elif refocus_error := await self._still_in_front(cmd):
-                res = ExecResult(cmd, error=refocus_error)
-            else:
-                res = await self.executor.execute(_flagged(cmd, verdict), frame)
         if res.error == STOPPED_BEFORE_SEND:
-            self._skip_stopped(cmd, timing, held)  # the sink saw the stop before it posted
+            self._skip_stopped(cmd, timing, held, typed_state)  # the sink saw the stop before it posted
             return
         if verdict.fast and res.error and res.error.startswith(AX_FOCUS_FAILED):
             # The fast path assumed AX focus. The field refused it, and the
@@ -1758,9 +1754,13 @@ class Brain:
             # and the user if it asks), then send it without the flag.
             self.print(f"  {cmd.raw}: AX focus failed, checking it the normal way")
             self._log("fast_path_fallback", line=cmd.raw)
+            self._restore_gate(held, typed_state)
+            await self._start_retry(cmd, frame)
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
-            verdict = await self._finalize(cmd, again)
+            verdict = await self._finalize(cmd, self._resend_verdict(cmd, self._secure_focus_asks(cmd, again), sends))
+            if cmd.verb in ("type", "el_type"):
+                remember_typed(cmd.args.get("text"), typed_kind(verdict.reason))
             timing.extra["verdict"] = verdict.action
             timing.extra["risk_backend"] = verdict.backend
             if verdict.risk is not None:
@@ -1768,19 +1768,53 @@ class Brain:
             if verdict.action == "deny":
                 res = ExecResult(cmd, error=f"denied: {verdict.reason}")
             elif self._stopping():
-                self._skip_stopped(cmd, timing, held)  # stopped during the re-check: no re-send
+                self._skip_stopped(cmd, timing, held, typed_state)  # stopped during the re-check: no re-send
                 return
             elif refocus_error := await self._refocus(cmd):  # the re-check may have asked
+                self._restore_gate(held, typed_state)
                 res = ExecResult(cmd, error=refocus_error)
             elif self._stopping():
-                self._skip_stopped(cmd, timing, held)
+                self._skip_stopped(cmd, timing, held, typed_state)
                 return
             elif refocus_error := await self._still_in_front(cmd):
+                self._restore_gate(held, typed_state)
                 res = ExecResult(cmd, error=refocus_error)
             else:
                 res = await self.executor.execute(_flagged(cmd, verdict), frame)
                 if res.error == STOPPED_BEFORE_SEND:
-                    self._skip_stopped(cmd, timing, held)
+                    self._skip_stopped(cmd, timing, held, typed_state)
+                    return
+        if res.error and res.error.startswith(SECURE_FIELD) and not verdict.confirmed:
+            # The client found a password field the brain could not name (it
+            # refuses to type there without a yes, and posted nothing). Ask
+            # the user, whatever the confirmations setting, then send the
+            # line again with the yes.
+            remember_typed(cmd.args.get("text"), "password")
+            self.print(f"  {cmd.raw}: the client says the focused field is or may be a password field, asking first")
+            self._log("secure_field_ask", line=cmd.raw)
+            self._secure_focus = True  # Space and Return there ask too
+            self._restore_gate(held, typed_state)
+            await self._start_retry(cmd, frame)
+            verdict = await self._finalize(cmd, Verdict("confirm", SECURE_FOCUS_REASON, force=True))
+            timing.extra["verdict"] = verdict.action
+            if verdict.action == "deny":
+                res = ExecResult(cmd, error=f"denied: {verdict.reason}")
+            elif self._stopping():
+                self._skip_stopped(cmd, timing, held, typed_state)
+                return
+            elif refocus_error := await self._refocus(cmd):  # the question took time
+                self._restore_gate(held, typed_state)
+                res = ExecResult(cmd, error=refocus_error)
+            elif self._stopping():
+                self._skip_stopped(cmd, timing, held, typed_state)
+                return
+            elif refocus_error := await self._still_in_front(cmd):
+                self._restore_gate(held, typed_state)
+                res = ExecResult(cmd, error=refocus_error)
+            else:
+                res = await self.executor.execute(_flagged(cmd, verdict), frame)
+                if res.error == STOPPED_BEFORE_SEND:
+                    self._skip_stopped(cmd, timing, held, typed_state)
                     return
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):
