@@ -99,6 +99,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
+        "fast_book",
+        "fast_small",
+        "fast_large",
         "codex_bin",
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
@@ -208,7 +211,7 @@ class Config:
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
-    coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000 | resized
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
@@ -239,7 +242,7 @@ class Config:
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
     # FREEFALL_DEXTER_URL set these from the environment.
-    pointer: str = ""  # "" | "dexter" | "dexter:ws://host:port/ws"
+    pointer: str = ""  # "" | "fast" | "dexter" | "dexter:ws://host:port/ws"
     dexter_url: str = ""
     pointer_max_seconds: float = 20.0
     # When the screen does not show the effect, Dexter presses again. Cap it.
@@ -248,6 +251,11 @@ class Config:
     # crop, so these are crop-relative): refuse any frame lit outside this box
     # (privacy.check). For benches and tests against one fixture app.
     pointer_guard_box: str = ""
+    # pointer = "fast" (docs/fast-path.md): known controls by picture, then a
+    # small local model, then a large one. "" leaves that step out.
+    fast_book: str = ""  # path to a reviewed control book
+    fast_small: str = ""  # e.g. "ollama:qwen3-vl:4b-instruct"
+    fast_large: str = ""
     # ws:// to a host that is not this Mac is refused unless this is set.
     dexter_allow_cleartext: bool = False
 

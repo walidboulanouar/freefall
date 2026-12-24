@@ -7,6 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Callable
 
+from ..capture.real import NO_CAPTURE, capture_refusal, clicks
 from ..clock import SessionClock
 from ..commands import ELEMENT_VERBS, Command
 from ..safety.killswitch import KillSwitch
@@ -79,6 +80,14 @@ class Executor:
             # The brain refuses such a line first (Brain.refuses) and goes on;
             # this is the backstop for any other caller.
             res.error = type_refusal(len(cmd.args.get("text", "")), limit)
+            if res.error:
+                return res
+        if self.live:
+            res.error = capture_refusal(cmd, frame)
+            if res.error is None and frame is not None and frame.display is None and clicks(cmd):
+                # Without the display it shows, its pixels would be used as
+                # screen points: the wrong place on any scaled screen.
+                res.error = f"{NO_CAPTURE}: nothing was clicked, because the picture is not tied to a display"
             if res.error:
                 return res
         try:

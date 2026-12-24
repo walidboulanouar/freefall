@@ -6,6 +6,7 @@ app's frames and returns ordinary command lines (move, click, double, drag,
 scroll). Each line goes through the safety gate and the client like any other.
 
     pointer = ""                          off (default)
+    pointer = "fast"                      known controls and local models (docs/fast-path.md)
     pointer = "dexter"                    dexter-server at FREEFALL_DEXTER_URL
     pointer = "dexter:ws://host:8765/ws"  dexter-server at that URL
 """
@@ -66,6 +67,14 @@ def guard_for(cfg: Config) -> Callable[[bytes], None] | None:
 def get_pointer(spec: str, cfg: Config) -> Pointer | None:
     if not spec or spec.strip().lower() in ("off", "none"):
         return None
+    if spec.strip().lower() == "fast":
+        from ..fastpath.book import BookError
+        from ..fastpath.pointer import create
+
+        try:
+            return create(cfg, guard_for(cfg))
+        except BookError as exc:
+            raise PointerError(str(exc)) from None
     from .. import __version__
 
     return DexterPointer(

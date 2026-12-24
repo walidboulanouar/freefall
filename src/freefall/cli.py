@@ -655,10 +655,16 @@ def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for the pointer lane. Sends no frames."""
     if not cfg.pointer or cfg.pointer.strip().lower() in ("off", "none"):
         return "off (optional: FREEFALL_POINTER=dexter and FREEFALL_DEXTER_URL=ws://host:port/ws)", None
-    from .point import PointerError, pointer_url
+    from .point import PointerError, get_pointer, pointer_url
     from .point.dexter import cleartext_remote
     from .point.dexter import probe as dexter_probe
 
+    if cfg.pointer.strip().lower() == "fast":
+        try:
+            get_pointer(cfg.pointer, cfg)
+        except (PointerError, ValueError) as exc:
+            return f"MISCONFIGURED: {exc}", f"The fast pointer is on but {exc}."
+        return "fast (on this computer only)", None
     try:
         url = pointer_url(cfg.pointer, cfg)
     except PointerError as exc:
@@ -1858,14 +1864,15 @@ def cmd_serve(args):
             print(f"note: push to talk will not work yet. {why}", flush=True)
         local_speech.preload(cfg.stt)
     if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
-        from .point import PointerError, pointer_url
+        from .point import PointerError, get_pointer, pointer_url
 
         try:
-            print(
-                f"pointer lane: {cfg.pointer} at {pointer_url(cfg.pointer, cfg)} "
-                "(used only by clients with a target app)",
-                flush=True,
-            )
+            if cfg.pointer.strip().lower() == "fast":
+                get_pointer(cfg.pointer, cfg)
+                where = "fast, on this computer"
+            else:
+                where = f"{cfg.pointer} at {pointer_url(cfg.pointer, cfg)}"
+            print(f"pointer lane: {where} (used only by clients with a target app)", flush=True)
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2

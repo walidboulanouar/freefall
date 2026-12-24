@@ -847,6 +847,19 @@ public final class ClientSession {
         blankTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in tick() }
     }
 
+    /// A session that sends gray frames shows the brain no screen, so a place
+    /// read off one means nothing: outside a dry run no mouse button is
+    /// pressed there. The brain refuses these too (capture/real.py).
+    static func blankFrameRefusal(_ line: String, mode: InputMode, blankFrames: Bool) -> String? {
+        guard blankFrames, mode == .background || mode == .drive,
+              let command = CommandParser.parse(line)?.command else { return nil }
+        switch command {
+        case .click, .double, .drag, .holdMouse:
+            return "no_screen_capture: nothing was clicked, because this session sends no picture of the screen"
+        default: return nil
+        }
+    }
+
     static func grayJPEG(width: Int, height: Int) -> Data? {
         guard width > 0, height > 0,
               let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -1379,6 +1392,10 @@ public final class ClientSession {
         }
         guard let backend = backend(for: cmd) else {
             finish(cmd, ExecOutcome(ok: false, error: "mode_unavailable", via: "none"))
+            return
+        }
+        if let refusal = Self.blankFrameRefusal(cmd.line, mode: backend.mode, blankFrames: config.blankFrames) {
+            finish(cmd, ExecOutcome(ok: false, error: refusal, via: "none"))
             return
         }
         let ticket = generation

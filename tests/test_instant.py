@@ -11,7 +11,6 @@ from contextlib import asynccontextmanager
 from io import BytesIO
 
 import pytest
-from PIL import Image
 
 from freefall import instant
 from freefall.commands import Command, Rejected, parse_line
@@ -21,6 +20,7 @@ from freefall.server import Hub
 from freefall.server.session import HEADER
 from brain_host import as_brain_host
 from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
+from screens import screen
 
 
 # ------------------------------------------------------------------ grammar
@@ -238,7 +238,7 @@ def test_pointer_maps_through_region_or_display():
 # ------------------------------------------------------------- session wire
 def frame(seq=17, color="white", ts=0.5):
     buf = BytesIO()
-    Image.new("RGB", (128, 96), color).save(buf, "JPEG")
+    screen((128, 96), color).save(buf, "JPEG")
     return HEADER.pack(1, ts, seq) + buf.getvalue()
 
 

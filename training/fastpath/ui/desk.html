@@ -1,0 +1,45 @@
+<!doctype html><meta charset="utf-8"><title>Synthetic desk</title>
+<style>
+:root{--bg:#dfe3e8;--win:#fff;--bar:#eef1f5;--ink:#1c2733;--dim:#64717f;--line:#c9d0d8;--acc:#1f6fc4;--sel:#d5e6f8;--row:#f7f9fb}
+.dark{--bg:#15191e;--win:#23282f;--bar:#2c323a;--ink:#e6eaef;--dim:#98a3af;--line:#434b55;--acc:#58a6ff;--sel:#2f4a68;--row:#282e36}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);font:12px -apple-system,Helvetica,Arial,sans-serif;color:var(--ink);overflow:hidden;height:100vh}
+#w{position:absolute;background:var(--win);border:1px solid var(--line);border-radius:8px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 6px 22px #0003}
+.t{height:28px;background:var(--bar);display:flex;align-items:center;gap:7px;padding:0 10px;font-weight:600;border-bottom:1px solid var(--line)}
+.t i{width:11px;height:11px;border-radius:50%;background:#c9ced4}.t span{flex:1;text-align:center}
+.tb{display:flex;gap:4px;padding:5px 8px;background:var(--bar);border-bottom:1px solid var(--line);align-items:center}
+button,.b{font:inherit;color:inherit;background:transparent;border:1px solid transparent;border-radius:4px;padding:3px 7px;display:inline-flex;gap:5px;align-items:center;height:24px;white-space:nowrap}
+.tb .x{border-color:var(--line);background:var(--win)}button.on{background:var(--sel);border-color:var(--acc)}button[disabled]{opacity:.38}
+.p{background:var(--acc)!important;color:#fff}svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.6}
+.tabs{display:flex;padding:0 8px;border-bottom:1px solid var(--line);gap:2px}.tabs button{border-radius:0;height:27px;border:0;border-bottom:2px solid transparent;color:var(--dim)}.tabs button.on{border-bottom-color:var(--acc);color:var(--ink);background:none}
+.m{flex:1;display:flex;min-height:0}.s{width:178px;border-right:1px solid var(--line);padding:6px;background:var(--row)}.s button{display:flex;width:100%;justify-content:flex-start}
+.c{flex:1;overflow:hidden}table{border-collapse:collapse;width:100%}th{background:var(--bar);text-align:left;font-weight:600;color:var(--dim)}td,th{border-bottom:1px solid var(--line);padding:0 8px;height:25px;white-space:nowrap}tr:nth-child(even) td{background:var(--row)}td button{height:19px;padding:0 6px;color:var(--acc)}tr.on td{background:var(--sel)}
+.r{width:236px;border-left:1px solid var(--line);padding:10px;display:flex;flex-direction:column;gap:8px}.f{display:flex;align-items:center;gap:6px}.f b{width:74px;font-weight:400;color:var(--dim)}.f u{flex:1;text-decoration:none;border:1px solid var(--line);border-radius:3px;height:22px;padding:3px 6px;overflow:hidden}
+.k{width:14px;height:14px;border:1px solid var(--dim);border-radius:3px;padding:0;display:inline-block}.k.on{background:var(--acc);box-shadow:inset 0 0 0 3px var(--win)}
+.st{height:23px;background:var(--bar);border-top:1px solid var(--line);display:flex;align-items:center;padding:0 10px;color:var(--dim);gap:20px}
+.d{position:absolute;left:34%;top:30%;width:330px;background:var(--win);border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 40px #0006;padding:14px}.d p{margin:4px 0 14px}.d div{display:flex;justify-content:flex-end;gap:8px}
+</style><body><div id="w"></div><script>
+const I={plus:'M7 2v10M2 7h10',save:'M2 2h8l2 2v8H2zM4 2v3h5V2',print:'M4 5V2h6v3M2 5h10v5H2zM4 8h6v4H4z',find:'M6 2a4 4 0 100 8 4 4 0 000-8zM9 9l3 3',sync:'M11 5a4 4 0 00-7-1M3 9a4 4 0 007 1M11 2v3H8M3 12V9h3',down:'M7 2v7M4 7l3 3 3-3M2 12h10',flag:'M3 13V2h8l-2 3 2 3H3',link:'M5 9l4-4M4 6L2 8l4 4 2-2M10 8l2-2-4-4-2 2',cog:'M7 4.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5zM7 1v2M7 11v2M1 7h2M11 7h2',undo:'M3 6h6a3 3 0 010 6H6M3 6l3-3M3 6l3 3',redo:'M11 6H5a3 3 0 000 6h3M11 6L8 3M11 6L8 9',bin:'M2 4h10M5 4V2h4v2M3 4l1 8h6l1-8',mail:'M2 3h10v8H2zM2 3l5 4 5-4',chart:'M2 12h10M4 12V7M7 12V3M10 12V9'};
+const ic=n=>`<svg viewBox="0 0 14 14"><path d="${I[n]}"/></svg>`;
+window.log=[];let S,V;
+function rnd(){S.seed=(S.seed*1103515245+12345)&0x7fffffff;return S.seed/0x7fffffff}
+function build(spec){S=structuredClone(spec);V={on:{},tab:S.tabs[0][0],status:'Ready',dlg:null,row:null};window.log=[];
+ const W='North South East West Alder Birch Cedar Maple Quartz Basalt Harbor Summit Canal Depot Ridge Mill'.split(' ');
+ S.rows=Array.from({length:S.nrows},(_,i)=>[S.prefix+'-'+(1000+Math.floor(rnd()*8999)),W[Math.floor(rnd()*16)]+' '+W[Math.floor(rnd()*16)],String(Math.floor(rnd()*900)+10),S.states[Math.floor(rnd()*S.states.length)],String((rnd()*9000+100).toFixed(2))]);
+ document.body.className=S.dark?'dark':'';document.body.style.zoom=S.zoom||1;draw();return truth()}
+const bt=(id,l,i,c='')=>{if((S.gone||[]).includes(id))return'';const on=V.on[id]?' on':'';const d=(S.off||[]).includes(id)?' disabled':'';
+ const one=`<button data-id="${id}" class="${c}${on}"${d} title="${l}">${i?ic(i):''}${c.includes('io')?'':l}</button>`;return one};
+function draw(){const w=document.getElementById('w');Object.assign(w.style,{left:S.x+'px',top:S.y+'px',width:S.w+'px',height:S.h+'px'});
+ const tw=S.twin?`<button data-id="twin" class="x">${S.twin}</button>`:'';
+ w.innerHTML=`<div class="t"><i></i><i></i><i></i><span>${S.title}</span></div><div class="tb">${S.tools.map(([id,l,i])=>bt(id,l,i,'x')).join('')}<span style="flex:1"></span>${tw}${S.icons.map(([id,l,i])=>bt(id,l,i,'x io')).join('')}</div>
+ <div class="tabs">${S.tabs.map(([id,l])=>bt(id,l,null,V.tab==id?'on':'')).join('')}</div>
+ <div class="m"><div class="s">${S.side.map(([id,l,i])=>bt(id,l,i)).join('')}</div><div class="c"><table><tr>${S.cols.map(c=>`<th>${c}</th>`).join('')}<th></th></tr>${S.rows.map((r,i)=>`<tr class="${V.row==i?'on':''}">${r.map(c=>`<td>${c}</td>`).join('')}<td><button data-id="row:${r[0]}">Open</button></td></tr>`).join('')}</table></div>
+ <div class="r"><b>${V.tab?S.tabs.find(t=>t[0]==V.tab)[1]:''} details</b>${S.fields.map(([l,v])=>`<div class="f"><b>${l}</b><u>${v}</u></div>`).join('')}${S.checks.map(([id,l])=>(S.gone||[]).includes(id)?'':`<div class="f"${(S.off||[]).includes(id)?' style="opacity:.38"':''}><button class="k${V.on[id]?' on':''}" data-id="${id}"${(S.off||[]).includes(id)?' disabled':''} style="opacity:1"></button>${l}</div>`).join('')}<div class="f">${S.acts.map(([id,l,c])=>bt(id,l,null,'x '+(c||''))).join('')}</div></div></div>
+ <div class="st"><span>${V.status}</span><span>${S.rows.length} records</span><span>Synthetic data</span></div>`;
+ if(V.dlg)w.insertAdjacentHTML('beforeend',`<div class="d"><b>${V.dlg}</b><p>This is a practice window with invented data.</p><div><button class="x" data-id="dlg-cancel">Cancel</button><button class="x p" data-id="dlg-ok">Continue</button></div></div>`)}
+function label(id){for(const k of['tools','icons','tabs','side','checks','acts'])for(const c of S[k])if(c[0]==id)return c[1];return id}
+document.addEventListener('mousedown',e=>{const b=e.target.closest('[data-id]');const id=b&&!b.disabled?b.dataset.id:null;log.push({id,x:e.clientX,y:e.clientY,t:performance.now()});
+ if(!id||(V.dlg&&!id.startsWith('dlg')))return;setTimeout(()=>{if(id.startsWith('row:')){V.row=S.rows.findIndex(r=>'row:'+r[0]==id);V.status='Opened '+id.slice(4)}
+ else if(S.tabs.some(t=>t[0]==id)){V.tab=id;V.status=label(id)+' view'}else if(id=='dlg-ok'||id=='dlg-cancel'){V.status=id=='dlg-ok'?V.dlg+' confirmed':'Cancelled';V.dlg=null}
+ else if((S.dialogs||[]).includes(id))V.dlg=label(id);else{V.on[id]=!V.on[id];V.status=label(id)+(V.on[id]?' on':' off')}draw()},S.delay||0)});
+function truth(){return [...document.querySelectorAll('[data-id]')].map(b=>{const r=b.getBoundingClientRect();return{id:b.dataset.id,x:r.x,y:r.y,w:r.width,h:r.height,off:!!b.disabled}})}
+</script></body>

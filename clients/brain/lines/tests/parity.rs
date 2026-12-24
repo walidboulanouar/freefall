@@ -302,3 +302,12 @@ fn tables_come_from_the_fixture_python() {
     let f = fixture();
     assert_eq!(f["unidata"], freefall_pycompat::pyclass::UNIDATA);
 }
+
+#[test]
+fn normalized_endpoint_is_the_last_pixel_on_wide_screens() {
+    use freefall_lines::commands::grid_to_px;
+    assert_eq!(grid_to_px(0, 1920), 0);
+    assert_eq!(grid_to_px(999, 1920), 1918);
+    assert_eq!(grid_to_px(1000, 1920), 1919);
+    assert_eq!(grid_to_px(1000, 1080), 1079);
+}

@@ -20,6 +20,7 @@ from freefall.server import Hub
 from freefall.server.session import HEADER, Session
 from freefall.server.dispatch import WireGate, stale
 from freefall.commands import parse_line
+from screens import screen
 
 # Use a shortcut that triggers the real platform's confirmation rule.
 # A Mac delete shortcut the gate always asks about; the tests using it run as a
@@ -29,7 +30,7 @@ DELETE = "press cmd+delete"
 
 def frame(seq=17, color="white"):
     buf = BytesIO()
-    Image.new("RGB", (128, 96), color).save(buf, "JPEG")
+    screen((128, 96), color).save(buf, "JPEG")
     return HEADER.pack(1, 0.5, seq) + buf.getvalue()
 
 
