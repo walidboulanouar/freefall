@@ -10,6 +10,9 @@ public final class UserInputTap {
     public var onDecision: ((InputArbiter.Decision, ObservedInput) -> Void)?
     /// Every Esc the user presses (not ours): stops speech and clears ink.
     public var onEscape: (() -> Void)?
+    /// Every key, click and scroll of the user's own (never ours), before the
+    /// arbiter decides whether it is a takeover.
+    public var onUserInput: (() -> Void)?
     /// Whether the session is planning or running a command the user can interrupt.
     public var agentBusy: () -> Bool = { false }
     public private(set) var arbiter = InputArbiter()
@@ -65,6 +68,7 @@ public final class UserInputTap {
     @discardableResult
     public func handle(_ input: ObservedInput) -> InputArbiter.Decision {
         if input.kind == .keyDown, input.keyCode == 53, !input.isOurs { onEscape?() }
+        if !input.isOurs, input.kind == .keyDown || input.kind == .mouseDown || input.kind == .scroll { onUserInput?() }
         let d = arbiter.observe(input, agentBusy: agentBusy())
         if d != .ignore { onDecision?(d, input) }
         return d

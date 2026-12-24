@@ -205,6 +205,12 @@ pub struct FrameMeta {
     /// command result's `at` (never later than `ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured: Option<f64>,
+    /// The screen and focus generations the pixels show; the brain returns
+    /// both with every command planned on this frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_gen_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_gen_id: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

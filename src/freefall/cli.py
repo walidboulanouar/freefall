@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__, app_status
-from .config import Config, ConfigError, load_config, split_spec
+from .config import FENCE_MODES, Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -97,6 +97,7 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "fence": getattr(args, "fence", None),
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
     cfg = load_config(getattr(args, "config", None), overrides, **extra)
@@ -1563,6 +1564,12 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
+    serve.add_argument(
+        "--fence",
+        choices=FENCE_MODES,
+        help="refuse input planned on a screen that is gone: on (default: a click whose target changed, any input "
+        "after the focused window changed), strict (also a click after any newer changed frame) or off",
+    )
     serve.add_argument(
         "--only-named-hosted",
         action="store_true",

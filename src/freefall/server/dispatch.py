@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
@@ -13,6 +14,7 @@ from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..capture.ring import META_GRACE_S
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
@@ -263,6 +265,30 @@ def scripted(spec: str | None) -> bool:
     return (spec or "").partition(":")[0].strip().lower() in SCRIPTED_VENDORS
 
 
+# media.frame.meta fields a client stamps its frames with, sent back with every
+# line planned on that frame. The client refuses the line (`fence_rejected`)
+# when the screen has moved on since; they never go into a prompt.
+GENERATIONS = ("frame_gen_id", "focus_gen_id")
+FENCE_REASONS = {
+    "window_changed": "another window or dialog has the focus now",
+    "user_input": "the user clicked or typed after your screenshot",
+    "target_changed": "the screen changed at its target after your screenshot",
+    "frame_changed": "the screen changed after your screenshot",
+}
+# Refusals in a row, with no action run in between: the first two plan again
+# at once, the next ones wait first, the last one stops the task.
+FENCE_BACKOFF_S = {3: 0.1, 4: 0.2, 5: 0.4}
+MAX_FENCE_REJECTIONS = 6
+FENCE_GAVE_UP = (
+    f"the screen kept changing: {MAX_FENCE_REJECTIONS} actions in a row were refused before they ran. "
+    "Try again when it is still"
+)
+
+
+def fence_rejected(error) -> bool:
+    return isinstance(error, str) and error.split(":")[0].strip() == "fence_rejected"
+
+
 class WireSink(Executor):
     def __init__(self, session, scripted=False):
         super().__init__(DryRunBackend(), session.clock)
@@ -274,6 +300,20 @@ class WireSink(Executor):
         # last await before a line is posted.
         self.stopping = lambda: False
         self.releasing = lambda: False
+        # The generations the client reported with its last `fence_rejected`.
+        self.refused_at: dict[str, int] = {}
+
+    async def generations(self, frame) -> dict[str, int]:
+        """The two generations of `frame`, for a client that stamps its
+        frames; empty when it does not or the fence is off. Without them such
+        a client refuses the line, so wait a moment for metadata still on its
+        way (the JPEG comes first)."""
+        s = self.s
+        if not getattr(s, "stamps_frames", False) or s.cfg.fence == "off":
+            return {}
+        if not frame.meta.get("meta_received"):
+            await s.ring.wait_for(lambda f: f is frame and f.meta.get("meta_received"), META_GRACE_S)
+        return {k: frame.meta[k] for k in GENERATIONS if k in frame.meta}
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -326,6 +366,7 @@ class WireSink(Executor):
             # The user said yes to this line: the client types into a
             # password field only then.
             item["confirmed"] = True
+        item.update(await self.generations(frame))
         decided = s.clock.now()
         await s.label("Working")
         if self.stopping():
@@ -338,6 +379,11 @@ class WireSink(Executor):
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
+            if reply and fence_rejected(reply.get("error")):
+                observed = reply.get("observed")
+                now = observed.get("fence") if isinstance(observed, dict) else None
+                now = now if isinstance(now, dict) else {}
+                self.refused_at = {k: now[k] for k in GENERATIONS if type(now.get(k)) is int}
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
         if cmd.verb in MUTATING:
             acked = s.clock.now()
@@ -424,6 +470,7 @@ def client_to_session(at, frame):
 class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
+    _fence_streak = 0  # lines the client's fence refused since the last action that ran
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
     def __init__(self, *args, **kwargs):
@@ -573,6 +620,8 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif fence_rejected(error):
+                await self._fenced_off(cmd, error, frame)
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
@@ -583,13 +632,38 @@ class SessionBrain(Brain):
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
-            self._recoveries = 0
+            self._recoveries = self._fence_streak = 0
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:
                     x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
                     hit = self._hit(cmd.args[x], cmd.args[y])
                 self.recording.acknowledge(cmd, hit)
+
+    async def _fenced_off(self, cmd, error, frame) -> None:
+        """The client refused the line because the screen it was planned on is
+        gone; nothing was posted. The reply is already being closed and the
+        lines left of it are dropped (`interrupt`). Hold the next turn until a
+        frame shows the screen as it was at the refusal, or later."""
+        self._fence_streak += 1
+        self._refused_streak = 0  # counted here, not as lines the model may not write
+        if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
+            self._turn_actions.pop()  # it never ran: writing it again is no repeat
+        why = error.partition(":")[2].strip()
+        self._log("fence_rejected", verb=cmd.verb, reason=why, streak=self._fence_streak)
+        if self._fence_streak >= MAX_FENCE_REJECTIONS:
+            self.killswitch.trigger(FENCE_GAVE_UP)
+            return
+        if reason := FENCE_REASONS.get(why):
+            self.feedback.append(f"Nothing was sent: {reason}. Plan from the new screenshot.")
+        await asyncio.sleep(FENCE_BACKOFF_S.get(self._fence_streak, 0))
+        at = self.executor.refused_at
+
+        def caught_up(f):
+            return f.seq > frame.seq and all(f.meta.get(k, -1) >= v for k, v in at.items())
+
+        if not await self.executor.s.ring.wait_for(caught_up, 5):
+            self.killswitch.trigger("no fresh frame")
 
     def refuses_long_type(self, cmd, timing, assessment) -> bool:
         """A Windows Drive `type` line over WINDOWS_DRIVE_TYPE_CHARS is refused

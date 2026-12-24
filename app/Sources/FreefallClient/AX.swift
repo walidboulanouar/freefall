@@ -207,6 +207,27 @@ public enum Apps {
 
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 
+    /// The window of `pid` that takes its keys, from CGWindowListCopyWindowInfo
+    /// rows (front to back): a modal alert, else its front normal window.
+    /// Palettes stay on top whatever has the focus and are skipped, as are
+    /// tooltips and status bubbles (small). Nil: none on screen.
+    static func inputWindow(_ rows: [[String: Any]], pid: pid_t) -> Int? {
+        let modal = Int(CGWindowLevelForKey(.modalPanelWindow))
+        func first(layer: Int) -> Int? {
+            rows.first { w in
+                guard (w[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid, w[kCGWindowLayer as String] as? Int == layer,
+                      w[kCGWindowAlpha as String] as? Double ?? 1 > 0, let b = w[kCGWindowBounds as String] as? [String: Double] else { return false }
+                return b["Width"] ?? 0 >= 100 && b["Height"] ?? 0 >= 60
+            }?[kCGWindowNumber as String] as? Int
+        }
+        return first(layer: modal) ?? first(layer: 0)
+    }
+
+    static func inputWindow(pid: pid_t) -> Int? {
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        return rows.flatMap { inputWindow($0, pid: pid) }
+    }
+
     /// The app that owns the on-screen window under a global point.
     public static func pidAt(_ p: CGPoint, excluding: Set<pid_t> = []) -> pid_t? {
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {

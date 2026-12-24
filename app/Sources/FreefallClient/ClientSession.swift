@@ -142,6 +142,15 @@ public final class ClientSession {
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
     var latest: Mapping?
+    /// Compares each command with the screen as it is right before it runs.
+    let fence = FrameFence(cols: FrameGate.cols, rows: FrameGate.rows)
+    /// The window input goes to now; nil: none, or Freefall's own popover,
+    /// where it never goes. Read on the capture and executor queues.
+    /// Replaceable in tests.
+    var focusProbe: () -> FocusedWindow? = { nil }
+    /// Where the last pointer line left the pointer (global points), also in
+    /// Background and dry-run, where the real one stays put. Executor queue only.
+    private var aim: (x: Double, y: Double)?
     /// Runs dry-run commands. Internal so tests can read what it recorded.
     let simulation = Executor(mode: .dryRun)
     /// Changes on every stop. A command checks it on the executor queue right
@@ -206,12 +215,13 @@ public final class ClientSession {
         return (win, owner.map { SecureFields.rects(pid: $0) } ?? [])
     }
 
-    public init(config: SessionConfig, overlay: OverlayController? = nil) {
+    /// `poster`: where input goes instead of the OS (tests).
+    public init(config: SessionConfig, overlay: OverlayController? = nil, poster: EventPoster? = nil) {
         self.config = config
         confirmCountdown = config.confirmCountdown
         speakLive = config.speakLive
         self.overlay = overlay
-        executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
+        executor = Executor(mode: config.mode, targetApp: config.targetApp, poster: poster, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL)
@@ -236,6 +246,7 @@ public final class ClientSession {
             return self.capturer?.bound
         }
         simulation.targetBrowser = browser
+        focusProbe = { [weak self] in self?.inputWindow() }
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
 
@@ -301,6 +312,7 @@ public final class ClientSession {
                 }
                 events.log("input tap unavailable; user takeover detection is off")
             }
+            t.onUserInput = { [weak self] in self?.userTouched() }
             tap = t
         } else {
             events.log("input tap off for this session")
@@ -383,6 +395,8 @@ public final class ClientSession {
             }
         }
         brainVerified = true
+        // Gray test frames show nothing to compare with, and Guide never acts.
+        fence.mode = config.blankFrames || config.mode == .guide ? .off : c.fenceMode
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
@@ -405,6 +419,10 @@ public final class ClientSession {
             }
         }
         c.seq = max(c.seq, lastFrameSeq)
+        if fence.mode != .off {
+            c.fence = fence
+            c.focusProbe = { [weak self] in self?.focusProbe() }
+        }
         return c
     }
 
@@ -1244,7 +1262,9 @@ public final class ClientSession {
         // own frame: a screen that changed since is not a reason to fail it
         // (public #938).
         let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
-        if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        // The fence checks an acting line more closely, right before it runs.
+        let fenced = fence.mode != .off && command.fenceClass(pointer: nil, dragging: false) != .free
+        if !readsItsFrame, !fenced, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
@@ -1276,7 +1296,9 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.execute(command, mapping: mapping, confirmed: cmd.confirmed == true)
+            let out = self.behindFence(cmd, command, mapping: mapping, backend: backend) {
+                backend.execute(command, mapping: mapping, confirmed: cmd.confirmed == true)
+            }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 self.finish(cmd, out)
@@ -1301,8 +1323,10 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
-                                             axOnly: cmd.ax_only == true, confirmed: cmd.confirmed == true)
+            let out = self.behindFence(cmd, command, mapping: mapping, backend: backend, element: entry.snapshot) {
+                backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
+                                       axOnly: cmd.ax_only == true, confirmed: cmd.confirmed == true)
+            }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 if out.ok, case .draw(let d) = command, let area = out.area {
@@ -1313,6 +1337,102 @@ public final class ClientSession {
                 self.finish(cmd, out)
             }
         }
+    }
+
+    // MARK: Frame fence
+
+    /// The window keys go to now. Drive: the app in front. Otherwise the app
+    /// Freefall acts in, whatever the user has in front, and only while it
+    /// shows a window (another Space is not a change); without a target or an
+    /// action yet that is the app in front too.
+    func inputWindow() -> FocusedWindow? {
+        var pid: pid_t?
+        if config.mode != .drive {
+            if let target = config.targetApp {
+                pid = capturer?.bound?.pid ?? Apps.find(target)?.processIdentifier
+                if pid == nil { return nil }
+            } else if config.mode == .background {
+                pid = fence.inputPID
+            }
+        }
+        let aimed = pid != nil
+        guard let pid = pid ?? Apps.frontmost?.processIdentifier, pid != executor.ownPID else { return nil }
+        let window = Apps.inputWindow(pid: pid)
+        if aimed && window == nil { return nil }
+        return FocusedWindow(pid: pid, window: window ?? 0)
+    }
+
+    /// The user's own key, click or scroll. In Drive (and its rehearsal,
+    /// dry-run) it goes where Freefall acts, so what was planned may no longer
+    /// hold; in Background the user works elsewhere. An answer to a
+    /// confirmation comes while nothing is planned or running.
+    func userTouched() {
+        guard fence.mode != .off, config.mode == .drive || config.mode == .dryRun, planning || busy else { return }
+        fence.userInput(at: clock.now())
+    }
+
+    /// The last check before `act` posts anything, on the executor's queue:
+    /// refuse the line when the screen it was planned on is gone. Dry-run
+    /// takes the same path. What `act` changes is recorded as ours.
+    private func behindFence(_ cmd: WireCommand, _ command: Command, mapping: Mapping?, backend: Executor,
+                             element: ElementSnapshot? = nil, _ act: () -> ExecOutcome) -> ExecOutcome {
+        guard fence.mode != .off else { return act() }
+        let dragging = backend.held.button != nil
+        let kind = command.fenceClass(pointer: aim.flatMap { mapping?.toShot($0.x, $0.y) }, dragging: dragging)
+        fence.focusSeen(focusProbe(), at: clock.now())
+        if kind != .free {
+            let v = fence.check(kind, frame: cmd.frame_gen_id, focus: cmd.focus_gen_id, mapping: mapping)
+            let line = FrameFence.logLine(command.verb, frame: cmd.frame_gen_id, focus: cmd.focus_gen_id, v)
+            DispatchQueue.main.async { [weak self] in self?.events.log(line) }
+            if let why = v.reason {
+                capturer?.refresh()  // the brain plans again on the next frame
+                var out = ExecOutcome(ok: false, error: "fence_rejected: \(why.rawValue)", via: "none")
+                out.fence = v
+                return out
+            }
+        }
+        let path = actionPath(command, mapping: mapping, element: element, dragging: dragging)
+        let ended = path.last ?? aim
+        guard backend.mode != .dryRun, command.isMutating || !path.isEmpty else {
+            let out = act()
+            if out.ok { aim = ended }
+            return out
+        }
+        // In Drive the pointer also leaves the place it was at.
+        let from = backend.mode == .drive && !path.isEmpty ? [backend.pointerLocation()] : []
+        var pids: Set<pid_t> = []
+        if let p = path.last, let pid = Apps.pidAt(CGPoint(x: p.x, y: p.y), excluding: [backend.ownPID]) { pids.insert(pid) }
+        var typing = false, anyFocus = false, echo = FrameFence.echo
+        switch command {
+        case .type, .typeElement: typing = true
+        case .press, .hold: (typing, anyFocus) = (true, true)
+        case .open: (anyFocus, echo) = (true, FrameFence.openEcho)
+        default: break
+        }
+        fence.actionBegan(at: clock.now(), points: from + path, pids: pids, typing: typing, anyFocus: anyFocus, echo: echo)
+        let out = act()
+        fence.actionEnded(at: clock.now(), inputPID: backend.lastPID)
+        fence.focusSeen(focusProbe(), at: clock.now())
+        if out.ok { aim = ended }
+        return out
+    }
+
+    /// Where a line acts, in global points: the whole way of a drag, else its target.
+    private func actionPath(_ command: Command, mapping: Mapping?, element: ElementSnapshot?, dragging: Bool) -> [(x: Double, y: Double)] {
+        if let c = element?.center { return [(Double(c.x), Double(c.y))] }
+        guard let m = mapping, command.isMutating || command.verb == "move", let p = command.point else { return [] }
+        let to = m.toGlobal(Double(p.x), Double(p.y))
+        func way(_ a: (x: Double, y: Double), _ b: (x: Double, y: Double)) -> [(x: Double, y: Double)] {
+            let dx = b.x - a.x, dy = b.y - a.y
+            let n = max(1, Int((hypot(dx, dy) / 20).rounded(.up)))
+            return (0...n).map { i in
+                let k = Double(i) / Double(n)
+                return (x: a.x + dx * k, y: a.y + dy * k)
+            }
+        }
+        if case .drag(_, _, let x2, let y2) = command { return way(to, m.toGlobal(Double(x2), Double(y2))) }
+        if dragging, let aim { return way(aim, to) }
+        return [to]
     }
 
     func commandResult(_ cmd: WireCommand, _ out: ExecOutcome) -> CommandResult {

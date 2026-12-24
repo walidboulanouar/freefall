@@ -375,6 +375,7 @@ SWIFT_JSON = {
     "Double": "number",
     "Int": "integer",
     "UInt32": "integer",
+    "UInt64": "integer",
     "Int64": "integer",
     "NackScope": "string",
     "JSONValue": None,

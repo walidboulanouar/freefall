@@ -96,6 +96,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_fast_path",
         "confirmations",
         "drive_allowed",
+        "fence",
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
@@ -235,6 +236,11 @@ class Config:
     # that started this brain. Off: their drive_consent is ignored. The app
     # that started the brain sets it per session (public #958).
     drive_allowed: bool = False
+    # serve: the client refuses a line when the screen it was planned on is
+    # gone (docs in protocol/freefall-protocol.v1.json, SessionCreated.fence).
+    # "on": a click whose target changed, any input after the focused window
+    # changed; "strict": also a click after any newer changed frame; "off".
+    fence: str = "on"
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
@@ -464,6 +470,9 @@ def _coerce(current: Any, raw: str, env: str = "") -> Any:
     return raw
 
 
+FENCE_MODES = ("on", "strict", "off")
+
+
 class ConfigError(ValueError):
     """A config file could not be opened or parsed."""
 
@@ -612,6 +621,12 @@ def load_config(
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    fence = str(cfg.fence).strip().lower()
+    if fence not in FENCE_MODES:
+        raise ConfigError(
+            f"fence must be on, strict or off, not {cfg.fence!r} (check --fence, FREEFALL_FENCE or the config file)"
+        )
+    cfg.fence = fence
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local
