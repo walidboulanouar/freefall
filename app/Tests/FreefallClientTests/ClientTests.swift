@@ -93,7 +93,7 @@ import Testing
         e.frontmostPID = { 42 }
         let typed = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
                                       clickCenter: { Issue.record("no click needed"); return ExecOutcome(ok: true, via: "x") })
-        #expect(typed.ok && poster.log.contains { $0.0.kind == .unicode && $0.0.text == "Jev" })
+        #expect(typed.ok && poster.log.filter { $0.0.kind == .unicode }.compactMap(\.0.text).joined() == "Jev")
     }
 
     /// Private Drive: HID keys land on the frontmost app, so a focus change
@@ -126,7 +126,7 @@ import Testing
         // In front for the first two checks, then another app comes forward.
         var checks = 0
         let (e, poster) = privateDrive(front: { checks += 1; return checks <= 2 ? 42 : 999 })
-        let long = String(repeating: "abcdefghij", count: 40)  // several unicode chunks
+        let long = String(repeating: "abcdefghij", count: 40)  // many unicode events
         let out = e.execute(.type(text: long), mapping: nil)
         #expect(!out.ok && out.error == Executor.targetChanged && out.via == "pid-events")
         let typed = poster.log.filter { $0.0.kind == .unicode }.compactMap(\.0.text).joined()
@@ -265,7 +265,7 @@ import Testing
         let (e, poster) = privateDrive(front: { 42 })
         let out = e.execute(.type(text: "hello"), mapping: nil)
         #expect(out.ok && out.via == "pid-events")  // keys to the app's process, not HID
-        #expect(poster.log.contains { $0.0.kind == .unicode && $0.0.text == "hello" })
+        #expect(poster.log.filter { $0.0.kind == .unicode }.compactMap(\.0.text).joined() == "hello")
         // Keys go to the shared app's process, never the HID stream: a panel
         // that takes keyboard focus (Spotlight, the emoji picker) or a system
         // shortcut (a screenshot) never gets them.

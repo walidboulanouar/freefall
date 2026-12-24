@@ -83,14 +83,17 @@ import Testing
         #expect(held.isEmpty)
     }
 
-    @Test func typeChunksAt20UTF16Units() throws {
+    @Test func typeSendsOneEventPerCharacter() throws {
         var held = HeldState()
-        let text = String(repeating: "a", count: 45)
-        let evs = try EventPlanner.plan(.type(text: text), mapping: nil, held: &held)
-        #expect(evs.map { $0.text?.count ?? 0 } == [20, 20, 5])
-        // emoji are 2 UTF-16 units and must not be split
-        let e = try EventPlanner.plan(.type(text: String(repeating: "\u{1F600}", count: 11)), mapping: nil, held: &held)
-        #expect(e.map { $0.text?.utf16.count ?? 0 } == [20, 2])
+        // Calculator takes only the first character of a key event.
+        let evs = try EventPlanner.plan(.type(text: "2+2="), mapping: nil, held: &held)
+        #expect(evs.allSatisfy { $0.kind == .unicode })
+        #expect(evs.compactMap(\.text) == ["2", "+", "2", "="])
+        // An emoji, a joined emoji and a letter with a combining accent stay whole.
+        let whole = ["\u{1F600}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "e\u{301}", "\u{4E2D}"]
+        let e = try EventPlanner.plan(.type(text: whole.joined()), mapping: nil, held: &held)
+        #expect(e.compactMap(\.text) == whole)
+        #expect(try EventPlanner.plan(.type(text: ""), mapping: nil, held: &held).isEmpty)
     }
 
     @Test func scrollDirection() throws {
