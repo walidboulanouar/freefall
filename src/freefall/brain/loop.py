@@ -735,6 +735,7 @@ class Brain:
         self._draw_refused = False  # a done after only drawings was refused in this run
         self._ran_action = False  # an action (click, type, press, ...) ran in this run
         self._drew = False  # a drawing (box, circle, ...) ran in this run
+        self._thinking_notes: set[str] = set()  # Thinking Off notes already reported
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -2263,7 +2264,8 @@ class Brain:
                 elif not guard.text.strip() and not self._stopping():
                     # A stream of role or usage events can end normally. Sending
                     # the screen again with command feedback would waste a turn.
-                    raise ProviderError("the planner returned no text")
+                    note = getattr(self.provider, "empty_reply_note", "")
+                    raise ProviderError("the planner returned no text" + (f": {note}" if note else ""))
                 elif getattr(getattr(self.provider, "timing", None), "truncated", False) and parser.buffer.strip():
                     # The reply stopped at the token limit in the middle of a
                     # line: `click 640 300` cut to `click 640 3` is a valid
@@ -2321,6 +2323,13 @@ class Brain:
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,
         )
+        note = getattr(self.provider, "thinking_note", "")
+        if note:
+            self.provider.thinking_note = ""
+            if note not in self._thinking_notes:  # once, not every turn
+                self._thinking_notes.add(note)
+                self._log("thinking_not_off", note=note)
+                self.print(f"note: {note}")
         if skipped:
             shown = "; ".join(repr(raw[:80]) for raw in skipped[:5]) + ("; ..." if len(skipped) > 5 else "")
             self.feedback.append(

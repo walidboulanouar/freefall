@@ -18,6 +18,15 @@ OLLAMA_PORT = 11434
 # reads `think`. Ollama ignores fields it does not know, so both are sent and
 # whichever this Ollama version reads takes effect.
 OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
+# Thinking off for chat templates: "thinking" (DeepSeek V3.1+, Kimi) and
+# "enable_thinking" (Qwen3, GLM). Many servers (synthetic.new among them)
+# ignore reasoning_effort "none" but honor these; llama.cpp and vLLM pass
+# them to the template, where a name the template does not use is ignored.
+# Sent with every thinking-off request, Ollama's default included: a
+# llama.cpp server behind an `ollama:` spec ignores the other two fields.
+TEMPLATE_THINK_OFF = {"thinking": False, "enable_thinking": False}
+# Where servers stream a thinking model's reasoning (never shown or run).
+REASONING_FIELDS = ("reasoning_content", "reasoning")
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -68,6 +77,12 @@ class OpenAICompatibleProvider:
         self.base_url = base_url
         self.timing = StreamTiming()
         self.coordinate_space = model_space(model)
+        # Why the last reply had no text, in plain words ("" when it had text
+        # or there is nothing to say); the brain adds it to its error.
+        self.empty_reply_note = ""
+        # The server did not honor Thinking Off (it refused the switch, or the
+        # model thought anyway); the brain reports it and clears it.
+        self.thinking_note = ""
 
     def headers(self) -> dict[str, str]:
         h = {"content-type": "application/json"}
@@ -77,11 +92,20 @@ class OpenAICompatibleProvider:
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = build_payload(self.model, messages, images, max_tokens)
+        # max_tokens stays the configured budget: thinking that does not fit
+        # ends in an empty reply that says so (empty_reply_note).
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
+            p["chat_template_kwargs"] = dict(TEMPLATE_THINK_OFF)
         elif self.reasoning_effort:
             p["reasoning_effort"] = self.reasoning_effort
+            if self.asks_think_off:
+                p["chat_template_kwargs"] = dict(TEMPLATE_THINK_OFF)
         return p
+
+    @property
+    def asks_think_off(self) -> bool:
+        return self.think_off or self.reasoning_effort.lower() == "none"
 
     async def stream(
         self,
@@ -93,7 +117,41 @@ class OpenAICompatibleProvider:
     ) -> AsyncIterator[str]:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
+        try:
+            async for text in self._stream_once(messages, images, max_tokens):
+                yield text
+        except ProviderError as exc:
+            # A server that refuses the configured effort (a model that cannot
+            # turn thinking off) still plans the turn, and is never sent that
+            # effort again. The refusal comes with the HTTP status, before any
+            # text, so nothing is sent twice.
+            if not self._drop_rejected_effort(exc):
+                raise
+            async for text in self._stream_once(messages, images, max_tokens):
+                yield text
+
+    def _drop_rejected_effort(self, exc: ProviderError) -> bool:
+        """True (and the effort, with its template switches, is dropped) for an
+        HTTP 400 or 422 whose body names one of the fields it adds. Only the
+        body counts: the error text also names the host, which may say
+        "thinking" or "reasoning" for other reasons."""
+        if not self.reasoning_effort or self.think_off or exc.status not in (400, 422):
+            return False
+        body = str(exc).partition(": ")[2].lower()
+        if not any(word in body for word in ("reasoning", "chat_template", "thinking")):
+            return False
+        if self.asks_think_off:
+            self.thinking_note = "the server refused Thinking Off, so the model may think"
+        self.reasoning_effort = ""
+        return True
+
+    async def _stream_once(
+        self, messages: list[Message], images: Sequence[Frame], max_tokens: int
+    ) -> AsyncIterator[str]:
         self.timing = StreamTiming()
+        self.empty_reply_note = ""
+        wrote = thought = 0
+        finish = None
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",
             headers=self.headers(),
@@ -107,8 +165,14 @@ class OpenAICompatibleProvider:
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
             for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
+                delta = choice.get("delta") or {}
+                finish = choice.get("finish_reason") or finish
+                for field in REASONING_FIELDS:
+                    if isinstance(delta.get(field), str):
+                        thought += len(delta[field])
+                text = delta.get("content")
                 if text:
+                    wrote += len(text.strip())
                     self.timing.mark_token()
                     yield text
                 if choice.get("finish_reason") == "length":
@@ -118,6 +182,30 @@ class OpenAICompatibleProvider:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
         self.timing.mark_done()
+        ignored = bool(thought) and self.asks_think_off
+        if ignored:
+            self.thinking_note = "the server ignored Thinking Off: the model still thinks, which slows every step"
+        if not wrote:
+            self.empty_reply_note = empty_reply_note(finish, thought, think_off_ignored=ignored)
+
+
+def empty_reply_note(finish: str | None, thought: int, *, think_off_ignored: bool = False) -> str:
+    """Why a reply had no text, for the brain's error; "" when unknown."""
+    if thought and finish == "length":
+        if think_off_ignored:
+            return (
+                f"the server ignored Thinking Off: the model spent its whole reply thinking ({thought} characters) "
+                "and hit its token limit. Pick a model or server that can turn thinking off"
+            )
+        return (
+            f"the model spent its whole reply thinking ({thought} characters) and hit its token limit. "
+            "Set Thinking to Off, pick a model that can turn thinking off, or raise max_tokens"
+        )
+    if thought:
+        return f"the model only thought ({thought} characters) and wrote no answer"
+    if finish == "length":
+        return "the reply hit its token limit before any text"
+    return ""
 
 
 def is_ollama(vendor: str, base_url: str) -> bool:
@@ -134,7 +222,13 @@ def is_ollama(vendor: str, base_url: str) -> bool:
 def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompatibleProvider:
     key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
     base_url = config.base_url(vendor)
-    think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
+    # Ollama: thinking off unless the user asked for it. An effort the user
+    # set (the app's Thinking setting sets FREEFALL_REASONING_EFFORT, "" for
+    # the server's default) decides instead.
+    if "reasoning_effort" in config.named:
+        think_off = is_ollama(vendor, base_url) and config.reasoning_effort.lower() == "none"
+    else:
+        think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
     return OpenAICompatibleProvider(
         model,
         config.api_key(key_vendor),
