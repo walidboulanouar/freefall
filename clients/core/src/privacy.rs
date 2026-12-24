@@ -94,6 +94,13 @@ pub const PASSWORD_MANAGER_APPS: &[&str] = &[
     "dashlane",
     "lastpass",
     "protonpass",
+    // Keeper's app is keeperpasswordmanager; the bare word "keeper" names
+    // other apps too.
+    "keeperpasswordmanager",
+    "enpass",
+    "nordpass",
+    // Password Safe.
+    "pwsafe",
     // Windows: the credential prompt (Windows Security).
     "credentialuibroker",
     // Linux: GNOME Passwords and Keys, its prompt, KDE Wallet Manager.
@@ -838,6 +845,10 @@ mod tests {
             "LastPass.exe",
             r"C:\Program Files\Proton\Pass\Proton Pass.exe",
             r"C:\Windows\System32\CredentialUIBroker.exe",
+            r"C:\Users\me\AppData\Local\keeperpasswordmanager\keeperpasswordmanager.exe",
+            r"C:\Program Files (x86)\Enpass\Enpass.exe",
+            r"C:\Users\me\AppData\Local\Programs\NordPass\NordPass.exe",
+            r"C:\Program Files\Password Safe\pwsafe.exe",
             "/usr/bin/keepassxc",
             "/opt/1Password/1password",
             "/usr/bin/seahorse",
@@ -852,6 +863,8 @@ mod tests {
             (r"C:\Windows\System32\notepad.exe", "passwords.txt - Notepad"),
             ("/usr/bin/FixtureApp", "FixtureApp"),
             (r"C:\Program Files\Mozilla Firefox\firefox.exe", "Bitwarden blog"),
+            // Keeper is matched by its full app name, not by the bare word.
+            (r"C:\Program Files\Keeper Game\Keeper.exe", "Keeper"),
             // The title rule is for the system's own windows, with the exact title.
             (r"C:\Program Files\Mozilla Firefox\firefox.exe", "Credential Manager"),
             (r"C:\Windows\explorer.exe", "Credential Manager tips"),
