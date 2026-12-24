@@ -120,6 +120,10 @@ _V1_APPROVALS = {"execCommandApproval", "applyPatchApproval"}
 _V2_APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}
 
 SIGN_IN_HINT = "Run `codex login` in Terminal and choose Sign in with ChatGPT."
+WINDOWS_INSTALL_HINT = (
+    "Freefall could not find a trusted Codex CLI in the signed Windows Store package. "
+    "Install or update the Codex app from Microsoft Store, sign in and retry."
+)
 INSTALL_HINT = (
     "Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
     "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path."
@@ -184,9 +188,65 @@ def _candidate_dirs(home: Path) -> list[str]:
     return dirs
 
 
+def _windows_system_dir() -> str:
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(32768)
+    size = ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf))
+    if not 0 < size < len(buf):
+        raise OSError("Windows system directory unavailable")
+    return buf.value
+
+
+_verified_store_cli: Path | None = None
+
+
+def _windows_codex() -> str | None:
+    """Only use the signed CLI inside the registered Store package. Ignore PATH and npm shims."""
+    global _verified_store_cli
+    # Store installs are immutable and versioned. Rediscover after an update.
+    if _verified_store_cli and _verified_store_cli.is_file():
+        return str(_verified_store_cli)
+    try:
+        system = Path(_windows_system_dir())
+        shell = system / "WindowsPowerShell/v1.0"
+        check = """
+        $ErrorActionPreference = 'Stop'
+        $env:PSModulePath = "$PSHOME/Modules"
+        $app = Get-AppxPackage -Name OpenAI.Codex | Where-Object {
+            $_.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' -and
+            $_.SignatureKind -eq 'Store' -and $_.Status -eq 'Ok' -and -not $_.IsDevelopmentMode
+        } | Select-Object -First 1
+        if (!$app) { exit 1 }
+        $exe = Join-Path $app.InstallLocation 'app/resources/codex.exe'
+        $sig = Get-AuthenticodeSignature -LiteralPath $exe
+        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'OpenAI OpCo, LLC') {
+            exit 1
+        }
+        [Console]::OutputEncoding = [Text.Encoding]::UTF8
+        [Console]::WriteLine($exe)
+        """
+        result = subprocess.run(
+            [str(shell / "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", check],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            cwd=system,
+            env={"SystemRoot": str(system.parent), "PATH": str(system), "PSModulePath": str(shell / "Modules")},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=60,
+            check=True,
+        )
+        path = Path(result.stdout.decode("utf-8-sig").strip())
+        if path.is_absolute() and path.name == "codex.exe" and path.is_file():
+            _verified_store_cli = path
+            return str(path)
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
+    if os.name != "nt" and not hasattr(os, "getuid"):
         return (
             "Freefall could not find a trusted Codex CLI because file ownership checks "
             "are unavailable on this platform. Choose another provider."
@@ -196,7 +256,7 @@ def ownership_issue() -> str | None:
 
 def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
-    if ownership_issue():
+    if not hasattr(os, "getuid"):
         return False
     try:
         st = path.stat()
@@ -214,6 +274,9 @@ def trusted_executable(path: str | Path) -> str | None:
     p = Path(path)
     if not p.is_absolute():
         return None
+    if os.name == "nt":
+        installed = _windows_codex()
+        return installed if installed and Path(installed) == p else None
     try:
         real = p.resolve(strict=True)
     except (OSError, RuntimeError):
@@ -255,6 +318,8 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
     if explicit:
         p = os.path.expanduser(explicit)
         return trusted_executable(p) if os.path.isabs(p) else None
+    if os.name == "nt":
+        return _windows_codex()
     seen: set[str] = set()
     for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
         if folder in seen or not _safe_owner(Path(folder)):
@@ -297,6 +362,12 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
     out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    if os.name == "nt":
+        system = Path(_windows_system_dir())
+        out["SystemRoot"] = str(system.parent)
+        out["PATH"] = os.pathsep.join([str(Path(codex).parent), str(system)])
+        out.update({key: env[key] for key in ("USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP") if key in env})
+        return out
     folders = [
         os.path.dirname(codex),
         os.path.dirname(os.path.realpath(codex)),
@@ -534,10 +605,10 @@ class ProcessTransport(Transport):
         p = self.proc
         if p is None:
             return
+        if p.stdin and not p.stdin.is_closing():
+            p.stdin.close()
         if p.returncode is None:
             try:
-                if p.stdin and not p.stdin.is_closing():
-                    p.stdin.close()
                 async with asyncio.timeout(2):
                     await p.wait()
             except (TimeoutError, ProcessLookupError, OSError):
@@ -549,6 +620,14 @@ class ProcessTransport(Transport):
         _LIVE_PIDS.discard(p.pid)
         if self._err_task:
             self._err_task.cancel()
+            await asyncio.gather(self._err_task, return_exceptions=True)
+        if os.name == "nt":
+            # Windows helpers can retain pipe handles beyond the app-server's
+            # exit. Process has no public close() for its read transports.
+            transport = getattr(p, "_transport", None)
+            if transport is not None:
+                transport.close()
+                await asyncio.sleep(0)
 
 
 # ------------------------------------------------------------------ JSON-RPC client
@@ -655,6 +734,7 @@ class CodexClient:
         await self.t.close()
         if self._reader:
             self._reader.cancel()
+            await asyncio.gather(self._reader, return_exceptions=True)
 
 
 # One app-server per command line, on the event loop that started it.
@@ -769,6 +849,8 @@ class ChatGPTProvider:
     def _launch(self) -> list[str]:
         if self._argv is None:
             if not self.codex_bin:
+                if os.name == "nt" and not ownership_issue():
+                    raise ProviderError(WINDOWS_INSTALL_HINT)
                 raise ProviderError(ownership_issue() or INSTALL_HINT)
             self._argv = launch_argv(self.codex_bin)
         return self._argv

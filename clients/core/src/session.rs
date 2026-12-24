@@ -85,7 +85,10 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
-const KEEP_FRAMES: usize = 16;
+// The runner refreshes once a second. A Codex turn can take over a
+// minute, plus time for confirmation. Retain only sequence numbers and
+// geometry, never image pixels. Commands still require their exact frame.
+const KEEP_FRAMES: usize = 180;
 const KEEP_TABLES: usize = 8;
 
 const POINTER_REFUSAL_HINT: &str =

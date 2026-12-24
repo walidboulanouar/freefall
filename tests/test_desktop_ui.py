@@ -15,12 +15,14 @@ def ui(monkeypatch, tmp_path):
     from PySide6.QtWidgets import QApplication
 
     from clients.windows.desktop import window, onboarding
+    from clients.windows.desktop import settings
 
     app = QApplication.instance() or QApplication([])
     app.setQuitOnLastWindowClosed(False)
     prefs = QSettings(str(tmp_path / "prefs.ini"), QSettings.IniFormat)
     monkeypatch.setattr(window, "preferences", lambda: prefs)
     monkeypatch.setattr(onboarding, "preferences", lambda: prefs)
+    monkeypatch.setattr(settings, "load_config", lambda: settings.Config(data_dir=str(tmp_path)))
     monkeypatch.setattr(window, "running_apps", lambda: ["directory.exe"])
     monkeypatch.setattr(window.Panel, "shortcuts", lambda self: None)
     panel = window.Panel()
@@ -94,10 +96,29 @@ def test_drive_passes_clicks_through_companion(ui):
     assert not buddy.isVisible()
 
 
+def test_model_errors_show_once_and_retain_failed_task(ui):
+    from types import SimpleNamespace
+
+    ui.prefs.setValue("provider", "ollama:g")
+    ui.refresh()
+    ui.worker = SimpleNamespace(result="Finished", deleteLater=lambda: None)
+    ui.history = ["minimize the tab"]
+    message = "Model call failed (ollama:g): HTTP 404 from localhost: model 'g' not found"
+    ui.handle("task.updated", {"state": "stopped", "notes": [message, message]})
+    ui.handle("error", {"message": "error: task stopped"})
+    ui.finished()
+    assert ui.status.text() == "Failed"
+    assert ui.log.toPlainText().count("ollama list") == 1
+    assert "task stopped" not in ui.log.toPlainText()
+    assert ui.editor.text() == "minimize the tab"
+
+
 def test_model_setup_is_staged(ui):
     from clients.windows.desktop.onboarding import Onboarding
 
-    setup = Onboarding(ui)
+    setup = Onboarding(ui, step=1)
+    for _ in range(3):
+        setup.primary.click()
     setup.show()
     assert setup.step == 4 and setup.title.text() == "Pick a model"
     assert (setup.width(), setup.height()) == (540, 502)
@@ -108,6 +129,59 @@ def test_model_setup_is_staged(ui):
     assert not ui.prefs.contains("provider")
     setup.primary.click()
     assert ui.prefs.value("provider") == "ollama:local"
+
+
+def test_pick_model_routes_typed_task_to_drive(ui, monkeypatch):
+    from clients.windows.desktop import window
+    from clients.windows.desktop.onboarding import Onboarding
+    from freefall.providers import get_provider
+
+    def pick(dialog):
+        dialog.provider.setCurrentIndex(dialog.provider.findData("ollama"))
+        dialog.model.setText("vision:latest")
+        dialog.primary.click()
+        return dialog.result()
+
+    calls = []
+    monkeypatch.setattr(Onboarding, "exec", pick)
+    monkeypatch.setattr(ui, "start_worker", lambda fn: fn(None))
+    monkeypatch.setattr(window, "run_client", lambda binary, request, cfg, notify: calls.append((request, cfg)))
+    monkeypatch.setattr(window, "use_keys", lambda cfg: cfg)
+    ui.editor.setText("Open Calculator")
+    assert ui.run_button.text() == "Model…"
+    ui.submit()
+    request, cfg = calls.pop()
+    assert request.text == "Open Calculator"
+    assert request.mode == "dry-run"
+    assert not request.demo
+    assert get_provider(cfg.provider, cfg).model == "vision:latest"
+    assert ui.prefs.value("provider") == "ollama:vision:latest"
+    ui.choose("drive")
+    ui.editor.setText("Open Notepad")
+    ui.submit()
+    request, cfg = calls.pop()
+    assert request.mode == "drive"
+    assert request.provider == cfg.provider == "ollama:vision:latest"
+    assert cfg.confirmations
+
+
+def test_cancel_model_picker_preserves_task(ui, monkeypatch):
+    monkeypatch.setattr(ui, "onboard", lambda: None)
+    ui.editor.setText("Open Calculator")
+    ui.submit()
+    assert ui.worker is None
+    assert ui.editor.text() == "Open Calculator"
+    assert ui.demo
+
+
+def test_model_changed_in_another_panel_requires_resubmission(ui):
+    ui.editor.setText("Open Calculator")
+    ui.prefs.setValue("provider", "ollama:vision:latest")
+    ui.submit()
+    assert ui.provider == "ollama:vision:latest"
+    assert ui.worker is None
+    assert ui.editor.text() == "Open Calculator"
+    assert ui.run_button.text() == "Run task"
 
 
 @pytest.mark.parametrize("action,seconds,accepted", [("cancel", 60, False), ("now", 0, False), ("now", 60, True)])

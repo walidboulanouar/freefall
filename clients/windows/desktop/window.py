@@ -15,7 +15,7 @@ from PySide6.QtGui import QGuiApplication, QShortcut, QTextCursor
 from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMenu, QMessageBox, QSystemTrayIcon, QTextBrowser
 
 from freefall.audio.stt import make_stt, missing_key, voice_stays_local
-from freefall.config import load_config
+from freefall.config import load_config, split_spec
 from freefall.providers._http import aclose_all
 from freefall.safety.egress import stt_is_local
 from freefall.server import routines
@@ -25,7 +25,7 @@ from .confirmation import Confirmation
 from .onboarding import Onboarding
 from .popover import MODES, Popover
 from .runtime import ROOT, Request, run_client
-from .settings import MODELS, Settings, preferences, use_keys
+from .settings import Settings, preferences, selected_planner, use_keys
 from .timeline import Step
 
 
@@ -95,6 +95,7 @@ class Panel(Popover):
         self.prefs = preferences()
         self.worker = self.recording = self.prompt = self.speaker = self.audio = None
         self.quitting = self.hot_down = self.live = self.failed = False
+        self.task_errors = set()
         self.target = ""
         self.marks = {}
         self.history = []
@@ -130,6 +131,7 @@ class Panel(Popover):
         self.talk.clicked.connect(self.dictate)
         self.keycap.clicked.connect(self.dictate)
         self.editor.returnPressed.connect(self.primary)
+        self.editor.textChanged.connect(self.update_run_label)
         self.run_button.clicked.connect(self.primary)
         QShortcut("Escape", self, activated=self.hide)
         for key, button in self.modes.items():
@@ -227,8 +229,8 @@ class Panel(Popover):
         )
 
     def refresh(self) -> None:
-        self.provider = self.prefs.value("provider", MODELS[0])
-        self.demo = self.provider.partition(":")[0] == "fake"
+        self.provider = selected_planner(self.prefs)
+        self.demo = split_spec(self.provider)[0] == "fake"
         if self.demo:
             self.mode = "dry-run"
             self.target = ""
@@ -236,7 +238,8 @@ class Panel(Popover):
         self.idle()
 
     def idle(self) -> None:
-        self.set_status("Ready")
+        self.set_status("Offline demo" if self.demo else self.provider)
+        self.status.setToolTip("Pick a model" if self.demo else self.provider)
         self.section.setText("Now")
         self.timeline.reset(
             "Offline demo" if self.demo else self.provider,
@@ -379,6 +382,15 @@ class Panel(Popover):
     def submit(self, live=False):
         if self.worker or self.recording:
             return
+        if selected_planner(self.prefs) != self.provider:
+            # Another open panel may have changed who receives the next task.
+            self.refresh()
+            self.report("Planner changed. Check the model and mode, then run again.")
+            return
+        if self.demo and (live or self.editor.text().strip()):
+            self.onboard()
+            if self.demo or self.worker:
+                return
         text = "Live voice" if live else self.editor.text().strip() or ("hi" if self.demo else "")
         try:
             request = Request(
@@ -399,6 +411,11 @@ class Panel(Popover):
             cfg = request.config()
             if not request.demo:
                 cfg = use_keys(cfg)
+                from freefall.cli import _key_vendor
+
+                vendor = _key_vendor(request.provider)
+                if vendor and not cfg.api_key(vendor):
+                    raise ValueError(f"Add a {vendor} key in Settings → Models for {request.provider}.")
             if live:
                 if voice_stays_local(cfg):
                     raise ValueError(
@@ -421,7 +438,7 @@ class Panel(Popover):
         self.timeline.begin("Offline demo" if self.demo else text)
         self.timeline.setToolTip("Open full activity")
         self.timeline.add(f'Heard "{text}"' if not self.demo else "Simulated display")
-        self.report(f"{MODES[self.mode][0]}   ·   {text}", step=False)
+        self.report(f"{MODES[self.mode][0]}   ·   {request.provider}   ·   {text}", step=False)
         if not live:
             self.editor.clear()
         binary = ROOT / "clients" / "target" / "debug" / "freefall-windows.exe"
@@ -440,6 +457,7 @@ class Panel(Popover):
 
     def start_worker(self, fn):
         self.failed = False
+        self.task_errors.clear()
         self.busy(True)
         self.worker = Worker(fn)
         self.worker.event.connect(self.handle)
@@ -492,14 +510,13 @@ class Panel(Popover):
         elif kind == "dismiss" and self.prompt and self.prompt[1] is value:
             self.prompt[0].reject()
         elif kind == "error":
-            self.failed = True
-            self.report(value["message"], True)
+            self.task_error(value["message"])
         elif kind == "task.updated" and value.get("routine"):
             self.candidate = value["routine"]
             self.report("Reusable steps available in Routines.")
         elif kind == "task.updated" and value["state"] == "stopped":
             for note in value.get("notes", [])[-2:]:
-                self.report(str(note), True)
+                self.task_error(str(note))
         elif kind == "dictation":
             self.reveal()
             self.editor.setText(value)
@@ -558,8 +575,26 @@ class Panel(Popover):
         box.finished.connect(box.deleteLater)
         box.show()
 
+    def task_error(self, message):
+        self.failed = True
+        message = message.strip()
+        if message.startswith("error: "):
+            message = message.removeprefix("error: ")
+        if message in self.task_errors or (self.task_errors and message == "task stopped"):
+            return
+        self.task_errors.add(message)
+        if self.provider.startswith("ollama:") and "404" in message and "not found" in message.lower():
+            message = (
+                f"Ollama doesn’t have {self.provider.removeprefix('ollama:')}. "
+                "Run ollama list in PowerShell. Pick an installed vision model in Pick a model, "
+                "or download one with ollama pull gemma3:4b and select gemma3:4b."
+            )
+        self.report(message, True)
+
     def finished(self):
         result = "Failed" if self.failed else self.worker.result
+        if result == "Failed" and not self.live and not self.demo and self.history and not self.editor.text():
+            self.editor.setText(self.history[0])
         self.worker.deleteLater()
         self.worker = None
         self.busy(False)

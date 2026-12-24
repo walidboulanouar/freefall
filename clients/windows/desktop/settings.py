@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from freefall.app_notes import AppNotes
 from freefall.config import Config, DEFAULT_KEY_ENVS, load_config
 from .companion import exclude_window
+from .runtime import planner_spec
 
 MODELS = [
     "fake:demo",
@@ -48,6 +49,13 @@ MODELS = [
 
 def preferences():
     return QSettings("Freefall", "Windows")
+
+
+def selected_planner(prefs):
+    if prefs.contains("provider"):
+        return prefs.value("provider")
+    cfg = load_config()
+    return cfg.provider if "provider" in cfg.named else MODELS[0]
 
 
 def editable(items, value):
@@ -227,7 +235,7 @@ class Settings(QDialog):
         self.tabs.currentChanged.connect(self.sidebar.setCurrentRow)
         models_page = self.page("Models", "\ue950", "#7eafff" if dark else "#5e9bff")
         models = self.group(models_page, "Brain")
-        self.model = editable(MODELS, self.prefs.value("provider", MODELS[0]))
+        self.model = editable(MODELS, selected_planner(self.prefs))
         self.decider = editable(
             ["local", "structured:openai:gpt-4.1-mini", "openai:gpt-6-luna"], self.prefs.value("decider", "local")
         )
@@ -434,6 +442,13 @@ class Settings(QDialog):
             QMessageBox.warning(self, "Credential Manager", str(exc))
 
     def save(self):
+        try:
+            planner = planner_spec(self.model.currentText())
+        except ValueError as exc:
+            self.sidebar.setCurrentRow(0)
+            self.model.setFocus()
+            QMessageBox.warning(self, "Planner", str(exc))
+            return
         if self.secret.text():
             self.sidebar.setCurrentRow(0)
             self.secret.setFocus()
@@ -445,7 +460,8 @@ class Settings(QDialog):
             QMessageBox.warning(self, "Memory", "Keep preferences under 4,001 characters.")
             return
         self.prefs.setValue("memory", self.memory.toPlainText().strip())
-        for key, box in [("provider", self.model), ("decider", self.decider), ("stt", self.stt), ("live", self.live)]:
+        self.prefs.setValue("provider", planner)
+        for key, box in [("decider", self.decider), ("stt", self.stt), ("live", self.live)]:
             self.prefs.setValue(key, box.currentText().strip())
         self.prefs.setValue("language", self.language.text().strip())
         self.prefs.setValue("speak", self.speak.isChecked())

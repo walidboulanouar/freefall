@@ -22,6 +22,13 @@ from freefall.server import routines
 ROOT = Path(__file__).resolve().parents[3]
 
 
+def planner_spec(value: str) -> str:
+    vendor, model = split_spec(value)
+    if vendor not in VENDORS or (not model and vendor not in {"chatgpt", "codex"}):
+        raise ValueError("Enter a planner as vendor:model, for example ollama:gemma3.")
+    return f"{vendor}:{model}"
+
+
 @dataclass(frozen=True)
 class Request:
     text: str
@@ -37,7 +44,9 @@ class Request:
     saved: str = "[]"
 
     def __post_init__(self):
-        if not self.text.strip() or len(self.text.encode()) > 65536:
+        if not self.text.strip():
+            raise ValueError("Type a task before pressing Run.")
+        if len(self.text.encode()) > 65536:
             raise ValueError("Enter a task up to 64 KB.")
         if self.mode not in {"dry-run", "drive", "guide", "background"}:
             raise ValueError("Unknown mode.")
@@ -45,8 +54,7 @@ class Request:
             raise ValueError("Choose a running app for Background mode.")
         if self.target and (not self.target.isprintable() or len(self.target) > 256):
             raise ValueError("Choose an app by executable name.")
-        if split_spec(self.provider)[0] not in VENDORS:
-            raise ValueError("Use a provider and model, for example ollama:gemma3.")
+        planner_spec(self.provider)
         if self.demo and (self.mode != "dry-run" or self.live or self.target):
             raise ValueError("Demo uses a simulated display in Dry run. Choose a real model for other modes.")
 
@@ -228,7 +236,14 @@ class DesktopSession(Session):
 
 
 async def run_client(binary, request, cfg, notify):
+    if cfg.provider != request.provider:
+        raise ValueError("The selected planner changed. Pick a model again before sharing your screen.")
     binary = Path(binary).resolve(strict=True)
+    if os.name == "nt" and split_spec(request.provider)[0] in {"chatgpt", "codex"}:
+        # Windows may need several seconds to check the Store signature.
+        # Finish before the native client's five-second session handshake.
+        if not await asyncio.to_thread(chatgpt.find_codex, cfg):
+            raise ValueError(chatgpt.WINDOWS_INSTALL_HINT)
     token = secrets.token_hex(32)
     hub = Hub(cfg, owner_token=token)
     hub.session_factory = partial(DesktopSession, request_spec=request, notify=notify)

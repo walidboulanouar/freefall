@@ -164,6 +164,11 @@ class Popover(QWidget):
                 item.setGraphicsEffect(None)
         self.hint.setText(MODES[self.mode][1])
 
+    def update_run_label(self):
+        if not self.active:
+            title = "Model…" if self.editor.text().strip() else "Run demo"
+            self.run_button.setText(title if self.demo else "Run task")
+
     def update_actions(self, active: bool, recording: bool, demo: bool) -> None:
         self.active = active
         self.editor.setEnabled(not active)
@@ -174,7 +179,10 @@ class Popover(QWidget):
         self.talk.setIcon(icon("stop" if recording else "mic", self.theme.orange))
         self.talk.setAccessibleName("Transcribe" if recording else "Dictate")
         self.run_button.setGeometry(283 if active else 262, 207, 53 if active else 74, 22)
-        self.run_button.setText("Stop" if active else "Run demo" if demo else "Run task")
+        if active:
+            self.run_button.setText("Stop")
+        else:
+            self.update_run_label()
         self.run_button.setIcon(icon("stop", self.theme.error) if active else QIcon())
         self.run_button.setIconSize(QSize(9, 9))
 

@@ -153,6 +153,27 @@ fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
 }
 
 #[test]
+fn slow_desktop_turn_keeps_its_exact_mapping() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    for _ in 0..90 {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+    }
+    let results = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "slow", "line": "press win", "frame_seq": 1},
+            {"cmd_id": "unknown", "line": "press win", "frame_seq": 999}
+        ]),
+    );
+    assert_eq!(results[0]["ok"], true, "{results:?}");
+    assert_eq!(results[1]["error"], "no_frame_mapping");
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
 fn full_screen_dry_run_plans_and_posts_nothing() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());

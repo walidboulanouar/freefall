@@ -26,6 +26,57 @@ def test_invalid_desktop_request_ends_capture():
     asyncio.run(check())
 
 
+def test_selected_model_reaches_planner_request(monkeypatch, tmp_path):
+    from freefall.providers import openai_compatible
+    from freefall.providers.base import Message
+    from clients.windows.desktop.runtime import DesktopSession
+
+    sent = []
+
+    async def respond(url, *, payload, **kwargs):
+        sent.append((url, payload["model"], payload["messages"][-1]["content"]))
+        yield {"choices": [{"delta": {"content": 'done "ready"'}}]}
+
+    async def check():
+        request = Request("Open Calculator", provider="ollama:vision:latest", mode="drive")
+        cfg = request.config()
+        cfg.data_dir = str(tmp_path)
+        session = DesktopSession(cfg, request_spec=request, notify=lambda *_: None)
+        try:
+            model = session.brain(planning=True).provider
+            reply = [chunk async for chunk in model.stream([Message("user", request.text)])]
+            assert reply == ['done "ready"']
+            assert sent == [("http://127.0.0.1:11434/v1/chat/completions", "vision:latest", request.text)]
+        finally:
+            await session.close()
+
+    monkeypatch.setenv("FREEFALL_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setattr(openai_compatible, "sse_json", respond)
+    asyncio.run(check())
+
+
+def test_native_drive_uses_selected_planner_and_task(monkeypatch):
+    from clients.windows.desktop import runtime
+
+    process = AsyncMock()
+    process.returncode = 0
+    process.communicate.return_value = (b"", b"")
+    spawn = AsyncMock(return_value=process)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(runtime.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    request = Request("Open Calculator", provider="ollama:vision:latest", mode="drive")
+    cfg = request.config()
+    assert cfg.provider == "ollama:vision:latest"
+    asyncio.run(runtime.run_client(__file__, request, cfg, lambda *_: None))
+    _, flag, url, mode, target = spawn.await_args.args
+    assert (flag, mode, target) == ("--desktop", "drive", "")
+    assert url.startswith("ws://127.0.0.1:")
+    process.communicate.assert_awaited_once_with(b"Open Calculator")
+    with pytest.raises(ValueError, match="planner changed"):
+        asyncio.run(runtime.run_client(__file__, request, Request("demo").config(), lambda *_: None))
+    spawn.assert_awaited_once()
+
+
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_desktop_releases_providers_before_loop_exit(monkeypatch, cancelled):
     from clients.windows.desktop import runtime

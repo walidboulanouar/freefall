@@ -62,3 +62,16 @@ def test_credentials_only_go_to_windows(settings_ui, monkeypatch):
         settings.store_key("other", "example")
     with pytest.raises(ValueError):
         settings.store_key("openai", "  ")
+
+
+def test_configured_planner_and_explicit_override(settings_ui, monkeypatch):
+    _, settings, prefs = settings_ui
+    from freefall.config import load_config
+
+    monkeypatch.setenv("FREEFALL_PROVIDER", "openai:custom")
+    monkeypatch.setattr(settings, "load_config", load_config)
+    assert settings.selected_planner(prefs) == "openai:custom"
+    prefs.setValue("provider", "fake:demo")
+    assert settings.selected_planner(prefs) == "fake:demo"
+    with pytest.raises(ValueError):
+        settings.planner_spec("openai:")

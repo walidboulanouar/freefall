@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (
 
 from freefall.config import DEFAULT_KEY_ENVS
 from .companion import avatar, exclude_window
-from .settings import MODELS, preferences, store_key
+from .runtime import planner_spec
+from .settings import MODELS, preferences, selected_planner, store_key
 
 _STEPS = (
     (
@@ -133,7 +134,7 @@ class Onboarding(QDialog):
         self.hint = self._label("muted", 32, 319, 476, 16)
 
         self.models = {spec.partition(":")[0]: spec.partition(":")[2] for spec in MODELS}
-        vendor, _, model = self.prefs.value("provider", MODELS[0]).partition(":")
+        vendor, _, model = selected_planner(self.prefs).partition(":")
         self.models[vendor] = model
         for name in self.models:
             self.provider.addItem(_NAMES.get(name, name), name)
@@ -155,6 +156,7 @@ class Onboarding(QDialog):
         self.demo.setGeometry(130, 346, 88, 28)
         self.demo.clicked.connect(self._start_demo)
         self.model.setText(model)
+        self.quick_pick = step == 4
         self._show_step(step)
         exclude_window(self)
 
@@ -210,6 +212,8 @@ class Onboarding(QDialog):
         self.key.hide()
         self.demo.setVisible(step == 6 and self.provider.currentData() == "fake")
         self.primary.setText("Finish" if step == 6 else "Continue")
+        if self.quick_pick and step == 4:
+            self.primary.setText("Save")
         self.primary.setGeometry(32, 346, 80, 28)
         if step == 4:
             self._model_fields()
@@ -245,6 +249,7 @@ class Onboarding(QDialog):
         self.primary.move(32, self.hint.y() + 27)
 
     def _back(self):
+        self.quick_pick = False
         if self.step > 1:
             self._show_step(self.step - 1)
 
@@ -255,12 +260,15 @@ class Onboarding(QDialog):
     def _next(self):
         vendor = self.provider.currentData()
         model = self.model.text().strip()
-        if self.step in (4, 6) and not model and vendor != "chatgpt":
-            self._show_step(4)
-            self.hint.setText("Enter a model name to continue.")
-            self.model.setFocus()
-            return
-        if self.step < len(_STEPS):
+        if self.step in (4, 6):
+            try:
+                planner = planner_spec(f"{vendor}:{model}")
+            except ValueError as exc:
+                self._show_step(4)
+                self.hint.setText(str(exc))
+                self.model.setFocus()
+                return
+        if self.step < len(_STEPS) and not self.quick_pick:
             self._show_step(self.step + 1)
             return
         if vendor in DEFAULT_KEY_ENVS and self.key.text().strip():
@@ -271,7 +279,7 @@ class Onboarding(QDialog):
                 self.hint.setText("Couldn’t save the key in Windows Credential Manager. Try again.")
                 self.key.setFocus()
                 return
-        self.prefs.setValue("provider", f"{vendor}:{model}")
+        self.prefs.setValue("provider", planner)
         self.prefs.setValue("speak", self.speak.isChecked())
         self.prefs.setValue("hotkey", self.hotkey.isChecked())
         self.accept()
