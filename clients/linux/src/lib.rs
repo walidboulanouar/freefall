@@ -13,6 +13,11 @@
 //!   (`pipewire` feature); the user's choice is remembered with a restore
 //!   token ([`restore`]); drive-mode input through the RemoteDesktop portal;
 //!   the GlobalShortcuts portal binds a stop shortcut that stops everything.
+//!   Private mode fails closed: the picked window must match one of the
+//!   target's windows (AT-SPI) before the first frame and while it runs.
+//!   The match is by size only, so a size that another app's window or a
+//!   monitor (maximised, full screen) shares is refused; a window of exactly
+//!   the target's size that AT-SPI does not see still passes.
 //! - A stop on any desktop ([`stopfile`]): `freefall-linux stop` or SIGUSR1,
 //!   for desktops that bind no stop shortcut (GNOME without an app id or
 //!   before 48, Hyprland).
@@ -396,10 +401,20 @@ mod linux {
                 };
                 // The window token is kept per --private name (`restore`).
                 let window_for = private.filter(|_| target.is_some());
+                // Private mode: the check comes first, so a desktop where none
+                // is possible refuses before the dialog opens.
+                let private = match (private, target) {
+                    (Some(name), Some(t)) => {
+                        let check = window_check(t, name)?;
+                        eprintln!("{}", portal::pick_notice(name));
+                        Some(portal::PrivateStream::new(t, check))
+                    }
+                    _ => None,
+                };
                 let mut session = portal_dbus::Portal::connect()?.start(window_for, mode == Mode::Drive)?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, &session.stream)?;
                 let session = std::rc::Rc::new(session);
-                let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
+                let capture = portal_dbus::PortalCapture::new(session.clone(), frames, private)?;
                 let input: Box<dyn Input> = if mode == Mode::Drive {
                     Box::new(portal_dbus::RemoteInput::new(session))
                 } else {
@@ -430,6 +445,56 @@ mod linux {
                     stops,
                 })
             }
+        }
+    }
+
+    /// The check a Private-mode window stream must pass (see `portal`). A
+    /// compositor that names a window's pid (Hyprland, PR #207) can give a
+    /// stronger check here, tried before AT-SPI. AT-SPI matches the frame
+    /// size with the target's showing top-level windows, on a connection of
+    /// its own, and refuses a size that another app's window or a monitor
+    /// ([`monitor_sizes`]) shares. With no window to match or no
+    /// monitor list, Private mode is refused before the dialog opens.
+    fn window_check(target: TargetBinding, name: &str) -> Result<portal::WindowCheck, String> {
+        let no_check = |why: String| format!("{}: {why}", portal::NO_WINDOW_CHECK);
+        let mut src = atspi_dbus::DbusSource::connect().map_err(no_check)?;
+        let sizes = crate::atspi::window_sizes(&mut src, target, &ProcProbe).map_err(no_check)?;
+        if sizes.is_empty() {
+            return Err(no_check(format!(
+                "{name} shows no window that accessibility (AT-SPI) can see"
+            )));
+        }
+        let mut screens = monitor_sizes().map_err(no_check)?;
+        let name = name.to_string();
+        Ok(Box::new(move |frame| {
+            let desktop = portal::Desktop {
+                target: crate::atspi::window_sizes(&mut src, target, &ProcProbe)?,
+                others: crate::atspi::other_windows(&mut src, target, &ProcProbe)?,
+                monitors: screens()?,
+            };
+            portal::check_window_size(&name, frame, &desktop)
+        }))
+    }
+
+    type MonitorSizes = Box<dyn FnMut() -> Result<Vec<[i32; 2]>, String>>;
+
+    /// Reads the monitors' sizes in logical points: RandR through XWayland,
+    /// else Mutter's DisplayConfig (GNOME without XWayland). Neither: Err.
+    fn monitor_sizes() -> Result<MonitorSizes, String> {
+        let from_x11 = |x: &x11::X11| -> Vec<[i32; 2]> {
+            x.monitors()
+                .iter()
+                .map(|m| [m[2].round() as i32, m[3].round() as i32])
+                .collect()
+        };
+        match x11::X11::connect() {
+            Ok(x) => Ok(Box::new(move || Ok(from_x11(&x)))),
+            Err(xe) => match portal_dbus::mutter_monitor_sizes() {
+                Ok(_) => Ok(Box::new(portal_dbus::mutter_monitor_sizes)),
+                Err(me) => Err(format!(
+                    "the monitor sizes cannot be read (XWayland: {xe}; Mutter: {me})"
+                )),
+            },
         }
     }
 
