@@ -77,6 +77,40 @@ def stt_is_local(spec: str, cfg: Config) -> bool:
     return vendor == "openai-compatible" and _loopback_server(cfg, vendor)
 
 
+def _pointer_is_local(cfg: Config) -> bool:
+    """The pointer lane is off, or its server is on this computer."""
+    from ..point import PointerError, pointer_url
+
+    if not cfg.pointer or cfg.pointer.strip().lower() in ("off", "none"):
+        return True
+    try:
+        return _is_loopback(urlsplit(pointer_url(cfg.pointer, cfg)).hostname)
+    except (PointerError, ValueError):
+        return False
+
+
+def _ollama_cloud(spec: str) -> bool:
+    """An Ollama cloud model (`gemma4:cloud`, `qwen3-vl:235b-cloud`): the server
+    on this computer passes its requests on to Ollama's servers. Ollama also
+    answers as `openai-compatible`, so the tag counts for every vendor."""
+    return spec.strip().lower().endswith((":cloud", "-cloud"))
+
+
+def screen_stays_local(cfg: Config) -> bool:
+    """True when, outside Live, no frame or app text leaves this computer
+    (public #2045): every planner and decider in use or open to an MCP caller
+    is local, and so is the pointer. Only the brain can say this: a server's
+    address may come from the shell it was started in. Unsure means False."""
+    planners = [s for s in configured("provider", cfg) if isinstance(s, str) and s.strip()]
+    deciders = [s for s in configured("decider", cfg) if isinstance(s, str) and s.strip()]
+    return (
+        not any(_ollama_cloud(s) for s in (*planners, *deciders))
+        and all(is_local("provider", s, cfg) for s in planners)
+        and all(is_local("decider", s, cfg) for s in deciders)
+        and _pointer_is_local(cfg)
+    )
+
+
 def keep_local(cfg: Config) -> list[str]:
     """A planner on this computer keeps every job on it (public #1220).
 

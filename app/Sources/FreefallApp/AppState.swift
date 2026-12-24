@@ -568,6 +568,11 @@ final class AppState: ObservableObject {
     /// Mac). A brain the app did not start can use other companies than the
     /// settings say, so the disclosure names these too (public #1250).
     @Published var brainReportsSpecs: [String] = []
+    /// The connected brain's speech-to-text, when it leaves the Mac.
+    @Published var brainReportsSpeech: String?
+    /// The connected brain runs on this Mac and says no frame or app text
+    /// leaves it (`session.created.screen_local`); nil before it says so.
+    @Published var brainReportsScreenLocal: Bool?
 
     /// True only when the connected brain reported that the voice stays on
     /// this Mac: what the disclosure says, and what drops the Live model's
@@ -593,6 +598,14 @@ final class AppState: ObservableObject {
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
                               brainSpecs: brainReportsSpecs,
                               baseURL: { self.brainBaseURL(vendor: $0) })
+    }
+
+    /// The indicator names the voice alone (`Disclosure.onlyVoiceLeaves`).
+    var onlyVoiceLeaves: Bool {
+        Disclosure.onlyVoiceLeaves(recipients: recipients(includeLive: live), stt: brainReportsSpeech,
+                                   screenLocal: brainReportsScreenLocal, live: live,
+                                   cloudReplies: speechSettings.enabled && speechSettings.engine == .openai,
+                                   baseURL: { self.brainBaseURL(vendor: $0) })
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -640,7 +653,7 @@ final class AppState: ObservableObject {
     /// The streaming indicator line, while connected.
     var sendingText: String {
         Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
+                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal, voiceOnly: onlyVoiceLeaves)
     }
 
     /// Apps Private mode can share: running apps with a Dock icon, not Freefall.
@@ -679,7 +692,7 @@ final class AppState: ObservableObject {
 
     var menuBarTitle: String {
         Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                                active: menuBarActivity.isActive)
+                                active: menuBarActivity.isActive, voiceOnly: onlyVoiceLeaves)
     }
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
@@ -753,6 +766,8 @@ final class AppState: ObservableObject {
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
         brainReportsSpecs = []
+        brainReportsSpeech = nil
+        brainReportsScreenLocal = nil
         brainReportsDecider = nil
         // Nothing is captured or sent before the user accepted the disclosure.
         // The first look is the one exception: it captures nothing, its brain
@@ -964,6 +979,11 @@ final class AppState: ObservableObject {
             let stt = created.voice_local == true
                 ? nil : created.stt ?? (reportsJobs ? Disclosure.unknownSpeechSpec : nil)
             self.brainReportsSpecs = [created.provider, created.decider, stt].compactMap { $0 }
+            self.brainReportsSpeech = stt
+            // The brain speaks of its own computer. Only one on this Mac can
+            // say that the screen stays here: a remote one receives the frames.
+            let brainIsHere = BrainLaunch.localEndpoint(s.config.brainURL.absoluteString) != nil
+            self.brainReportsScreenLocal = brainIsHere ? created.screen_local : false
             // The brain sends screen, text or audio to a company the user
             // has not accepted (a hand-started brain with a key in its shell,
             // or a safety checker set outside the config file the app reads):
