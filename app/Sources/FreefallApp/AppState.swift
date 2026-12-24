@@ -236,7 +236,18 @@ final class AppState: ObservableObject {
     /// No frame is sent before this (connect() waits for it).
     var disclosureAccepted: Bool { consent.covers(shownRecipients) }
     /// Set when something wanted to connect before the disclosure was accepted.
-    @Published var needsDisclosure = false
+    @Published var needsDisclosure = false {
+        didSet { disclosureAskedFor = needsDisclosure ? consent.unaccepted(shownRecipients) : [] }
+    }
+    /// The companies that request named, so another pick in Settings can tell
+    /// a new question from the one already asked.
+    private var disclosureAskedFor: [String] = []
+    /// Settings > Models shows Retry: the brain did not answer, or nothing
+    /// runs because the disclosure was closed without an answer (Retry asks again).
+    var offersRetry: Bool {
+        if case .unreachable = status { return true }
+        return status == .off && needsDisclosure
+    }
     /// Shows the disclosure window (set by the app delegate).
     var showDisclosure: () -> Void = {}
 
@@ -759,6 +770,8 @@ final class AppState: ObservableObject {
         // runs the Demo model with no keys on this Mac (OnboardingFlow.firstLookAllowed).
         guard disclosureAccepted || firstLook else {
             status = .off
+            // No session until the answer: Live must not keep the mic open.
+            if live { endLive(notify: false) }
             needsDisclosure = true
             showDisclosure()
             return
@@ -835,32 +848,45 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
-        // Before the consent (a brain left from the first look), never connect:
-        // connect() would ask for the disclosure, and accepting it would start
-        // a capturing session before the permissions page. Stop the brain; the
-        // first connect after the consent starts it with the chosen model.
-        if !disclosureAccepted && !firstLook {
-            if brainIsRunning() { stopOwnBrain() }
+        // Before the first consent (a brain left from the first look), never
+        // connect: connect() would ask for the disclosure, and accepting it
+        // would start a capturing session before the permissions page. Stop the
+        // brain; the first connect after the consent starts it with the chosen
+        // model. Someone who consented before and now picks a new company goes
+        // on below: connect() asks with that company named and starts nothing
+        // until they accept (public #2050).
+        if consent.accepted == nil && !firstLook {
+            if brainIsRunning() { stopOwnBrain {} }
             return
         }
         switch BrainLaunch.settingsChange(brainRunning: brainIsRunning(), sessionOpen: session != nil) {
         case .nothing:
-            return
+            // Nothing runs because the last connect stopped at the disclosure
+            // and got no answer. A pick that changes the question connects
+            // again: back to an accepted company starts the brain, another new
+            // company is asked about. The same one (its key was saved) is not
+            // asked about twice.
+            if needsDisclosure, consent.unaccepted(shownRecipients) != disclosureAskedFor {
+                needsDisclosure = false
+                connect()
+            }
         case .reconnect:
             connect()  // re-apply the effective mode (Demo = dry run)
         case .restart:
-            DispatchQueue.global().async { [self] in
-                brain.stop()
-                DispatchQueue.main.async { self.connect() }
-            }
+            stopOwnBrain { [self] in connect() }
         }
     }
 
     /// Is the brain this app started running; replaced in tests.
     lazy var brainIsRunning: () -> Bool = { [unowned self] in self.brain.running }
-    /// Stops the brain this app started, off the main thread; replaced in tests.
-    lazy var stopOwnBrain: () -> Void = { [unowned self] in
-        DispatchQueue.global().async { self.brain.stop() }
+    /// Stops the brain this app started, off the main thread, then calls
+    /// `done` on the main thread; replaced in tests.
+    lazy var stopOwnBrain: (_ done: @escaping () -> Void) -> Void = { [unowned self] done in
+        let brain = self.brain
+        DispatchQueue.global().async {
+            brain.stop()
+            DispatchQueue.main.async(execute: done)
+        }
     }
 
     /// Applies a provider or model change; replaced in tests to count calls.
@@ -1157,7 +1183,7 @@ final class AppState: ObservableObject {
         status = .off
         // No Demo brain stays behind before the consent; after it, the next
         // connect restarts the brain with the chosen model anyway.
-        if !disclosureAccepted && brainIsRunning() { stopOwnBrain() }
+        if !disclosureAccepted && brainIsRunning() { stopOwnBrain {} }
     }
 
     /// Called from task updates; finishes the demo and returns to the chosen mode.
