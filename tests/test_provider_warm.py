@@ -1,7 +1,9 @@
 """Warm only the selected path: a session with the Codex planner starts its
 app-server when it opens, so the first request does not wait for it. One
 app-server, never two; nothing about the screen is sent; closing the session
-mid-start leaves no process; other planners start nothing. Stub Codex only."""
+mid-start leaves no process; other planners start nothing. Stub Codex only.
+With an Ollama planner on this computer the session has the model loaded;
+mocked transport only."""
 
 import asyncio
 import json
@@ -14,11 +16,12 @@ from types import SimpleNamespace
 from websockets.asyncio.client import unix_connect
 from websockets.asyncio.server import unix_serve
 
+import httpx
 import pytest
 from test_chatgpt_provider import STUB, _ignore_real_codex_install, jpeg_frame, send  # noqa: F401  (autouse fixture)
 
 from freefall.config import Config
-from freefall.providers import chatgpt
+from freefall.providers import _http, chatgpt, get_provider
 from freefall.server import Hub
 from freefall.server import session as session_mod
 
@@ -171,3 +174,58 @@ def test_other_planners_start_nothing(monkeypatch):
     for provider in ("fake:demo", "openai:gpt-6-luna", "openrouter:google/gemini-3.1-flash-lite"):
         assert asyncio.run(session(Hub(Config(provider=provider, decider="fake")), work)) is None
     assert built == []
+
+
+@pytest.fixture
+def ollama(monkeypatch):
+    """Requests that would reach a model server, answered by `reply`."""
+    seen = []
+    state = SimpleNamespace(seen=seen, reply=lambda request: httpx.Response(200, json={"done": True}))
+
+    def handle(request):
+        seen.append(request)
+        return state.reply(request)
+
+    def client(base_url=""):
+        return httpx.AsyncClient(transport=httpx.MockTransport(handle))
+
+    monkeypatch.setattr("freefall.providers.openai_compatible.client", client)
+    monkeypatch.setattr(_http, "client", client)
+    return state
+
+
+def warmed(cfg):
+    async def work(ws, s):
+        assert s.warming is not None
+        await asyncio.wait_for(asyncio.shield(s.warming), 5)
+
+    asyncio.run(session(Hub(cfg), work))
+
+
+def test_a_local_ollama_model_is_loaded_when_the_session_opens(ollama):
+    warmed(Config(provider="ollama:qwen2.5vl:7b", decider="fake"))
+    (request,) = ollama.seen
+    assert (request.method, str(request.url)) == ("POST", "http://localhost:11434/api/generate")
+    # The model's name and nothing else: no prompt, no picture.
+    assert json.loads(request.content) == {"model": "qwen2.5vl:7b", "stream": False}
+
+
+@pytest.mark.parametrize("status", [404, 500, None])
+def test_a_failed_load_is_left_for_the_first_request(ollama, status, capsys):
+    def reply(request):
+        if status is None:
+            raise httpx.ConnectError("Ollama is not running")
+        return httpx.Response(status, json={"error": "no"})
+
+    ollama.reply = reply
+    warmed(Config(provider="ollama:missing", decider="fake"))  # the session stays open
+    assert len(ollama.seen) == 1
+    assert "provider warm-up skipped" in capsys.readouterr().err
+
+
+def test_nothing_is_sent_for_an_ollama_elsewhere_or_a_cloud_model(ollama, monkeypatch):
+    for model in ("gpt-oss:120b-cloud", "qwen3-vl:cloud"):
+        asyncio.run(get_provider(f"ollama:{model}", Config()).warm())
+    monkeypatch.setenv("FREEFALL_OLLAMA_BASE_URL", "https://ollama.example.com/v1")
+    asyncio.run(get_provider("ollama:qwen2.5vl:7b", Config()).warm())
+    assert ollama.seen == []

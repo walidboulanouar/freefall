@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from ..commands import model_space
 from ..config import _is_loopback
 from ..redact import redact_provider_text
-from ._http import sse_json
+from ._http import client, sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 OLLAMA_PORT = 11434
@@ -82,6 +82,23 @@ class OpenAICompatibleProvider:
         elif self.reasoning_effort:
             p["reasoning_effort"] = self.reasoning_effort
         return p
+
+    async def warm(self) -> None:
+        """Have Ollama on this computer load the model, so the first request
+        does not wait for it. /api/generate with a model and no prompt only
+        loads it. The model stays in memory for Ollama's own keep-alive (five
+        minutes unless the user set another). Nothing is sent to an Ollama
+        elsewhere, or for a cloud model, which this computer cannot load."""
+        if self.vendor != "ollama" or not _is_loopback(urlsplit(self.base_url).hostname):
+            return
+        if self.model.endswith((":cloud", "-cloud")):
+            return
+        r = await client(self.base_url).post(
+            f"{self.base_url.removesuffix('/v1')}/api/generate",
+            headers=self.headers(),
+            json={"model": self.model, "stream": False},
+        )
+        r.raise_for_status()
 
     async def stream(
         self,
