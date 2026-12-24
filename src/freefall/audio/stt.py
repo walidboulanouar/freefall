@@ -227,31 +227,29 @@ class GeminiTranscription:
 
 
 class LocalURLError(ValueError):
-    """The local speech-to-text URL is not a loopback address."""
+    """The URL of a server that must run on this Mac is not a loopback address."""
 
 
-def loopback_url(url: str) -> str:
+def loopback_url(url: str, what: str = "local speech-to-text") -> str:
     """The base URL if it points at this Mac's loopback interface, else raise.
 
     Only literal 127.0.0.0/8 or ::1 pass: a name such as "localhost" could be
     pointed elsewhere in /etc/hosts, and anything else would send the audio
-    off the Mac."""
+    (or, for `mlx:`, the screen) off the Mac. `what` names the server in errors."""
     try:
         u = httpx.URL(url)
     except Exception as exc:
-        raise LocalURLError(f"bad local speech-to-text URL {url!r}") from exc
+        raise LocalURLError(f"bad {what} URL {url!r}") from exc
     if u.scheme not in {"http", "https"} or not u.host:
-        raise LocalURLError(f"local speech-to-text URL must be http://127.0.0.1:PORT/v1, got {url!r}")
+        raise LocalURLError(f"{what} URL must be http://127.0.0.1:PORT/v1, got {url!r}")
     try:
         ok = ipaddress.ip_address(u.host).is_loopback
     except ValueError:
         ok = False
     if not ok:
-        raise LocalURLError(
-            f"local speech-to-text must listen on 127.0.0.1 ({THIS_COMPUTER} only), got host {u.host!r}"
-        )
+        raise LocalURLError(f"{what} must listen on 127.0.0.1 ({THIS_COMPUTER} only), got host {u.host!r}")
     if u.userinfo:
-        raise LocalURLError("local speech-to-text URL must not carry a user name or password")
+        raise LocalURLError(f"{what} URL must not carry a user name or password")
     return str(u).rstrip("/")
 
 

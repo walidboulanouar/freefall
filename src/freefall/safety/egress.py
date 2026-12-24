@@ -16,7 +16,7 @@ the user's own configuration instead of taking the caller's word:
   user opts out of the check);
 - local ones that send nothing off this computer: the offline deciders, the
   scripted `fake` provider, and self-hosted servers (Ollama, LM Studio,
-  vLLM, OpenAI-compatible, Nemotron) whose configured address is loopback.
+  vLLM, MLX, OpenAI-compatible, Nemotron) whose configured address is loopback.
 
 Anything else is refused with a ValueError that says what is allowed. It is
 never replaced by another backend.
@@ -34,7 +34,7 @@ OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
 OFFLINE_PROVIDERS = frozenset({"fake"})
 # Vendors that talk to a server the user runs: local only when its configured
 # address is loopback (Config.base_url, which the user config sets).
-SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron"})
+SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "mlx", "nemotron"})
 
 
 def _loopback_server(cfg: Config, vendor: str) -> bool:

@@ -317,6 +317,7 @@ import Testing
                                   brainSpecs: specs, baseURL: baseURL)
         }
         #expect(r(["ollama:qwen2.5vl:7b", "local", "off"]).isEmpty)
+        #expect(r(["mlx:mlx-community/Qwen3-VL-4B-Instruct-4bit", "local", "off"]).isEmpty)
         #expect(r(["ollama:qwen2.5vl:7b", "heuristic", "whisper-local", "parakeet:v3"]).isEmpty)
         #expect(r(["ollama:qwen2.5vl:7b", "openai:gpt-6-luna", "openai:gpt-4o-mini-transcribe"]) == ["OpenAI"])
         #expect(r(["anthropic:claude-sonnet-5", "openai:gpt-6-luna"]) == ["Anthropic", "OpenAI"])

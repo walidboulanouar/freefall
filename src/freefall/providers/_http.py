@@ -140,6 +140,9 @@ async def sse_json(
     async with c.stream("POST", url, headers=headers, json=payload) as resp:
         if timing:
             timing.mark_headers()
+        if 300 <= resp.status_code < 400:
+            # Never followed: the screen goes to the configured address only.
+            raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: redirect refused")
         if resp.status_code >= 400:
             body = await resp.aread()
             text = f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}"
