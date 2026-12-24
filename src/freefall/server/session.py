@@ -18,6 +18,7 @@ from PIL import Image
 from .. import draw, instant
 from ..act.events import sync_held
 from ..app_notes import AppNotes
+from ..phrases import Phrases
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -1121,9 +1122,17 @@ class Session:
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
-            intent = instant.match(
-                text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
-            )
+            # The user's own phrases first (phrases.py), then the built-in
+            # ones. Only for what the user said or typed: a request from an
+            # agent or a model means its words.
+            own = Phrases.in_data_dir(self.cfg.data_dir).command_for(text, app) if user and self.cfg.data_dir else None
+            intent = None
+            for said in filter(None, (own, text)):
+                intent = instant.match(
+                    said, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
+                )
+                if intent is not None:
+                    break
             if intent is not None:
                 if intent.kind == "type":
                     # "type hunter2": the task title holds the value; it is stored as its length.
