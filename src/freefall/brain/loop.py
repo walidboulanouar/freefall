@@ -15,12 +15,12 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Callable, Generic, TextIO, Protocol
 
 from ..console import pad, truncate
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
-from ..act.focus import FrontApp, bring_to_front
+from ..act.focus import FrontApp, Target as FocusTarget, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
@@ -553,7 +553,7 @@ class CommandSink(Protocol):
     def release_all(self) -> list[OSEvent]: ...
 
 
-class Brain:
+class Brain(Generic[FocusTarget]):
     # A mutating line, or a line a `point` returns, that is denied, declined
     # or fails stops the run (public #296): the lines after it were planned
     # on it having run, and a failed `open` would leave queued typing aimed
@@ -581,7 +581,7 @@ class Brain:
         pointer=None,
         elements=None,
         app_notes=None,
-        front_app: FrontApp | None = None,
+        front_app: FrontApp[FocusTarget] | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
     ):
@@ -601,10 +601,10 @@ class Brain:
         # (`_retarget`). Until a keyboard line has been refocused,
         # `_refocus_due` is set.
         self._refocus_due = False
-        self._refocus_target: int | None = None
-        self._answered_in: int | None = None
+        self._refocus_target: FocusTarget | None = None
+        self._answered_in: FocusTarget | None = None
         # The target this line was refocused to; re-read right before the send.
-        self._send_to: int | None = None
+        self._send_to: FocusTarget | None = None
         # An approved click left the app the user answered in (the terminal)
         # in front for the whole retarget wait: the app it brings, if any,
         # is not known yet. The next keyboard line adopts an app that is
@@ -1413,7 +1413,7 @@ class Brain:
             self._answered_in = await asyncio.to_thread(self.front_app.front_pid)
         return ok
 
-    async def _ask_to_adopt(self, cmd: Command, pid: int) -> str | None:
+    async def _ask_to_adopt(self, cmd: Command, pid: FocusTarget) -> str | None:
         """A click is pending and an app that is neither the old target nor
         the terminal is in front: it may be the app the click brought, or one
         that came forward on its own (a Gatekeeper or update dialog). Ask the
@@ -1560,7 +1560,7 @@ class Brain:
             self._target_pending = True
             self._log("refocus", line=cmd.verb, result=result)
 
-    def _front_after_line(self) -> int | None:
+    def _front_after_line(self) -> FocusTarget | None:
         assert self.front_app is not None
         front = None
         for i in range(max(1, round(RETARGET_WAIT_S / RETARGET_POLL_S))):

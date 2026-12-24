@@ -6,25 +6,33 @@ after the prompt an approved `type` or `press` would land in the terminal.
 The brain records the app in front when a prompt opens and, before the next
 keyboard line, activates it again and checks it is frontmost
 (`bring_to_front`); if it cannot, the line is refused and nothing is typed.
-Activation is asked of AppKit first; `activateWithOptions_` is deprecated
+
+On macOS, activation is asked of AppKit first; `activateWithOptions_` is deprecated
 from macOS 14 and may be declined for a process that is not an app with a
 main run loop (the CLI), so when the target is not read back in front the
 app is opened by its bundle id (`/usr/bin/open -b`) and read back again.
 
-macOS only. The frontmost app is read from LaunchServices (`lsappinfo`),
+On macOS, the frontmost app is read from LaunchServices (`lsappinfo`),
 which is always current: NSWorkspace's frontmostApplication is refreshed on
-the main run loop, which the CLI does not run, so it can be stale. Other
-platforms have no reader (`make_front_app` returns None): no target is
-recorded and keyboard lines go to whichever app has focus, as before.
+the main run loop, which the CLI does not run, so it can be stale.
+
+On Windows, keep the window handle and its owning process and thread IDs
+together. Two windows can share a process or even a thread. Reopening an
+app cannot restore a specific window, so Windows has no launch fallback.
+This checks the top-level window before dispatch. It cannot distinguish
+tabs or controls within that window or prevent later focus changes.
+
+Other platforms have no reader (make_front_app returns None).
 """
 
 from __future__ import annotations
 
+import ntpath
 import re
 import subprocess
 import sys
 import time
-from typing import Callable, Protocol
+from typing import Callable, NamedTuple, Protocol, TypeVar
 
 LSAPPINFO = "/usr/bin/lsappinfo"
 OPEN = "/usr/bin/open"
@@ -38,22 +46,35 @@ _PID = re.compile(r'"pid"\s*=\s*(\d+)')
 # string) is not passed on.
 _BUNDLE = re.compile(r'"CFBundleIdentifier"\s*=\s*"([A-Za-z0-9][A-Za-z0-9.\-]*)"')
 _NAME = re.compile(r'"LSDisplayName"\s*=\s*"(.*)"\s*$', re.M)
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+SW_RESTORE = 9
 
 
-class FrontApp(Protocol):
-    def front_pid(self) -> int | None:
-        """The frontmost app's process id, None if it cannot be read."""
+# The brain compares these values across confirmation and dispatch. A Windows
+# PID alone cannot distinguish two top-level windows owned by the same app.
+class WinTarget(NamedTuple):
+    hwnd: int
+    pid: int
+    tid: int
 
-    def activate(self, pid: int) -> bool:
-        """Ask for the app with this pid to come to the front."""
 
-    def open_app(self, pid: int) -> bool:
-        """Fallback: open the app with this pid by its bundle id."""
+Target = TypeVar("Target")
 
-    def bundle_id(self, pid: int) -> str | None:
+
+class FrontApp(Protocol[Target]):
+    def front_pid(self) -> Target | None:
+        """The frontmost target identity, or None if it cannot be read."""
+
+    def activate(self, pid: Target) -> bool:
+        """Ask for the recorded target to come to the front."""
+
+    def open_app(self, pid: Target) -> bool:
+        """Try the platform fallback, if supported."""
+
+    def bundle_id(self, pid: Target) -> str | None:
         """The app's bundle id, None if it cannot be read."""
 
-    def app_name(self, pid: int) -> str | None:
+    def app_name(self, pid: Target) -> str | None:
         """The app's display name, None if it cannot be read."""
 
 
@@ -113,17 +134,154 @@ class MacFrontApp:
         return done.returncode == 0
 
 
+class WinFrontApp:
+    """Windows frontmost-window reader and activator using Win32 APIs."""
+
+    def __init__(self, user32=None, kernel32=None):
+        self._user32 = user32
+        self._kernel32 = kernel32
+
+    def _bind(self):
+        """Delay Windows DLL access until use so offline factory tests are portable."""
+        if self._user32 is not None and self._kernel32 is not None:
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetForegroundWindow.restype = wintypes.HWND
+        u32.IsWindow.argtypes = [wintypes.HWND]
+        u32.IsWindow.restype = wintypes.BOOL
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.IsIconic.argtypes = [wintypes.HWND]
+        u32.IsIconic.restype = wintypes.BOOL
+        u32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u32.ShowWindow.restype = wintypes.BOOL
+        u32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        u32.SetForegroundWindow.restype = wintypes.BOOL
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u32.GetWindowTextW.restype = ctypes.c_int
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+
+        self._kernel32 = k32
+        self._user32 = u32
+
+    def _identity(self, hwnd: int | None) -> WinTarget | None:
+        if not hwnd:
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            self._bind()
+            if not self._user32.IsWindow(hwnd) or not self._user32.IsWindowVisible(hwnd):
+                return None
+            pid = wintypes.DWORD()
+            tid = self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            return WinTarget(int(hwnd), pid.value, int(tid)) if tid and pid.value else None
+        except Exception:
+            return None
+
+    def _valid(self, target: WinTarget) -> bool:
+        return isinstance(target, WinTarget) and self._identity(target.hwnd) == target
+
+    def front_pid(self) -> WinTarget | None:
+        """Return the complete window identity for the shared refocus checks."""
+        try:
+            self._bind()
+            hwnd = self._user32.GetForegroundWindow()
+            target = self._identity(hwnd)
+            return target if target and self._user32.GetForegroundWindow() == hwnd else None
+        except Exception:
+            return None
+
+    def activate(self, pid: WinTarget) -> bool:
+        if not self._valid(pid):
+            return False
+        try:
+            if self.front_pid() == pid:
+                return True
+            if self._user32.IsIconic(pid.hwnd):
+                if not self._valid(pid):
+                    return False
+                self._user32.ShowWindow(pid.hwnd, SW_RESTORE)
+            # Restoring a window can run application code. Check again before activation.
+            if not self._valid(pid):
+                return False
+            return self.front_pid() == pid or bool(self._user32.SetForegroundWindow(pid.hwnd))
+        except Exception:
+            return False
+
+    def open_app(self, pid: WinTarget) -> bool:
+        # A new instance cannot be the previously approved window.
+        return False
+
+    def bundle_id(self, pid: WinTarget) -> str | None:
+        if not self._valid(pid):
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            handle = self._kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.pid)
+            if not handle:
+                return None
+            try:
+                size = wintypes.DWORD(1024)
+                buf = ctypes.create_unicode_buffer(1024)
+                if not self._kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                    return None
+                stem = ntpath.splitext(ntpath.basename(buf.value))[0].lower()
+                clean = re.sub(r"[^a-z0-9._\-]", "", stem)
+                return f"windows.{clean}" if clean and self._valid(pid) else None
+            finally:
+                self._kernel32.CloseHandle(handle)
+        except Exception:
+            return None
+
+    def app_name(self, pid: WinTarget) -> str | None:
+        if not self._valid(pid):
+            return None
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(512)
+            self._user32.GetWindowTextW(pid.hwnd, buf, 512)
+            name = "".join(ch for ch in buf.value if ch.isprintable())[:60].strip()
+            return name if name and self._valid(pid) else None
+        except Exception:
+            return None
+
+
 def bring_to_front(
-    front: FrontApp,
-    pid: int,
+    front: FrontApp[Target],
+    pid: Target,
     timeout_s: float = REFOCUS_TIMEOUT_S,
     poll_s: float = REFOCUS_POLL_S,
     sleep: Callable[[float], None] = time.sleep,
 ) -> str | None:
-    """Bring `pid` to the front and wait until it is frontmost. Returns how it
-    got there ("already", "activate", "open") only once the frontmost app has
-    been read back as `pid`; None if it never was (activation declined or not
-    obeyed, and the `open -b` fallback did not bring it either)."""
+    """Return how the target came forward only after reading its identity back.
+
+    A successful activation request alone does not prove the target is in
+    front. Return None if neither activation nor the fallback is verified.
+    """
+    if pid is None:
+        return None
     if front.front_pid() == pid:
         return "already"
 
@@ -141,5 +299,9 @@ def bring_to_front(
     return None
 
 
-def make_front_app() -> FrontApp | None:
-    return MacFrontApp() if sys.platform == "darwin" else None
+def make_front_app() -> FrontApp[int] | FrontApp[WinTarget] | None:
+    if sys.platform == "darwin":
+        return MacFrontApp()
+    if sys.platform == "win32":
+        return WinFrontApp()
+    return None
