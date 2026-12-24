@@ -1363,6 +1363,13 @@ def cmd_replay(args) -> int:
             for line in (ev.get("text") or "").splitlines():
                 if line.strip():
                     emit(f"           | {line}")
+            tokens_in, tokens_out = ev.get("input_tokens"), ev.get("output_tokens")
+            if tokens_in is not None and tokens_out is not None:
+                thinking = ev.get("thinking_tokens")
+                emit(
+                    f"           tokens: {tokens_in} in, {tokens_out} out"
+                    + (f" ({thinking} thinking)" if thinking else "")
+                )
         elif kind == "timing":
             fields = {k: ev.get(k) for k in ActionTiming.__dataclass_fields__}
             timings.append(ActionTiming(**fields))
