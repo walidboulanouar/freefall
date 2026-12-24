@@ -217,6 +217,45 @@ def test_openai_dispatches_only_completed_function_calls():
     asyncio.run(run())
 
 
+def test_late_transcription_from_a_finished_item_does_not_replace_the_caption():  # public #2524
+    def item(item_id):
+        return dict(type="conversation.item.created", item=dict(id=item_id, role="user"))
+
+    def delta(item_id, text):
+        return dict(type="conversation.item.input_audio_transcription.delta", item_id=item_id, delta=text)
+
+    def final(item_id, text):
+        return dict(type="conversation.item.input_audio_transcription.completed", item_id=item_id, transcript=text)
+
+    messages = [
+        item("item_a"),
+        delta("item_a", "Old "),
+        final("item_a", "Old."),
+        item("item_b"),
+        delta("item_b", "New "),
+        # A's transcription lands late, after B already started.
+        delta("item_a", "stale"),
+        final("item_a", "Old. late"),
+        delta("item_b", "day"),
+        final("item_b", "New day"),
+    ]
+
+    async def run():
+        b = OpenAIRealtimeBackend(api_key="k")
+        b._ws = Mock(recv=AsyncMock(side_effect=map(json.dumps, messages)))
+        events = b.events()
+        return [await anext(events) for _ in range(5)]  # only the current item's events pass
+
+    seen = asyncio.run(run())
+    assert [(e.text, bool(e.final)) for e in seen] == [
+        ("Old ", False),  # A, while A is current
+        ("Old.", True),
+        ("New ", False),  # B takes over
+        ("day", False),  # A's late delta and final are dropped
+        ("New day", True),
+    ]
+
+
 def test_qwen_dispatches_on_arguments_done():
     b = QwenOmniBackend(api_key="k")
     call = dict(type="response.function_call_arguments.done", call_id="c1", name="say", arguments='{"text":"hi"}')
@@ -787,6 +826,10 @@ def test_grounder_follows_the_provider_coordinate_space():
     px = Stub("pixels", "click 500 500")
     assert asyncio.run(grounder(px).locate("Search", frame)) == (500, 500)
     assert "1000x800" in px.prompt
+    # public #2823: the prompt allows `click X Y` only - a scroll/move the
+    # model emitted anyway is not a located target.
+    for reply in ("scroll 500 600", "move 500 600", "say \"not found\""):
+        assert asyncio.run(grounder(Stub("pixels", reply)).locate("Search", frame)) is None
 
 
 def test_act_failed_ignores_words_inside_the_command():

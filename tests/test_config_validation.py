@@ -90,3 +90,29 @@ def test_valid_values_still_load(tmp_path):
         False,
         ["com.apple.Safari"],
     )
+
+
+def test_boolean_values_are_stripped_and_strict(tmp_path, monkeypatch):
+    """A typo must be a config error, not a silent 'off'; surrounding spaces
+    must not flip a setting (#1758)."""
+    from freefall.config import ConfigError, _coerce
+
+    assert _coerce(True, "1 ") is True
+    assert _coerce(True, " ON") is True
+    assert _coerce(False, "off") is False
+    for bad in ("enabled", "tru", "2", ""):
+        with pytest.raises(ConfigError):
+            _coerce(True, bad, env="FREEFALL_CONFIRMATIONS")
+
+
+def test_planner_is_provider_in_a_config_file(tmp_path):  # public #2760
+    from freefall.config import load_config
+
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('planner = "lmstudio:qwen4-35b-a3b-gsq-rco"\n', encoding="utf-8")
+    cfg = load_config(cfg_file)
+    assert cfg.provider == "lmstudio:qwen4-35b-a3b-gsq-rco"
+    assert "provider" in cfg.named
+    cfg_file.write_text('provider = "ollama:llama3"\nplanner = "lmstudio:qwen"\n', encoding="utf-8")
+    assert load_config(cfg_file).provider == "ollama:llama3"  # an explicit provider still wins
+

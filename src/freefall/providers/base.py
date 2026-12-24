@@ -115,7 +115,13 @@ def _network(e: BaseException) -> bool:
     # gate imports this module, and the parity fixture generators import the
     # gate with the standard library only.
     import httpx
+    import ssl
 
+    # ssl.SSLError too: a TLS-level failure can reach the brain without
+    # httpx wrapping it (public #2049), and before any line ran a retry is
+    # as safe as for a wrapped ReadError.
+    if isinstance(e, ssl.SSLError):
+        return True
     return isinstance(e, (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError))
 
 
@@ -142,6 +148,11 @@ def next_step(exc: BaseException) -> str | None:
         if status in BLIP_STATUS:
             return "Try again in a minute or pick another model."
         if _network(e):
+            text = str(e).lower()
+            if "localhost" in text or "127.0.0.1" in text or "[::1]" in text:
+                # The address is this machine: no proxy can fix a server that
+                # is not running (public #2712).
+                return "Nothing is listening on that local address: start your local model server (ollama serve, LM Studio, ...) and try again."
             return "Check your connection or proxy, then try again."
     return None
 

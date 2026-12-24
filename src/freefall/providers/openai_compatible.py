@@ -73,7 +73,18 @@ class OpenAICompatibleProvider:
         h = {"content-type": "application/json"}
         if self._key:
             h["authorization"] = f"Bearer {self._key}"
+        if "opencode.ai" in (self.base_url or ""):
+            # The OpenCode Go gateway refuses a request without a conversation
+            # id (public #2899): one stable id for this provider's lifetime.
+            h.setdefault("x-opencode-session", self._opencode_session())
         return h
+
+    def _opencode_session(self) -> str:
+        if not hasattr(self, "_session_id"):
+            import secrets
+
+            self._session_id = secrets.token_hex(16)
+        return self._session_id
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = build_payload(self.model, messages, images, max_tokens)

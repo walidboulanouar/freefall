@@ -182,10 +182,19 @@ def test_return_into_a_text_input_asks_whatever_the_score(monkeypatch, keys, fie
         el(1, "AXTextField", None, 0, 0, id="WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"),  # Safari
         el(1, "AXTextField", "Address and search bar", 0, 0),  # Chrome, Edge
         el(1, "field", "Address and search bar", 0, 0),  # Chrome on Windows
+        el(1, "field", "Barre d'adresse et de recherche", 0, 0),  # Chrome, French UI (public #2684)
         el(1, "AXTextField", None, 0, 0, id="urlbar-input"),  # Firefox
         el(1, "AXComboBox", None, 0, 0, placeholder="Search or enter address"),  # Firefox
     ],
-    ids=["search-field", "safari-id", "chrome-omnibox", "chrome-windows", "firefox-id", "firefox-placeholder"],
+    ids=[
+        "search-field",
+        "safari-id",
+        "chrome-omnibox",
+        "chrome-windows",
+        "firefox-id",
+        "firefox-placeholder",
+        "chrome-omnibox-fr",
+    ],
 )
 def test_return_in_a_search_or_address_field_takes_the_score(monkeypatch, field):
     assert not return_may_send(field)

@@ -137,6 +137,15 @@ def test_next_steps_by_cause():
     assert next_step(ProviderError("x", status=403)).startswith("Re-enter the key")
     assert next_step(ProviderError("x", status=429)) == "Wait a minute or pick another model."
     assert next_step(ProviderError("HTTP 500 from x: boom")) == "Try again in a minute or pick another model."
+    import httpx
+
+    # public #2712: a refused loopback connection is a stopped local server,
+    # not a proxy problem.
+    dead_local = next_step(httpx.ConnectError("All connection attempts failed (localhost)"))
+    assert "local model server" in dead_local and "proxy" not in dead_local
+    assert next_step(httpx.ConnectError("All connection attempts failed")) == (
+        "Check your connection or proxy, then try again."
+    )
     assert next_step(httpx.ConnectTimeout("slow", request=REQ)) == "Check your connection or proxy, then try again."
     wrapped = ProviderError("stream failed")
     wrapped.__cause__ = httpx.ReadError("reset", request=REQ)
@@ -153,7 +162,7 @@ def test_http_errors_carry_the_status_and_retry_after():
         _http._clients.clear()
         loop = asyncio.get_running_loop()
         c = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        _http._clients["https://api.example.com"] = (loop, c)
+        _http._clients[("https://api.example.com", _http._proxy_route("https://api.example.com"))] = (loop, c)
         try:
             with pytest.raises(ProviderError) as streamed:
                 async for _ in _http.sse_json("https://api.example.com/v1/chat", headers={}, payload={}):
@@ -182,3 +191,47 @@ def test_the_turn_planned_again_still_gets_the_feedback_of_the_turn_before():
     assert said in failed, "turn 2 is told what went wrong in turn 1"
     assert said in retried, "and so is the same turn planned again"
     assert turn_of(provider.calls[1]) == turn_of(provider.calls[2])
+
+
+def test_a_raw_ssl_error_is_a_blip_too():
+    """httpx wraps most TLS failures, but a raw ssl.SSLError can reach the
+    brain unwrapped (public #2049): it must retry like the wrapped form."""
+    import ssl
+
+    from freefall.providers.base import BLIP_WAIT_S, blip_delay
+
+    raw = ssl.SSLError(1, "[SSL: SSLV3_ALERT_BAD_RECORD_MAC] ssl/tls alert bad record mac (_ssl.c:2660)")
+    assert blip_delay(raw) == BLIP_WAIT_S
+    # The same error wrapped by httpx already retried; both forms agree.
+    wrapped = httpx.ReadError("x")
+    wrapped.__cause__ = raw
+    assert blip_delay(wrapped) == BLIP_WAIT_S
+    # Still not every OSError: a programming error must not be retried.
+    assert blip_delay(ValueError("nope")) is None
+
+
+def test_a_2xx_non_json_reply_is_a_provider_error_not_a_decode_error():
+    """A captive portal answering 200 with HTML must surface as
+    ProviderError like every other provider failure (public #2073)."""
+    import pytest
+
+    from freefall.providers import _http
+    from freefall.providers.base import ProviderError
+
+    def handler(request):
+        return httpx.Response(200, text="<html>login please</html>")
+
+    async def run():
+        _http._clients.clear()
+        loop = asyncio.get_running_loop()
+        c = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        _http._clients[("https://portal.example", _http._proxy_route("https://portal.example"))] = (loop, c)
+        try:
+            with pytest.raises(ProviderError) as exc:
+                await _http.post_json("https://portal.example/v1/chat", headers={}, payload={})
+            assert "not JSON" in str(exc.value), exc.value
+        finally:
+            await c.aclose()
+            _http._clients.clear()
+
+    asyncio.run(run())

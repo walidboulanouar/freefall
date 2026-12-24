@@ -313,6 +313,14 @@ def parse(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds,
         or _quoted(first)
         or (verb == "erase" and first.startswith("@"))
     )
+    if verb == "answer" and toks and _number(first) is not None:
+        nxt = toks[1] if len(toks) > 1 else ""
+        if _number(nxt) is None and not _quoted(nxt):
+            # A leading number is a place only when Y or quoted text follows;
+            # alone or before a word it is the answer's text (#2968:
+            # `answer 42`, `answer 3 emails are unread`).
+            body = rest.lstrip(":").strip().replace('"', '\\"')
+            toks, starts = ['"' + body + '"'], True
     if verb == "answer" and toks and not starts and not prose_ok:
         # `answer The menu is at the top` (lowercase verb): the rest is the text.
         body = rest.lstrip(":").strip().replace('"', '\\"')
@@ -547,6 +555,39 @@ def text_of(cmd) -> str:
 
 
 # ------------------------------------------------------------------ limits
+def _region(args) -> tuple[int, int, int, int] | None:
+    """The drawing's box as (x0, y0, x1, y1) for any shape that has one, or
+    None when it has no extent to record (text without a size)."""
+    try:
+        x, y = int(args["x"]), int(args["y"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if "r" in args:  # circle X Y R
+        try:
+            r = int(args["r"])
+        except (TypeError, ValueError):
+            return None
+        return (x - r, y - r, x + r, y + r)
+    if {"x2", "y2"} <= args.keys():  # line and arrow: two corners
+        try:
+            x2, y2 = int(args["x2"]), int(args["y2"])
+        except (TypeError, ValueError):
+            return None
+        return (min(x, x2), min(y, y2), max(x, x2), max(y, y2))
+    if {"w", "h"} <= args.keys():
+        try:
+            w, h = int(args["w"]), int(args["h"])
+        except (TypeError, ValueError):
+            return None
+        return (min(x, x + w), min(y, y + h), max(x, x + w), max(y, y + h))
+    return None
+
+
+def _touches(a, b) -> bool:
+    """Two boxes that share any pixel, edges included."""
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
 @dataclass
 class DrawBudget:
     """What the brain lets a model draw, before any line reaches the client.
@@ -568,6 +609,11 @@ class DrawBudget:
     turn_answers: int = 0
     kept: set[str] = field(default_factory=set)
     kept_anonymous: int = 0
+    # Where each kept drawing sits, so `erase X Y W H` can free the ones the
+    # region touches - named or not, like the client's store.erase(touching:)
+    # (public #2717). None: the shape has no place to record.
+    kept_regions: dict[str, tuple[int, int, int, int] | None] = field(default_factory=dict)
+    anon_regions: list[tuple[int, int, int, int] | None] = field(default_factory=list)
 
     def new_turn(self) -> None:
         self.turn_count = 0
@@ -579,10 +625,30 @@ class DrawBudget:
         if verb == "clear":
             self.kept.clear()
             self.kept_anonymous = 0
+            self.kept_regions.clear()
+            self.anon_regions.clear()
             return None
         if verb == "erase":
             if "id" in cmd.args:
                 self.kept.discard(cmd.args["id"])
+                self.kept_regions.pop(cmd.args["id"], None)
+            elif {"x", "y", "w", "h"} <= cmd.args.keys():
+                # A region erase frees every kept drawing the region touches,
+                # named or not (the Mac client does the same on its side).
+                region = _region(cmd.args)
+                if region is not None:
+                    keep_n, keep_r = [], []
+                    for name in self.kept:
+                        box = self.kept_regions.get(name)
+                        if box is not None and _touches(box, region):
+                            continue  # erased by the region
+                        keep_n.append(name)
+                        keep_r.append((name, box))
+                    self.kept = set(keep_n)
+                    self.kept_regions = dict(keep_r)
+                    kept = [b for b in self.anon_regions if b is None or not _touches(b, region)]
+                    self.anon_regions = kept
+                    self.kept_anonymous = len(kept)
             return None
         self.times = [t for t in self.times if now - t < self.window_s]
         if self.turn_count >= self.per_turn:
@@ -597,10 +663,13 @@ class DrawBudget:
                 return f"at most {self.max_kept} kept drawings; erase or clear first"
             if name:
                 self.kept.add(name)
+                self.kept_regions[name] = _region(cmd.args)
             else:
                 self.kept_anonymous += 1
+                self.anon_regions.append(_region(cmd.args))
         elif cmd.args.get("id"):
             self.kept.discard(cmd.args["id"])  # redrawn without keep: it fades now
+            self.kept_regions.pop(cmd.args["id"], None)
         self.turn_count += 1
         self.turn_answers += verb == "answer"
         self.times.append(now)

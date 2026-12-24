@@ -370,6 +370,16 @@ pub fn parse(
             || r.elem.is_full(&first)
             || quoted(&first)
             || (verb == "erase" && first.starts_with('@')));
+    if verb == "answer" && !toks.is_empty() && number(&first).is_some() {
+        let nxt = toks.get(1).cloned().unwrap_or_default();
+        if number(&nxt).is_none() && !quoted(&nxt) {
+            // A leading number is a place only when Y or quoted text follows;
+            // alone or before a word it is the answer's text (#2968).
+            let body = strip(rest.trim_start_matches(':')).replace('"', "\\"");
+            toks = vec![format!("\"{body}\"")];
+            starts = true;
+        }
+    }
     if verb == "answer" && !toks.is_empty() && !starts && !prose_ok {
         // `answer The menu is at the top` (lowercase verb): the rest is the text.
         let body = strip(rest.trim_start_matches(':')).replace('"', "\\\"");

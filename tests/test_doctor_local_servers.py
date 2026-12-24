@@ -74,3 +74,100 @@ def test_local_servers_sends_bearer_auth_when_ollama_api_key_is_set(monkeypatch)
     assert seen_headers[11434] == f"Bearer {token}"
     assert seen_headers[1234] is None and seen_headers[8000] is None
     assert status_with_key["ollama"] == f"reachable at {cfg.base_url('ollama')} (1 models)"
+
+
+def test_probe_maps_localhost_to_ipv4_and_reads_big_lists(monkeypatch):
+    """`localhost` probes go to 127.0.0.1 (Windows ::1 delay) and the read
+    budget is larger than the old flat 0.5 s (#1838)."""
+    import asyncio
+
+    from freefall import cli
+    from freefall.config import Config
+
+    seen = []
+
+    class Resp:
+        status_code = 200
+
+        @property
+        def text(self):
+            return '{"data": [{"id": "m"}]}'
+
+        def json(self):
+            return {"data": [{"id": "m"}]}
+
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            seen.append(kw.get("timeout"))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, headers=None):
+            seen.append(url)
+            return Resp()
+
+    monkeypatch.setattr(cli, "_is_loopback", lambda h: True)
+    import freefall.cli as c
+
+    real_httpx = __import__("httpx")
+    monkeypatch.setattr(real_httpx, "AsyncClient", FakeClient)
+    cfg = Config(provider="ollama:m")
+    monkeypatch.setattr(cfg, "base_url", lambda v: "http://localhost:11434/v1")
+    out = asyncio.run(cli._local_servers(cfg))
+    assert out and out[0][1].startswith("reachable"), out
+    assert any("127.0.0.1:11434" in u for u in seen if isinstance(u, str)), seen
+    timeouts = [t for t in seen if not isinstance(t, str)]
+    assert timeouts and getattr(timeouts[0], "read", None) == 5.0, timeouts
+
+
+def test_local_servers_probe_the_openai_compatible_server():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"object": "list", "data": [{"id": "m"}]})
+
+    cfg = Config()
+    status = dict(asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handler))))
+    assert status["openai-compatible"].startswith(f"reachable at {cfg.base_url('openai-compatible')}")
+
+
+def test_doctor_does_not_demand_a_key_for_a_keyless_local_server():
+    from freefall.cli import _ping_specs, doctor_fixes
+
+    cfg = Config(provider="openai-compatible:qwen", decider="local")
+    fixes = doctor_fixes([], set(), set(), cfg)
+    assert len(fixes) == 1
+    assert "no API key" in fixes[0] and "OpenAI-compatible" in fixes[0]
+    assert "No model is reachable" not in fixes[0]
+    # The keyless selected model is reached: its base URL is the probe.
+    assert _ping_specs(cfg) == ["openai-compatible:qwen"]
+
+
+def test_agent_clis_heading_names_the_machine_it_runs_on(monkeypatch):  # public #2893
+    from freefall import cli
+
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    assert "on this Mac" in cli._agent_clis_heading()
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    assert "on this computer" in cli._agent_clis_heading()
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    assert "on this computer" in cli._agent_clis_heading()
+
+
+def test_interpreter_line_names_the_windows_msi_layout(tmp_path):  # public #2590
+    from freefall.cli import interpreter_line
+
+    prefix = tmp_path / "brain" / "python"
+    prefix.mkdir(parents=True)
+    (tmp_path / "freefall-brain.cmd").write_text("@echo off\n")
+    exe = prefix / "python.exe"
+    exe.write_text("")
+    line = interpreter_line(str(exe), str(prefix), str(prefix))
+    assert "not bundled" not in line and "bundled in Freefall" in line
+    # Without the MSI markers it is still an ordinary Python.
+    plain = tmp_path / "other" / "python"
+    plain.mkdir(parents=True)
+    assert "not bundled" in interpreter_line(str(plain / "python"), str(plain), str(plain))
+

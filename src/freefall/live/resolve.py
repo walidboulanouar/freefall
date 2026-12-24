@@ -243,7 +243,10 @@ class ProviderGrounder:
                 p = grid_to_frame(p, frame.width, frame.height) if isinstance(p, Command) else p
             else:
                 p = parse_line(line, width=frame.width, height=frame.height)
-            if isinstance(p, Command) and p.verb in POINTER and "x" in p.args:
+            # The prompt allows exactly `click X Y` (or "not found"): a
+            # scroll/move line the model emitted anyway is not a located
+            # target and must not send a click to its coordinates (public #2823).
+            if isinstance(p, Command) and p.verb == "click" and "x" in p.args:
                 return int(p.args["x"]), int(p.args["y"])
         return None
 

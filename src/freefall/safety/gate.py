@@ -197,6 +197,9 @@ _REMOTE_SCRIPT = (
 )
 DENY_TEXT = re.compile(
     r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
+    # Destructive without deleting: a recursive lockout, a file emptied in
+    # place, and moving the root tree away (public #2738).
+    r"\bchmod\s++-[^\s|;&]++\s++000\b|\btruncate\s++-s\s*+0\b|\bmv\s++/\s|"
     rf"{_REMOTE_SCRIPT}|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I | re.M,
 )
@@ -1458,7 +1461,27 @@ SINGLE_LINE_ROLES = {"AXTextField", "AXSearchField", "AXComboBox", "field", "com
 # fields): Safari's and Firefox's identifiers, the Chromium browsers' name,
 # and Firefox's placeholder. Compared lowercase.
 ADDRESS_BAR_IDS = frozenset({"web_browser_address_and_search_field", "urlbar-input"})
-ADDRESS_BAR_NAMES = frozenset({"address and search bar", "search or enter address"})
+# Chromium translates these two strings with the browser UI; the omnibox has
+# no stable identifier in the AX tree, so the localised names are matched
+# exactly (French verified in #2684; the rest are Chromium's own translations).
+ADDRESS_BAR_NAMES = frozenset(
+    {
+        "address and search bar",
+        "search or enter address",
+        "barre d'adresse et de recherche",
+        "rechercher ou saisir une adresse",
+        "adress- und suchleiste",
+        "adresse oder suchbegriff eingeben",
+        "barra de direcciones y búsqueda",
+        "buscar o escribir una dirección",
+        "barra degli indirizzi e di ricerca",
+        "cerca o inserisci un indirizzo",
+        "barra de endereços e pesquisa",
+        "pesquisar ou digitar um endereço",
+        "adres- en zoekbalk",
+        "zoeken of een adres invoeren",
+    }
+)
 
 
 def presses_return(cmd: Command) -> bool:
@@ -1790,6 +1813,26 @@ _SENSITIVE_OTHER = (
     "소유자|명의|복구|시드|문구|비밀"
 )
 SENSITIVE_FIELD = re.compile(rf"{_SENSITIVE_LATIN}|{_SENSITIVE_OTHER}|\b(pin|key|keys|id|ids|dob|otp)\b")
+# The credentials class the confirmation floor promises (its own comment;
+# public #2290). Narrower than SENSITIVE_FIELD on purpose: that list
+# withholds the fast path, where a false match only costs one decider call,
+# while a false match here costs the user a prompt — so `Card number`,
+# `CVV` and `Seed phrase` ask, but `postcard` and `Postal code` stay quiet
+# (the floor's benign-name tests pin that line). Word-boundary anchored, so
+# a stem cannot match inside a longer word.
+_FLOOR_LATIN = (
+    # card and its security code, bank identifiers
+    "card|karte|karten|carte|tarjeta|cartão|cartao|carta|kaart|karta|karty|kart|kartu|thẻ|"
+    "cvv|cvc|csc|cvn|cid|cryptogramme|prüfziffer|pruefziffer|iban|swift|routing|sort code|blz|"
+    # one-time codes, PINs, shared secrets
+    "otp|token|secret|geheim|segredo|secreto|privat|privé|privad|"
+    # wallet recovery material
+    "seed|mnemonic|phrase|recovery|recover|recuper|récupér|wiederherst|herstel|odzysk"
+    # Card expiry is not here: typing a date into a "Valid until" field is
+    # not a payment (upstream main allows it; payment actions ask)
+)
+SENSITIVE_FLOOR = re.compile(rf"\b(?:{_FLOOR_LATIN})\b", re.IGNORECASE)
+
 # Actions that ask every time, even with confirmations off (the Freefall
 # lead's rule): entering credentials, signing, and paying. Matched on every
 # `readings()` copy of the names of what the action lands on (the element,
@@ -2215,8 +2258,6 @@ def _goes_on_after_leaving(text: str) -> bool:
     gate cannot name."""
     i = leaves_field_at(text)
     return i >= 0 and any(ch in LINE_BREAKS or unicodedata.category(ch) != "Cc" for ch in text[i + 1 :])
-
-
 # Scripts of the languages the word lists cover. A name in any other script
 # (Greek, Thai, Hebrew ...) is not understood, so it takes the normal path.
 _KNOWN_SCRIPTS = ("LATIN", "CYRILLIC", "ARABIC", "DEVANAGARI", "CJK", "HIRAGANA", "KATAKANA", "HANGUL")
@@ -2501,17 +2542,28 @@ class SafetyGate:
     def floor(cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
         """Why the action asks whatever the score, or "". A target whose own
         names are a risky word (button "Delete selected", an icon button with
-        help "Move to Trash", a Submit button); or a button in a dialog whose
+        help "Move to Trash", a Submit button); or names that take
+        credentials (Card number, CVV, Seed phrase — the floor's own comment
+        always promised credentials, public #2290; the narrow SENSITIVE_FLOOR
+        list, so `Postal code` stays quiet); or a button in a dialog whose
         title or text is risky (OK under "Delete Report 12?"), unless the
         button backs out (Cancel, No)."""
-        if under and risky(under):
+        # Clicking into a card or credential field only focuses it (the
+        # typing and Return after it ask) - the same rule always_ask uses,
+        # so a click on "Card number" stays quiet like main's.
+        focus_only = cmd.verb in ("click", "double", "el_press")
+
+        def sensitive(text: str) -> bool:
+            return not focus_only and bool(SENSITIVE_FLOOR.search(text))
+
+        if under and (risky(under) or sensitive(under)):
             return f"target is {under}"
         for el in SafetyGate._elements(cmd, targets):
             names = element_names(el)
-            if any(risky(n) for n in names):
+            if any(risky(n) or sensitive(n) for n in names):
                 return f"target is {element_describe(el)}"
             dialog = element_dialog(el)
-            if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):
+            if dialog and (risky(dialog) or sensitive(dialog)) and not BACKS_OUT.match(element_name(el)):
                 return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
         return ""
 

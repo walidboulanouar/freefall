@@ -292,6 +292,50 @@ def test_a_drawing_with_an_answer_answers_a_question():
     assert result.status == "done"
 
 
+# Mail does not send on Return (#2989).
+
+
+def test_the_first_send_in_mail_is_not_a_repeat():
+    """Typing a body with line breaks in Mail records nothing, so the real
+    Send click is the first send and nothing asks (#2989's repro)."""
+    brain, _, asked, _ = _brain(['type "Hi Sam,\n\nIt works."\n', "click 100 100\n"], max_turns=2)
+    brain.frontmost_app = lambda: "Mail"
+    brain._focused = lambda: [{"role": "AXTextArea", "title": "Message body"}]
+    brain._hit = lambda x, y: {"role": "AXButton", "title": "Send"}
+    asyncio.run(brain.run("email Sam that it works"))
+    assert asked == []
+
+
+def test_the_second_send_combo_in_mail_asks():
+    """Cmd+Shift+D sends in Mail even with confirmations off, so the second
+    one is the repeat that must ask (#2989)."""
+    brain, _, asked, _ = _brain(["press cmd+shift+d\n", 'type "again"\npress cmd+shift+d\n'], max_turns=2)
+    brain.frontmost_app = lambda: "Mail"
+    brain._focused = lambda: [{"role": "AXTextArea", "title": "Message body"}]
+    asyncio.run(brain.run("email Sam that it works"))
+    assert len(asked) == 1 and "sends again" in asked[0][1]
+
+
+def test_return_in_a_mail_app_writes_a_line_and_sends_nothing():
+    """Two line breaks in Mail are two line breaks, not two messages: with
+    confirmations off nothing asks and nothing stops."""
+    brain, _, asked, _ = _brain(['type "one\ntwo"\n', 'type "three\nfour"\n'], max_turns=2)
+    brain.frontmost_app = lambda: "Mail"
+    brain._focused = lambda: [{"role": "AXTextArea", "title": "Message body"}]
+    asyncio.run(brain.run("email Sam that it works"))
+    assert asked == []
+
+
+def test_return_in_a_browsers_email_body_by_whole_name_sends_nothing():
+    """Gmail in a browser: the field is named 'Message Body', so a line
+    break there is a line break; a Send click is still a send."""
+    brain, _, asked, _ = _brain(['type "Hi\nSam"\n', 'type "again\nnow"\n'], max_turns=2)
+    brain.frontmost_app = lambda: "Google Chrome"
+    brain._focused = lambda: [{"role": "AXTextArea", "title": "Message Body"}]
+    asyncio.run(brain.run("email Sam that it works"))
+    assert asked == []
+
+
 # Found in review.
 
 

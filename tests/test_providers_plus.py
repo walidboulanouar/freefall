@@ -531,3 +531,24 @@ def test_a_cloned_repo_config_cannot_set_reasoning_effort(tmp_path, monkeypatch,
     assert config.load_config(repo / "freefall.toml").reasoning_effort == "high"
     monkeypatch.setenv("FREEFALL_REASONING_EFFORT", "none")
     assert config.load_config().reasoning_effort == "none"
+
+
+def test_vercel_closes_the_stream_when_an_instream_error_raises(monkeypatch, server):  # public #2798
+    import freefall.providers.vercel as vercel_mod
+
+    real = vercel_mod.sse_json
+    holder = {}
+
+    def spy(*a, **k):
+        gen = real(*a, **k)
+        holder["gen"] = gen
+        return gen
+
+    monkeypatch.setattr(vercel_mod, "sse_json", spy)
+    server.routes[("POST", "/v1/chat/completions")] = lambda body: sse({"error": {"message": "bad key", "type": "auth"}})
+    p = get_provider("vercel:a/b", vercel_cfg(monkeypatch, server))
+    with pytest.raises(ProviderError):
+        collect(p)
+    # The generator is closed, so its streaming response and socket are
+    # released before the error reaches the caller.
+    assert holder["gen"].ag_frame is None

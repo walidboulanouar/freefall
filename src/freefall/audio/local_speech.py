@@ -312,6 +312,17 @@ def install(
                         resp.raise_for_status()
                         if ok := save(resp.iter_bytes(CHUNK)):
                             break
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:
+                    # The pinned revision vanished upstream (the model repo was
+                    # re-uploaded): that is not a connectivity problem (#1720).
+                    raise LocalSpeechError(
+                        "Download failed: this model's files moved upstream (the pinned "
+                        "revision is gone). Try a later Freefall release."
+                    ) from exc
+                raise LocalSpeechError(
+                    f"Download failed ({type(exc).__name__}). Check your connection and try again."
+                ) from exc
             except httpx.HTTPError as exc:
                 raise LocalSpeechError(
                     f"Download failed ({type(exc).__name__}). Check your connection and try again."

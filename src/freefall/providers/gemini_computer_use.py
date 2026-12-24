@@ -236,16 +236,29 @@ def action_to_lines(
             if pt is None:
                 pt = denormalize_point(500, 500, width, height)
         direction = str(data.get("direction", "down")).strip().lower()
+        in_pixels = "magnitude_in_pixels" in data
         raw_mag = data.get("magnitude_in_pixels", data.get("magnitude", DEFAULT_SCROLL_MAGNITUDE))
+
+        def magnitude(axis: int) -> int:
+            # `magnitude_in_pixels` is a pixel count — measured values pass
+            # 999, which the 0-999 grid would clamp (public #2251) — while
+            # `magnitude` is the grid. Chrome clamps a scroll to its
+            # viewport, so clamp a pixel count to the axis too.
+            if in_pixels:
+                if isinstance(raw_mag, bool) or not isinstance(raw_mag, (int, float)) or not math.isfinite(raw_mag):
+                    raise ValueError(f"invalid scroll magnitude: {raw_mag!r}")
+                return max(1, min(axis, int(round(abs(float(raw_mag))))))
+            return denormalize_magnitude(raw_mag, axis)
+
         try:
             if direction == "down":
-                dx, dy = 0, denormalize_magnitude(raw_mag, height)
+                dx, dy = 0, magnitude(height)
             elif direction == "up":
-                dx, dy = 0, -denormalize_magnitude(raw_mag, height)
+                dx, dy = 0, -magnitude(height)
             elif direction == "right":
-                dx, dy = denormalize_magnitude(raw_mag, width), 0
+                dx, dy = magnitude(width), 0
             elif direction == "left":
-                dx, dy = -denormalize_magnitude(raw_mag, width), 0
+                dx, dy = -magnitude(width), 0
             else:
                 return [_unsupported_say(action, data, f"unknown scroll direction {direction!r}")]
         except ValueError as exc:
@@ -333,6 +346,15 @@ def action_to_lines(
         lines.append(f"hold mouse {button}" if action == "mouse_down" else "release mouse")
         return lines
 
+    # The native `open` command covers both: an app by name, a URL as given
+    # (public #2901). Quoted, so a name with spaces stays one argument.
+    if action == "open_app" and isinstance(data.get("app_name"), str):
+        name = data["app_name"].replace('"', '\\"')
+        return [f'open "{name}"']
+    if action == "navigate" and isinstance(data.get("url"), str):
+        url = data["url"].replace('"', '\\"')
+        return [f'open "{url}"']
+
     # Known Gemini actions without a direct command grammar equivalent, plus any unknown action:
     # always produce a `say` line so nothing is silently dropped.
     detail_parts: list[str] = []
@@ -340,10 +362,6 @@ def action_to_lines(
         pt = _extract_xy(data, width, height)
         if pt is not None:
             detail_parts.append(f"at ({pt[0]}, {pt[1]})")
-    elif action == "navigate" and isinstance(data.get("url"), str):
-        detail_parts.append(f"url={data['url']}")
-    elif action == "open_app" and isinstance(data.get("app_name"), str):
-        detail_parts.append(f"app={data['app_name']}")
     return [_unsupported_say(action or "unknown", data, ", ".join(detail_parts))]
 
 
@@ -544,7 +562,7 @@ class GeminiComputerUseProvider:
                                         yielded = True
                                         yield pending
             except ProviderError as exc:
-                if not yielded and _drop_thinking_for_retry(payload, exc):
+                if not yielded and _drop_thinking_for_retry(payload, exc, max_tokens):
                     retried = True
                     self.timing = StreamTiming()
                     continue

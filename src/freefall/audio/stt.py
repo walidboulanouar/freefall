@@ -185,6 +185,15 @@ class GeminiTranscription:
         if self.key_missing:
             raise MissingSTTKey(self.name)
         audio_b64 = base64.b64encode(pcm_to_wav(pcm, rate)).decode("ascii")
+        # Gemini Flash models think by default and count thinking against
+        # maxOutputTokens: with a flat 256 the transcript can be all thought
+        # and no text (public #2902).
+        from ..providers.gemini import default_thinking, output_budget
+
+        thinking = default_thinking(self.model)
+        generation: dict = {"temperature": 0.0, "maxOutputTokens": output_budget(256, thinking)}
+        if thinking:
+            generation["thinkingConfig"] = thinking
         payload = {
             "contents": [
                 {
@@ -195,7 +204,7 @@ class GeminiTranscription:
                     ],
                 }
             ],
-            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 256},
+            "generationConfig": generation,
         }
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(

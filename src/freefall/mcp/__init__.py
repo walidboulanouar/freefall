@@ -5,7 +5,7 @@ import hmac
 import json
 import os
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Literal
 
@@ -53,6 +53,11 @@ class Decision(BaseModel):
     levels: int | None = Field(None, ge=2, le=10)
 
 
+# Read-only control queries get a response deadline; see Bridge.call (#837).
+QUERY_OPS = frozenset({"observe", "tasks", "task_status"})
+QUERY_DEADLINE = 10.0
+
+
 class Bridge:
     def __init__(self):
         self.local = None
@@ -94,9 +99,19 @@ class Bridge:
             if token is not None:
                 request["token"] = token
             try:
-                writer.write(json.dumps(request).encode() + b"\n")
-                await writer.drain()
-                response = json.loads(await reader.readline())
+                # A query gets one deadline covering drain and response read:
+                # an open-but-silent brain connection must not hang MCP forever
+                # (#837). act/run_task/decide keep their own (longer, by design)
+                # waits: a 60 s confirmation must not be cut off here.
+                budget = asyncio.timeout(QUERY_DEADLINE) if op in QUERY_OPS else nullcontext()
+                async with budget:
+                    writer.write(json.dumps(request).encode() + b"\n")
+                    await writer.drain()
+                    response = json.loads(await reader.readline())
+            except TimeoutError:
+                # No retry and no local fallback after a connected timeout: the
+                # request may have reached the brain, its outcome is unknown.
+                raise ValueError("Brain control query timed out") from None
             finally:
                 writer.close()
             if token is not None and response.get("error") == "unauthorized":
@@ -104,7 +119,12 @@ class Bridge:
             if "error" in response:
                 raise ValueError(response["error"])
             if "value" in response:
-                await self.close()
+                # The app answered, so it owns new calls now - but a local
+                # job still running (an MCP dry run, public #2630) must run to
+                # completion: closing the session would stop it and its
+                # caller would never see the outcome.
+                if self.local is None or not self.local.turn_busy():
+                    await self.close()
                 return response["value"]
         if not self.local:
             self.local = Session(load_config())

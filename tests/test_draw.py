@@ -99,6 +99,23 @@ def test_element_shapes_need_the_turn_table():
     assert "no element table" in parse_line("box #1", elements=None).reason
 
 
+def test_answer_with_a_leading_number_is_text_unless_a_place_follows():
+    """A lone leading number is the answer itself, not a place: counts,
+    prices and times are common answers (#2968). A place still needs Y or
+    quoted text after the X."""
+    for line, text in [
+        ("answer 42", "42"),
+        ("answer 3 emails are unread", "3 emails are unread"),
+        ("answer 2 of the 3 files are open", "2 of the 3 files are open"),
+    ]:
+        p = parse_line(line)
+        assert p.verb == "answer" and p.args["text"] == text, (line, p)
+    placed = parse_line('answer 10 20 "Here"')
+    assert (placed.args["x"], placed.args["y"], placed.args["text"]) == (10, 20, "Here")
+    for line in ["answer 10 20", 'answer 10 "Here"']:
+        assert isinstance(parse_line(line), Rejected), line
+
+
 def test_lines_are_checked():
     for line, why in [
         ("box 100 90 50 20", "runs outside screenshot"),
@@ -452,3 +469,19 @@ def test_bad_draw_events_are_refused(bad):
                 s.draw_event(bad)
 
     asyncio.run(run())
+
+
+def test_region_erase_frees_the_kept_drawings_it_touches():  # public #2717
+    b = draw.DrawBudget(max_kept=4)
+    assert b.check(cmd("box 5 5 20 20 @a keep"), 0) is None
+    assert b.check(cmd("box 100 70 10 10 keep"), 0) is None  # anonymous, far away
+    assert b.check(cmd("box 90 5 10 10 @c keep"), 0) is None
+    assert b.check(cmd("circle 10 10 8 keep"), 0) is None  # anonymous, inside @a
+    assert "kept" in b.check(cmd("box 40 40 10 10 @d keep"), 0)  # all four slots taken
+    assert b.check(cmd("erase 0 0 30 30"), 0) is None  # touches @a and the circle
+    assert b.kept == {"c"} and b.kept_anonymous == 1  # the far ones survive
+    assert b.check(cmd("box 40 40 10 10 @d keep"), 0) is None  # room again
+    assert b.check(cmd("erase @c"), 0) is None  # by id, as before
+    assert b.kept == {"d"} and b.kept_anonymous == 1
+    assert b.check(cmd("clear"), 0) is None
+    assert not b.kept and b.kept_anonymous == 0 and not b.anon_regions

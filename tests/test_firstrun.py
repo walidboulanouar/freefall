@@ -238,6 +238,10 @@ def test_serve_parser_accepts_provider_flags():
 
 def test_serve_treats_off_and_none_pointer_as_disabled(monkeypatch, capsys):
     async def fake_serve(*args, **kwargs):
+        # A real serve prints "brain listening" from the bind callback
+        # (#1048); the stand-in fires it the same way.
+        if (on_listening := kwargs.get("on_listening")) is not None:
+            on_listening()
         return None
 
     monkeypatch.setattr("freefall.server.serve", fake_serve)
@@ -372,7 +376,50 @@ def test_serve_explains_a_busy_port_on_any_platform(monkeypatch, capsys):
 
     monkeypatch.setattr(server, "serve", busy)
     assert main(["serve", "--port", "8799", "--provider", "fake:demo"]) == 2
-    assert "port 8799 is already in use" in capsys.readouterr().err
+    out = capsys.readouterr()
+    assert "port 8799 is already in use" in out.err
+    # The "listening" line comes from the bound socket now, so a busy port
+    # never claims it (#1048).
+    assert "brain listening" not in out.out
+
+
+def test_serve_signals_listening_only_after_the_socket_is_bound(tmp_path, monkeypatch):
+    """on_listening fires after a successful bind and never for a busy port
+    (#1048): the CLI's only 'brain listening' claim is the true one."""
+    import asyncio
+    import socket
+
+    import freefall.server as server
+    from freefall.config import Config
+
+    monkeypatch.setattr(server, "socket_path", lambda port: tmp_path / f"endpoint-{port}")
+
+    async def run():
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        probe.listen(1)
+        busy_port = probe.getsockname()[1]
+        called = []
+        try:
+            with pytest.raises(OSError):
+                await server.serve("127.0.0.1", busy_port, Config(), on_listening=lambda: called.append(busy_port))
+            assert called == []
+        finally:
+            probe.close()
+
+        task = asyncio.create_task(
+            server.serve("127.0.0.1", 0, Config(), on_listening=lambda: called.append("bound"))
+        )
+        try:
+            async with asyncio.timeout(5):
+                while not called:
+                    await asyncio.sleep(0.01)
+            assert called == ["bound"]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
 
 
 def test_cli_refuses_live_with_scripted_model(capsys):
@@ -408,3 +455,17 @@ def test_voice_that_stays_on_this_mac_is_never_moved_to_deepseek(monkeypatch):
     cfg = Config(provider="deepseek:deepseek-flash", decider="local")
     serve_notes(cfg)
     assert cfg.stt == "off"  # nor OpenAI without its key (public #1250)
+
+
+def test_serve_uses_gemini_for_voice_and_the_checker_when_gemini_is_the_planner(monkeypatch):  # public #2900
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    cfg = Config(provider="gemini:gemini-3.1-flash-lite", decider="openai:gpt-6-luna")
+    notes = serve_notes(cfg)
+    assert cfg.stt.startswith("gemini:") and any("gemini:gemini-3.5-flash-lite" in n for n in notes)
+    assert cfg.decider == "gemini-decision" and any("gemini-decision" in n for n in notes)
+    # Without Gemini as the planner, nothing changes hands: voice is off and
+    # the checker is offline, never a vendor the app did not name.
+    other = Config(provider="fake:demo", decider="openai:gpt-6-luna")
+    serve_notes(other)
+    assert other.stt == "off" and other.decider == "local"

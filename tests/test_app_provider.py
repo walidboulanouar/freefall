@@ -128,6 +128,9 @@ def test_other_errors_get_no_model_hint(monkeypatch):
         ("openai-compatible:a", "openai-compatible:b", True),
         # A direct vendor is one company.
         ("anthropic:claude-haiku-5-5", "anthropic:claude-sonnet-5-5", True),
+        # Aliases of one vendor are one service (#1727).
+        ("claude:claude-haiku-5-5", "anthropic:claude-sonnet-5-5", True),
+        ("anthropic:claude-sonnet-5-5", "claude:claude-haiku-5-5", True),
         # Routing vendors: the model company decides who gets the screen.
         ("openrouter:google/gemini-3.1-flash-lite", "openrouter:google/gemini-3.1-pro", True),
         ("openrouter:google/gemini-3.1-flash-lite", "openrouter:anthropic/claude-haiku-5.5", False),
@@ -149,3 +152,12 @@ def test_the_config_wins_only_on_the_same_company(tmp_path, app, config, wins):
     cfg = load_config(config_file(tmp_path, f'provider = "{config}"\n'), app_provider=app)
     assert cfg.provider == (config if wins else app)
     assert ("on another service" in cfg.provider_note) is not wins
+
+
+def test_openai_compatible_sends_a_session_header_to_the_opencode_gateway():  # public #2899
+    p = OpenAICompatibleProvider("m", "k", "https://opencode.ai/inference/go/v1")
+    first = p.headers().get("x-opencode-session")
+    assert first and len(first) == 32
+    assert p.headers()["x-opencode-session"] == first  # stable for the run
+    plain = OpenAICompatibleProvider("m", "k", "http://127.0.0.1:8000/v1")
+    assert "x-opencode-session" not in plain.headers()

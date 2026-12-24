@@ -774,3 +774,34 @@ def test_cli_flags_exist():
         ["doctor", "--stt", "whisper-local"],
     ):
         assert build_parser().parse_args(argv).stt_language in {"es", "fr", None}
+
+
+def test_gemini_transcription_sets_thinking_and_budgets_for_it(monkeypatch):  # public #2902
+    import asyncio as aio
+
+    from freefall.audio import stt as stt_mod
+    from freefall.providers.gemini import default_thinking, output_budget
+
+    seen = {}
+
+    class Resp:
+        status_code = 200
+        content = b"{}"
+
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": "hello"}]}}]}
+
+    class StubClient:
+        async def post(self, url, *, headers=None, json=None, timeout=None):
+            seen.update(json)
+            return Resp()
+
+    monkeypatch.setattr(stt_mod, "client", lambda base: StubClient())
+    model = "gemini-3.5-flash-lite"
+    t = stt_mod.GeminiTranscription(model, "key", "https://generativelanguage.googleapis.com")
+    out = aio.run(t.transcribe(b"\x00\x00", 16000))
+    assert out == "hello"
+    thinking = default_thinking(model)
+    gen = seen["generationConfig"]
+    assert gen["thinkingConfig"] == thinking
+    assert gen["maxOutputTokens"] == output_budget(256, thinking)

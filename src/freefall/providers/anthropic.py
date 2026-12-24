@@ -2,12 +2,26 @@
 
 from __future__ import annotations
 
+import re
 from typing import AsyncIterator, Sequence
 
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 API_VERSION = "2023-06-01"
+
+# Claude 5+ models think unless the request turns it off, and Anthropic counts
+# thinking against max_tokens (#2971): without headroom a 600-token planner
+# turn can end with no commands at all ("the planner returned no text").
+# Gemini and OpenRouter already get the same room. Claude 3.x only thinks
+# when asked, so it stays as it is.
+THINKING_HEADROOM = 2048
+_CLAUDE_MAJOR = re.compile(r"claude-(?:[a-z]+-)?(\d+)")
+
+
+def _thinks_by_default(model: str) -> bool:
+    m = _CLAUDE_MAJOR.search(model)
+    return bool(m and int(m.group(1)) >= 5)
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -25,7 +39,8 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         ]
         # Images before the text of the last user turn, as Anthropic recommends.
         convo[-1]["content"] = blocks + convo[-1]["content"]
-    payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
+    budget = max_tokens + (THINKING_HEADROOM if _thinks_by_default(model) else 0)
+    payload = {"model": model, "max_tokens": budget, "messages": convo, "stream": True}
     if system:
         payload["system"] = system
     return payload
