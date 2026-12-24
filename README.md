@@ -14,6 +14,8 @@
   <img src="https://img.shields.io/badge/Linux-preview-555555" alt="Linux preview">
 </p>
 
+<p align="center"><b>English</b> | <a href="README.fr.md">Français</a> | <a href="README.es.md">Español</a></p>
+
 <p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
 
 <p align="center">
