@@ -1209,7 +1209,8 @@ final class AppState: ObservableObject {
         mic.onLevel = { [weak self] lv in
             DispatchQueue.main.async {
                 guard let self, self.audioGeneration == gen else { return }
-                self.overlay.model.setMicLevel(lv)
+                let muted = requiresLive && self.session?.shouldMuteLiveMic == true
+                self.overlay.model.setMicLevel(muted ? 0 : lv)
             }
         }
         mic.onChunk = { [weak self] c in
@@ -1220,7 +1221,10 @@ final class AppState: ObservableObject {
             guard current == gen else { return }
             if requiresLive && !self.live { return }
             self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            if let session = self.session {
+                let muted = requiresLive && session.shouldMuteLiveMic
+                session.sendAudio(muted ? Data(count: c.count) : c, seq: self.audioSeq)
+            }
             self.noteAudio(gen, at: self.audioClock())
         }
         stopAudioWatch?()
@@ -1346,6 +1350,7 @@ final class AppState: ObservableObject {
         mic.stop()
         endAudioCapture()
         if notify { session?.stopLive() }
+        overlay.model.cancelStreamingReply()
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
     }
