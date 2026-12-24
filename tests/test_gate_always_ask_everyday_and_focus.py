@@ -481,3 +481,111 @@ def test_return_after_a_refused_password_field_asks(monkeypatch, key):
             assert out[0].endswith("(ok)") and "denied" in out[1], out
 
     run(go())
+
+
+@pytest.mark.parametrize("edit_line", ["press backspace", "press left", "press cmd+a"])
+def test_in_field_keys_after_refused_password_field_keep_secure_focus(monkeypatch, edit_line):
+    """In-field editing keys (Backspace, arrows, Select All) stay inside the
+    password field, so a Return after them still asks with confirmations off."""
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
+
+    async def go():
+        async with _client("macos") as (ws, s):
+            work = asyncio.create_task(s.call("act", lines=['type "hunter2"', edit_line, "press return"]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(
+                ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="secure_field")]
+            )
+            q = await until(ws, "confirm.request")
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'type "hunter2"' and c.get("confirmed") is True
+            await ack(ws, c)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == edit_line
+            await ack(ws, c)
+            q = await until(ws, "confirm.request")
+            assert "always asks: credentials" in q["summary"] and "password field" in q["summary"], q
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            out = await work
+            assert out[0].endswith("(ok)") and out[1].endswith("(ok)") and "denied" in out[2], out
+
+    run(go())
+
+
+def test_confirmed_space_after_refused_password_field_keeps_secure_focus(monkeypatch):
+    """Typing a confirmed Space stays inside the password field, so Return
+    after it still asks."""
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
+
+    async def go():
+        async with _client("macos") as (ws, s):
+            work = asyncio.create_task(s.call("act", lines=['type "hunter2"', "press space", "press return"]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(
+                ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="secure_field")]
+            )
+            q = await until(ws, "confirm.request")
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'type "hunter2"' and c.get("confirmed") is True
+            await ack(ws, c)
+            q = await until(ws, "confirm.request")
+            assert "password field" in q["summary"], q
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "press space" and c.get("confirmed") is True
+            await ack(ws, c)
+            q = await until(ws, "confirm.request")
+            assert "always asks: credentials" in q["summary"] and "password field" in q["summary"], q
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            out = await work
+            assert out[0].endswith("(ok)") and out[1].endswith("(ok)") and "denied" in out[2], out
+
+    run(go())
+
+
+@pytest.mark.parametrize("leave_line", ["press tab", "press escape"])
+def test_leaving_key_after_refused_password_field_clears_secure_focus(monkeypatch, leave_line):
+    """Tab or Escape can leave the password field, clearing `_secure_focus`."""
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
+
+    async def go():
+        async with _client("macos") as (ws, s):
+            work = asyncio.create_task(s.call("act", lines=['type "hunter2"', leave_line, "press return"]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(
+                ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="secure_field")]
+            )
+            q = await until(ws, "confirm.request")
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, c)
+            for expected in (leave_line, "press return"):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == expected
+                await ack(ws, c)
+            assert all(r.endswith("(ok)") for r in await work)
+
+    run(go())
+
+
+@pytest.mark.parametrize("br", ["\x0b", "\x0c", "\x85", "\u2028", "\u2029"])
+def test_reader_session_non_ascii_line_break_with_no_named_focus_asks(monkeypatch, br):
+    """Every character in LINE_BREAKS types as Return, so a table-reading
+    session with no named focus asks with confirmations off even when the text
+    has no space, LF or CR."""
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
+
+    async def go():
+        async with _client("macos") as (ws, s):
+            els = [el("macos", 1, "button", "Send")]
+            await send(ws, "ax.elements", table="t1", frame_seq=17, frame=[128, 96], elements=els)
+            await asyncio.sleep(0.05)
+            work = asyncio.create_task(s.call("act", lines=[f'type "a{br}"']))
+            q = await until(ws, "confirm.request")
+            assert q["summary"] == f'type "a{br}" (multiline text presses Return)', q
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            assert "denied" in (await work)[0]
+
+    run(go())

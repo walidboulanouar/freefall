@@ -2209,12 +2209,15 @@ def lands_blind(cmd: Command) -> bool:
     return presses_focus(cmd) and command_element(cmd) is None
 
 
-def _goes_on_after_leaving(text: str) -> bool:
+def goes_on_after_leaving(text: str) -> bool:
     """Typed text that can move focus out of the field (Tab, backtab,
     Escape) and then types or presses more: the rest lands in a field the
     gate cannot name."""
     i = leaves_field_at(text)
     return i >= 0 and any(ch in LINE_BREAKS or unicodedata.category(ch) != "Cc" for ch in text[i + 1 :])
+
+
+_goes_on_after_leaving = goes_on_after_leaving
 
 
 # Scripts of the languages the word lists cover. A name in any other script
@@ -2718,7 +2721,7 @@ class SafetyGate:
         Telling multi-line fields apart in the clients is a follow-up."""
         text = cmd.args["text"]
         els = self._elements(cmd, targets)
-        if _goes_on_after_leaving(text):
+        if goes_on_after_leaving(text):
             editor = app if self.platform == "macos" else None
             if not (els and all(editor_text_area(e, editor) for e in els)):
                 return TAB_UNREAD

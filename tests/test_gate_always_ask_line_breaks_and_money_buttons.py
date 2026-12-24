@@ -392,3 +392,45 @@ def test_tab_on_windows_and_linux_still_asks_in_any_area(platform):
     asked = []
     v = verdict(gate(platform, asked=asked, answer=False), line(r'type "a\tb"'), targets=[row(area)])
     assert v.action == "deny" and len(asked) == 1
+
+
+@pytest.mark.parametrize(
+    "focus,should_ask",
+    [
+        (dict(role="AXTextArea", title="Editor content; main.go"), False),
+        (dict(role="AXTextArea", title="Chat input"), True),
+        (dict(role="AXTextField", title="Email"), True),
+    ],
+    ids=["editor", "chat", "single-line"],
+)
+def test_brain_turn_passes_focused_editor_for_tab_without_spaces(monkeypatch, focus, should_ask):
+    """Through a real Brain turn, `type "a\\tb\\tc"` (no space or newline)
+    passes the focused element so VS Code's own editor keeps Tab while chat
+    and single-line fields still ask."""
+    from freefall.providers.fake import FakeProvider
+
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"risk": 0, "step_done": 1.0}')
+    planner = FakeProvider(script=['type "a\\tb\\tc"\ndone "ok"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def go():
+        async with _client("macos") as (ws, _):
+            await send(
+                ws,
+                "client.state",
+                held=[],
+                frontmost_app="Visual Studio Code",
+                frontmost_bundle="com.microsoft.vscode",
+                ax_focus=focus,
+            )
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="Write tab-separated values")
+            kind, data = await _next(ws, "confirm.request", "computer.commands")
+            if should_ask:
+                assert kind == "confirm.request" and "Tab" in data["summary"], (kind, data)
+                await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                return
+            assert kind == "computer.commands" and data["cmds"][0]["line"] == r'type "a\tb\tc"', (kind, data)
+            await ack(ws, data["cmds"][0])
+
+    run(go())

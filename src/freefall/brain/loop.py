@@ -56,9 +56,11 @@ from ..safety.gate import (
     SafetyGate,
     Verdict,
     always_ask_target,
+    goes_on_after_leaving,
     has_line_break,
     leaves_field_at,
     presses_focus,
+    secure_field,
 )
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
@@ -180,6 +182,51 @@ def moves_focus(cmd: Command) -> bool:
     # Every press but plain modifiers: arrows move through a list or a
     # dialog's buttons, Escape closes a sheet, Cmd+N opens a window.
     return v == "press" and not set(a["keys"]) <= MODIFIER_KEYS
+
+
+# Editing keys that stay inside a password field even with a chord modifier
+# (Cmd/Ctrl+A/C/X/V/Z/Y, Option/Ctrl+Left/Right/Delete, Cmd+Delete). Space is
+# left out: plain/Shift Space stays in the field, while Cmd/Option+Space can
+# open a launcher and move focus away.
+_IN_FIELD_CHORD_KEYS = frozenset(
+    {
+        "a",
+        "c",
+        "v",
+        "x",
+        "z",
+        "y",
+        "delete",
+        "forwarddelete",
+        "left",
+        "right",
+        "up",
+        "down",
+        "home",
+        "end",
+    }
+)
+
+
+def _leaves_secure_focus(cmd: Command, keys_down: set[str] | frozenset[str] = frozenset()) -> bool:
+    """Whether a line that succeeded may have moved keyboard focus out of a
+    password field (or submitted it with Return). In-field editing keys
+    (Backspace/Delete, arrows, Space, Select All, Paste, plain keys, key
+    releases) stay in the field, so `_secure_focus` stays set."""
+    v, a = cmd.verb, cmd.args
+    if v in ("click", "double", "drag", "open") or (v in ("hold", "release") and a.get("key") == "mouse"):
+        return True
+    if v in ("el_focus", "el_press"):
+        return not secure_field(a.get("element"))
+    if v in ("type", "el_type"):
+        return leaves_field_at(a["text"]) >= 0
+    if v in ("press", "hold") and a.get("key") != "mouse":
+        if keys_down & (RETURN_KEYS | {"tab", "escape"}):
+            return True
+        if keys_down & CHORD_MODIFIERS:
+            return not ((keys_down - MODIFIER_KEYS) <= _IN_FIELD_CHORD_KEYS)
+        return False
+    return False
 
 
 def keeps_app(
@@ -1134,6 +1181,7 @@ class Brain:
         screen = list(self.table.elements.values()) if self.table is not None else []
         out: list[dict | None] = []
         focus_key = (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS)) or (v == "hold" and a.get("key") in FOCUS_KEYS)
+        type_presses = v == "type" and (" " in a["text"] or has_line_break(a["text"]))
         if v in ("press", "hold", "type", "el_type"):
             self._focus_at[id(cmd)] = self._focused()
         if v in ("click", "double") and "x" in a:
@@ -1146,7 +1194,7 @@ class Brain:
             and self._pointer_at is not None
         ):
             out.append(self._hit(*self._pointer_at))
-        elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
+        elif focus_key or type_presses or (v == "type" and goes_on_after_leaving(a["text"])):
             out += self._focused()
         elif v == "type":
             # One word typed into a password, sign-in, signature or card
@@ -1160,7 +1208,7 @@ class Brain:
             # to act (SafetyGate.assess `blind`).
             if v in ("click", "double", "drag") or (v in ("hold", "release") and a.get("key") in ("mouse", "all")):
                 blind = self._table_blind()
-            elif (focus_key or (v == "type" and any(c in a["text"] for c in " \n\r"))) and not targets:
+            elif (focus_key or type_presses) and not targets:
                 blind = "the focused element is unknown"  # as the gate words it
         # Planned state after this line.
         if v in ("move", "click", "double", "scroll") and "x" in a:
@@ -1787,7 +1835,7 @@ class Brain:
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):
             self._note_focus_moved()
-            if res.error is None and not (cmd.verb in ("type", "el_type") and leaves_field_at(cmd.args["text"]) < 0):
+            if res.error is None and _leaves_secure_focus(cmd, self.gate.keys_down(cmd)):
                 # Focus may have left the password field (or Return sent it).
                 self._secure_focus = False
         if res.error is None:
