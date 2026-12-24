@@ -206,10 +206,46 @@ struct SettingsView: View {
 
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyAccount = "OPENAI_API_KEY"
+    @ViewState var liveModelDraft = ""
+
+    var liveSection: some View {
+        let selected = LiveProviders.option(for: state.liveProvider)
+        return Section(header: FormHeader("Live voice")) {
+            LabeledContent("Provider and model") {
+                HStack {
+                    Picker("", selection: Binding(
+                        get: { LiveProviders.option(for: state.liveProvider).vendor },
+                        set: { vendor in state.selectLiveProvider(vendor: vendor) }
+                    )) {
+                        ForEach(LiveProviders.options, id: \.vendor) { Text($0.name).tag($0.vendor) }
+                    }.labelsHidden().frame(width: 150)
+                    TextField("", text: $liveModelDraft)
+                        .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 170)
+                        .onSubmit { state.setLiveModel(liveModelDraft) }
+                        .onAppear { liveModelDraft = LiveProviders.model(in: state.liveProvider) }
+                        .onChange(of: state.liveProvider) { _, spec in
+                            liveModelDraft = LiveProviders.model(in: spec)
+                        }
+                }
+            }
+            if let account = selected.keyAccount {
+                let saved = state.keyIsSaved(account) ? "saved in Keychain" : "not saved yet"
+                Text("\(selected.keyHint) · \(account) (\(saved))")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            } else {
+                Text(selected.keyHint).font(T.callout).foregroundStyle(P.ink2)
+            }
+            if state.voiceKeptLocal || state.voiceStaysLocal {
+                Text("Live mode is off while speech-to-text stays on this Mac.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+        }
+    }
 
     var models: some View {
         Form {
             brainSection
+            liveSection
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
@@ -232,7 +268,7 @@ struct SettingsView: View {
                     }
                 }
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
+                Text("Keys stay in your login Keychain. Freefall hands the selected model's key, the Live voice model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }

@@ -95,6 +95,8 @@ def _config_from_args(args) -> Config:
         "display": getattr(args, "display", None),
         "stt": getattr(args, "stt", None),
         "stt_language": getattr(args, "stt_language", None),
+        "live_provider": getattr(args, "live_provider", None),
+        "live_voice": getattr(args, "live_voice", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
     }
@@ -126,6 +128,7 @@ def _key_vendor(spec: str) -> str | None:
         "lmstudio",
         "vllm",
         "openai-compatible",
+        "openai-realtime-compatible",
         "whisper-local",
         "chatgpt",
         "codex",
@@ -151,6 +154,9 @@ def _key_vendor(spec: str) -> str | None:
         "openai-responses": "openai",
         "openai-realtime": "openai",
         "realtime": "openai",
+        "xai": "xai",
+        "xai-realtime": "xai",
+        "grok": "xai",
         "qwen": "dashscope",
         "qwen-omni": "dashscope",
     }.get(vendor, vendor)
@@ -384,6 +390,7 @@ KEY_ENV_FOR = {
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
+    "xai": "XAI_API_KEY",
 }
 
 # Freefall.app: provider names in Settings -> brain vendor. Keys live in the
@@ -797,6 +804,7 @@ def cmd_doctor(args) -> int:
         "openrouter",
         "deepseek",
         "vercel",
+        "xai",
         "openai-compatible",
         "typesafe",
         "deepgram",
@@ -819,7 +827,19 @@ def cmd_doctor(args) -> int:
         else:
             print_report(line.strip(), rest="  ")
     print()
-    print_report(f"Configured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}", rest="  ")
+    print_report(
+        f"Configured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt} live={cfg.live_provider}",
+        rest="  ",
+    )
+    live_vendor = _key_vendor(cfg.live_provider)
+    if live_vendor is None:
+        live_status = "no key needed"
+    elif cfg.api_key(live_vendor):
+        live_status = f"key found (${cfg.api_key_source(live_vendor)})"
+    else:
+        live_status = "key missing (" + " | ".join(cfg.key_envs.get(live_vendor, [live_vendor])) + ")"
+    voice_note = f", voice={cfg.live_voice}" if cfg.live_voice else ""
+    print_report(f"Live mode: {cfg.live_provider}{voice_note} ({live_status})", rest="  ")
     selection = (None, None) if sys.platform == "win32" else app_selection()
     for line in selected_key_report(cfg, *selection):
         print_report(line, rest="  ")
@@ -1561,6 +1581,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="the app's model choice: used unless the config file or the environment sets provider",
     )
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    serve.add_argument(
+        "--live-provider", metavar="SPEC", help="Live voice provider and model (e.g. xai:grok-voice-latest)"
+    )
+    serve.add_argument("--live-voice", metavar="NAME", help="optional preset voice name sent to the Live provider")
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.add_argument(
