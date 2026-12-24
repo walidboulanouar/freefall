@@ -40,6 +40,7 @@ BACKS_OUT = re.compile(
     r"^(cancel|no|not now|don['’]?t\b.*|keep\b.*|close|back|dismiss|never mind|"
     r"cancelar|cerrar|no|annuler|fermer|non|abbrechen|schließen|nein|fechar|não|"
     r"отмена|отменить|закрыть|нет|إلغاء|الغاء|إغلاق|اغلاق|لا|रद्द करें|रद्द|बंद करें|नहीं|"
+    r"বাতিল|বাতিল করুন|বন্ধ করুন|না|এখন না|এখন ন(?:\u09df|\u09af\u09bc)|"  # bn, both spellings of নয়
     r"取消|关闭|關閉|否|キャンセル|閉じる|いいえ|취소|닫기|아니요|아니오)$",
     re.I,
 )
@@ -52,7 +53,7 @@ IMPERATIVE = re.compile(
 
 
 # The same two lists in the languages the docs cover (es, fr, de, pt, ru with
-# word boundaries; ar, hi, zh, ja, ko as plain substrings, since their words
+# word boundaries; ar, hi, bn, zh, ja, ko as plain substrings, since their words
 # are not split by \b). More risk words only ever ask for more confirmations.
 _RISKY_WORDS = (
     "envía|enviar|envia|manda|mandar|borra|borrar|elimina|eliminar|compra|comprar|paga|pagar|publica|publicar|"
@@ -105,6 +106,20 @@ _HINGLISH_VERBS = (
     r"jama\s+(?:karo|kardo|karein|karen|kijiye|kar\s+(?:do|dijiye|dein|den))"
 )
 RISKY_HINGLISH = re.compile(rf"\b(?:{_HINGLISH_VERBS})\b", re.I)
+# Bangla. The verbs take their endings after the stem ("মুছুন", "মুছে দাও"), so
+# stems are listed where nothing safe starts the same way; the rest are exact:
+# "পাঠাগার" (library), "পাঠানো হয়েছে" (Sent), "পাঠিয়েছে" (has sent), "কিন্তু"
+# (but), "বিক্রয়" (sale) and "অর্ডার করা" (ordered) do not ask. NFKC splits
+# "য়" in two, as `normalize` does to the text.
+_BANGLA_WORDS = unicodedata.normalize(
+    "NFKC",
+    "পাঠান(?!ো|নি)|পাঠাও|পাঠিয়ে(?!ছ)|পাঠাতে|পাঠাবে|সেন্ড কর|"
+    "মুছ(?!ে ফেলা (?:হয়েছে|আইটেম))|ডিলিট|সরিয়ে (?:ফেল|দিন|দাও)|(?:ট্র্যাশ|বিন) খালি|আনইনস্টল|"
+    "কিনুন|কিনে (?:দিন|দাও|ফেল)|কিনতে|কিনব|(?<!বি)ক্রয় কর|অর্ডার (?:কর(?!া)|দিন|দাও|নিশ্চিত|কনফার্ম|প্লেস)|"
+    "পেমেন্ট|পরিশোধ(?!ন)|টাকা (?:দিন|দাও|ট্রান্সফার|স্থানান্তর)|"
+    "জমা (?:দিন|দাও|কর)|সাবমিট|প্রকাশ কর|"
+    "লগ[ -]?ইন|সাইন[ -]?ইন|পাসওয়ার্ড|আনসাবস্ক্রাইব|সাবস্ক্রিপশন বাতিল",
+)
 RISKY_I18N_PLAIN = re.compile(
     "أرسل|ارسل|احذف|امسح|اشتر|ادفع|انشر|حذف|إرسال|ارسال|دفع|شراء|نشر|إزالة|ازالة|حوالة|"
     "تحويل الأموال|تحويل الاموال|تحويل المبلغ|تحويل مالي|"
@@ -116,7 +131,7 @@ RISKY_I18N_PLAIN = re.compile(
     "送信|送って|削除|購入|支払|投稿|送金|提出|ログイン|サインイン|パスワード|配信停止|購読解除|登録解除|"
     "注文する|注文を確定|注文確定|消去|"  # ja
     "보내|전송|삭제|구매|결제|게시|송금|제출|로그인|비밀번호|암호(?!화)|구독 취소|구독취소|수신 거부|수신거부|"
-    "주문하|주문 확정|지우기|제거|탈퇴|보냈|보낼|삭제하|구입|송신"  # ko
+    "주문하|주문 확정|지우기|제거|탈퇴|보냈|보낼|삭제하|구입|송신|" + _BANGLA_WORDS  # ko
 )
 _IMPERATIVE_WORDS = (
     "abre|abrir|busca|buscar|haz clic|pulsa|escribe|muestra|cierra|encuentra|por favor|"  # es

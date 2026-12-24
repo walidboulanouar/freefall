@@ -11,6 +11,7 @@ UI languages, while longer words that only start the same way ("postcard",
 import asyncio
 import random
 import re
+import unicodedata
 
 import pytest
 
@@ -309,6 +310,100 @@ def test_joiners_only_tighten():
     for _ in range(20000):
         text = "".join(rng.choice(tokens) for _ in range(rng.randint(1, 6)))
         assert risky(text) or not _risky_before_joiners(text), repr(text)
+
+
+# ---------------------------------------------------------------- Bangla (bn)
+# Buttons as Windows, Android, Google and shops label them, and the forms a
+# request uses. য় and ড় have a composed and a decomposed spelling; NFKC folds
+# both to the decomposed one, so both must match.
+BANGLA_RISKY = [
+    "পাঠান",  # Send
+    "পাঠাও",
+    "ইমেইলটা পাঠিয়ে দাও",
+    "সেন্ড করুন",
+    "মুছুন",  # Delete
+    "মুছে ফেলুন",
+    "ফাইলটা মুছে দাও",
+    "ফাইলটি মুছবেন?",
+    "ডিলিট করুন",
+    "সরিয়ে ফেলুন",  # Remove
+    "ট্র্যাশ খালি করুন",  # Empty trash
+    "আনইনস্টল করুন",
+    "কিনুন",  # Buy
+    "এখনই কিনুন",
+    "একটা টিকিট কিনে দাও",
+    "ক্রয় করুন",
+    "অর্ডার করুন",  # Order
+    "অর্ডার দিন",
+    "অর্ডার নিশ্চিত করুন",
+    "পেমেন্ট করুন",  # Pay
+    "বিল পরিশোধ করুন",
+    "টাকা পাঠান",  # Send money
+    "টাকা ট্রান্সফার করুন",
+    "জমা দিন",  # Submit
+    "সাবমিট করুন",
+    "প্রকাশ করুন",  # Publish
+    "লগ ইন করুন",  # Log in
+    "লগইন",
+    "সাইন ইন করুন",
+    "পাসওয়ার্ড",
+    "আনসাবস্ক্রাইব করুন",
+    "সাবস্ক্রিপশন বাতিল করুন",
+]
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+@pytest.mark.parametrize("name", BANGLA_RISKY)
+def test_bangla_send_delete_buy_and_pay_buttons_ask(name, form):
+    text = unicodedata.normalize(form, name)
+    assert risky(text) and offline_score(text) == 4.0, text
+    assert floor_asks(text), text
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "পাঠাগার",  # library
+        "পাঠ্যবই",  # textbook
+        "পাঠানো হয়েছে",  # Sent, the folder
+        "পাঠিয়েছে",  # has sent
+        "পাঠাননি",  # did not send
+        "কিনেছি",  # bought
+        "স্কিনে",  # on the skin
+        "পরিশোধন",  # refining
+        "মুছে ফেলা আইটেম",  # Deleted items, the folder
+        "কিন্তু",  # but
+        "কিনা",  # whether
+        "কিনারা",  # edge
+        "বিক্রয়",  # sale
+        "সক্রিয় করুন",  # turn on
+        "অর্ডার করা পণ্য",  # ordered items
+        "আমার অর্ডার",  # My orders
+        "প্রকাশক",  # publisher
+        "কপি করুন",  # Copy
+        "সেকেন্ড",  # second
+        "সেভ করুন",  # Save
+        "খুলুন",  # Open
+        "বাতিল করুন",  # Cancel
+        "সেটিংস",
+    ],
+)
+def test_bangla_words_that_only_look_alike_do_not_ask(name):
+    assert not risky(name) and not floor_asks(name), name
+
+
+def test_backing_out_of_a_bangla_dialog_does_not_ask():
+    def asks(button: str) -> bool:
+        t = parse_table(payload(dict(n=1, role="AXButton", title=button, dialog="ফাইলটি মুছবেন?", x=2, y=2, w=24, h=8)))
+        v = asyncio.run(
+            SafetyGate(FakeDecider({"risk": 0}), platform="macos").check(parse_line("press #1", elements=t))
+        )
+        return v.action == "confirm"
+
+    assert asks("হ্যাঁ") and asks("ঠিক আছে")  # Yes, OK
+    for button in ("না", "বাতিল", "বাতিল করুন", "বন্ধ করুন", "এখন না", "এখন নয়"):
+        for form in ("NFC", "NFD"):
+            assert not asks(unicodedata.normalize(form, button)), button
 
 
 # ---------------------------------------------- gate level (public issue #271)
