@@ -609,14 +609,22 @@ impl<T: Transport> Client<T> {
         if let Line::Open { target } = &line {
             return self.open(target);
         }
-        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
-        let events = plan::plan(&line, &mapping)?;
+        let mapping = if plan::needs_mapping(&line) {
+            let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+            let mapping = self
+                .frames
+                .iter()
+                .find(|(s, _)| *s == seq)
+                .map(|(_, m)| *m)
+                .ok_or("no_frame_mapping")?;
+            Some(mapping)
+        } else {
+            None
+        };
+        let events = match mapping {
+            Some(mapping) => plan::plan(&line, &mapping)?,
+            None => plan::plan_unmapped(&line)?,
+        };
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
@@ -636,7 +644,7 @@ impl<T: Transport> Client<T> {
         let via = self.post(&c.cmd_id, &events, target)?;
         match line {
             Line::Click { x, y, .. } | Line::Double { x, y } => {
-                self.clicked = Some(((x, y), mapping));
+                self.clicked = Some(((x, y), mapping.expect("click requires a frame mapping")));
                 self.secure_focus = false;
             }
             _ => {}
