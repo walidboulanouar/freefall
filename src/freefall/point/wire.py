@@ -191,11 +191,19 @@ def decode(data: Any) -> tuple[str, Any]:
         rows = _field(raw, "rows", list)
         if not 1 <= len(rows) <= MAX_ROWS:
             raise WireError("actions need 1 to 64 rows")
-        parsed = []
+        parsed: list[tuple[float, float, float, float, float]] = []
         for row in rows:
             if not isinstance(row, list) or len(row) != ROW_WIDTH:
                 raise WireError("an action row needs 5 values")
-            parsed.append(tuple(_num({"v": v}, "v") for v in row))
+            parsed.append(
+                (
+                    _num({"v": row[0]}, "v"),
+                    _num({"v": row[1]}, "v"),
+                    _num({"v": row[2]}, "v"),
+                    _num({"v": row[3]}, "v"),
+                    _num({"v": row[4]}, "v"),
+                )
+            )
         status = raw.get("step_status")
         # A non-string status (list, map, ...) is unhashable and would raise
         # TypeError; check the type so every malformed message stays a WireError.

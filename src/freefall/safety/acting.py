@@ -17,10 +17,14 @@ and two sessions in one brain exclude each other like two processes do.
 from __future__ import annotations
 
 import os
+import sys
 from contextlib import contextmanager
 from pathlib import Path
+from types import ModuleType
 from typing import Iterator
 
+fcntl: ModuleType | None
+msvcrt: ModuleType | None
 try:
     import fcntl
 except ImportError:  # Windows: msvcrt.locking below instead
@@ -62,7 +66,7 @@ def lock_path() -> Path:
 
 
 def _try_lock(fd: int) -> bool:
-    if fcntl is not None:
+    if sys.platform != "win32" and fcntl is not None:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

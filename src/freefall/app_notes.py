@@ -16,7 +16,10 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from types import ModuleType
 
+fcntl: ModuleType | None
+msvcrt: ModuleType | None
 try:
     import fcntl
 except ImportError:  # Windows: msvcrt.locking below instead
@@ -43,6 +46,7 @@ def _lock_windows(fd: int) -> None:
     file. LK_NBLCK fails at once while another writer (a process, or another
     handle in this one) holds it, so wait with short sleeps, up to
     LOCK_WAIT_S."""
+    assert msvcrt is not None
     deadline = time.monotonic() + LOCK_WAIT_S
     while True:
         os.lseek(fd, 0, os.SEEK_SET)

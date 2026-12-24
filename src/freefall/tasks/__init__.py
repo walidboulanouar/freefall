@@ -88,8 +88,10 @@ class TaskStore:
             )
         # Titles are the user's requests, stored as asked: a task is re-run
         # from its title, so it is never scrubbed.
-        self.log("task_add", title, cur.lastrowid)
-        return Task(cur.lastrowid, title, status)
+        row_id = cur.lastrowid
+        assert row_id is not None
+        self.log("task_add", title, row_id)
+        return Task(row_id, title, status)
 
     def _deactivate(self) -> None:
         self.db.execute("UPDATE tasks SET status='queued', updated=? WHERE status='active'", (time.time(),))
@@ -121,13 +123,6 @@ class TaskStore:
         ).fetchone()
         return self._row(r) if r else None
 
-    def list(self, status: str | None = None) -> list[Task]:
-        if status:
-            rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status=? ORDER BY id", (status,))
-        else:
-            rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id")
-        return [self._row(r) for r in rows]
-
     def recent(self, limit: int) -> list[Task]:
         """The last tasks, in the same order as list()."""
         rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id DESC LIMIT ?", (limit,))
@@ -154,7 +149,7 @@ class TaskStore:
         cur = self.db.execute(
             "INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, stored, time.time())
         )
-        if stored != text:
+        if stored != text and cur.lastrowid is not None:
             self._raw_notes[cur.lastrowid] = text
         self.db.commit()
 
@@ -166,6 +161,13 @@ class TaskStore:
                 "SELECT id, text FROM notes WHERE task_id=? ORDER BY id DESC LIMIT ?", (task_id, limit)
             )
         return [self._raw_notes.get(r[0], r[1]) for r in rows][::-1]
+
+    def list(self, status: str | None = None) -> list[Task]:
+        if status:
+            rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status=? ORDER BY id", (status,))
+        else:
+            rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id")
+        return [self._row(r) for r in rows]
 
     def log(self, kind: str, text: str, task_id: int | None = None) -> None:
         self.db.execute(
