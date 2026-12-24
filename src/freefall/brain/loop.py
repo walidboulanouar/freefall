@@ -119,6 +119,11 @@ RETARGET_POLL_S = 0.05
 # cannot change and more turns only repeat the refusal.
 REFUSED_TURNS_LIMIT = 3
 REFUSED_STUCK = "every line was refused"
+# Live mutating turns in a row with no screen change (even when action lines
+# vary, e.g. 2px coordinate jitter or alternating click/press): feed back
+# after each unchanged turn and stop instead of burning every turn.
+NO_PROGRESS_TURNS_LIMIT = 4
+NO_PROGRESS_STUCK = "actions produced no screen change"
 # Told after an app opened in Background mode (the client said `open: app`).
 BACKGROUND_OPENED = (
     "{line} ran. In Background mode the app opens but stays behind the window in front, so the screenshot "
@@ -714,6 +719,7 @@ class Brain:
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
+        self._no_progress_streak = 0
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
@@ -2656,6 +2662,25 @@ class Brain:
                 "the task. Do something different, or say what is blocking you. The same actions again will be "
                 "skipped."
             )
+        if not self.cfg.dry_run and not self.cfg.guide and not drawn_only and not done and not moved:
+            self._no_progress_streak += 1
+            if self._no_progress_streak >= NO_PROGRESS_TURNS_LIMIT:
+                result.status = "stuck"
+                result.error = f"{NO_PROGRESS_STUCK} in {self._no_progress_streak} turns in a row"
+                result.stuck_reason = (
+                    "the screen stayed unchanged after repeated actions; "
+                    "check whether the target window is responsive or blocked."
+                )
+                self._log("no_progress_stuck", turns=self._no_progress_streak, turn=self._turn_no)
+                return True
+            if self._repeat_streak == 0:
+                self.feedback.append(
+                    "The screen did not change after your last actions ("
+                    + "; ".join(acts[:3])
+                    + "). Try a different target, scroll, or inspect before acting again."
+                )
+        else:
+            self._no_progress_streak = 0
         return False
 
     async def _replan_watch(self, request_t: float) -> None:
