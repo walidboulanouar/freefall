@@ -161,6 +161,36 @@ fn frames_say_they_were_captured_after_the_inputs_before_them() {
     let captured = brain.expect("media.frame.meta")["captured"].as_f64().unwrap();
     assert!(at < captured && captured <= ts, "{at} < {captured} <= {ts}");
 }
+#[test]
+fn keyboard_and_text_commands_do_not_require_a_frame_mapping() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "type", "line": "type \"abc\"", "frame_seq": 9999, "mode": "dry-run"},
+            {"cmd_id": "press", "line": "press win", "frame_seq": 9999, "mode": "dry-run"},
+            {"cmd_id": "hold", "line": "hold shift", "frame_seq": 9999, "mode": "dry-run"},
+            {"cmd_id": "release", "line": "release shift", "frame_seq": 9999, "mode": "dry-run"},
+            {"cmd_id": "click", "line": "click 10 20", "frame_seq": 9999, "mode": "dry-run"}
+        ]),
+    );
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert_eq!(r[0]["observed"]["planned"], json!(["unicode 3 chars"]));
+    assert_eq!(r[1]["ok"], json!(true), "{r:?}");
+    assert_eq!(r[1]["observed"]["planned"], json!(["key_down win", "key_up win"]));
+    assert_eq!(r[2]["ok"], json!(true), "{r:?}");
+    assert_eq!(r[2]["observed"]["planned"], json!(["key_down shift"]));
+    assert_eq!(r[3]["ok"], json!(true), "{r:?}");
+    assert_eq!(r[3]["observed"]["planned"], json!(["key_up shift"]));
+    let pointer = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "click", "line": "click 10 20", "frame_seq": 9999, "mode": "dry-run"}]),
+    );
+    assert_eq!(pointer[0]["error"], json!("no_frame_mapping"));
+    assert!(h.posted.borrow().is_empty(), "dry-run never posts input");
+}
 
 #[test]
 fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
