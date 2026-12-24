@@ -13,7 +13,7 @@ from PIL import Image
 
 from freefall.config import Config
 from freefall.elements import ElementStore
-from freefall.live import Resolver, make_backend, match_ax
+from freefall.live import LIVE_PROMPT, TOOLS, Resolver, make_backend, match_ax
 from freefall.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
 from freefall.live.base import LiveEvent, Usage, resample_pcm16
 from freefall.live.fake import FakeLiveBackend
@@ -1558,3 +1558,11 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_live_prompt_and_act_tool_name_open():
+    assert 'open "App name"' in LIVE_PROMPT
+    assert 'open "https://example.com"' in LIVE_PROMPT
+    act = next(t for t in TOOLS if t.name == "act")
+    assert 'open "App name"' in act.description
+    assert 'open "https://example.com"' in act.description
