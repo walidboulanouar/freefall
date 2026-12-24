@@ -14,6 +14,25 @@ REFUSED = "open_scheme_refused: use an HTTP or HTTPS link or a mailto draft"
 INVALID = "open_invalid_url: check the address and encode spaces as %20"
 
 
+def _real_host_port(name: str) -> bool:
+    """`host.tld:port` with a real TLD and a valid port, and nothing after the port."""
+    host, sep, port = name.partition(":")
+    return (
+        bool(sep)
+        and port.isascii()
+        and port.isdecimal()
+        and 0 < int(port) <= 65535
+        and _DOMAIN.fullmatch(host) is not None
+        and host.rpartition(".")[2].lower() in TLDS
+    )
+
+
+def looks_like_scheme(name: str) -> bool:
+    """A dotted host with a port ("myapp.app:8443") is an address, not a scheme; a dotted
+    app scheme with a numeric payload ("x-apple.systempreferences:80") still is one."""
+    return bool(SCHEME.match(name)) and not _real_host_port(name)
+
+
 def instant_link(name: str) -> str | None:
     """Recognize explicit schemes even when invalid, so the planner never retries them.
 
@@ -23,13 +42,17 @@ def instant_link(name: str) -> str | None:
     """
     host = re.split(r"[/#?]", name, maxsplit=1)[0]
     domain, _, port = host.partition(":")
+    # A real host with a port is an address even when the name ends like a
+    # local app: "myapp.app:8443" opens, "Notes.app" stays a name.
+    if _real_host_port(name):
+        return "https://" + name
     # Preserve bundle identifiers and common local names such as Notes.app.
     local = domain.lower().startswith(("com.", "org.", "net.", "io.")) and domain.count(".") >= 2
     local |= domain.lower().endswith((".app", ".exe", ".txt", ".md", ".pdf", ".docx", ".xlsx"))
     real = domain.rpartition(".")[2].lower() in TLDS
     if not local and real and _DOMAIN.fullmatch(domain) and (not port or port.isdecimal()):
         return "https://" + name
-    if SCHEME.match(name):
+    if looks_like_scheme(name):
         return name
     return None
 
@@ -37,7 +60,7 @@ def instant_link(name: str) -> str | None:
 def link_error(name: str) -> str | None:
     """Plain app and folder names are resolved by the client as before."""
     name = name.strip()
-    if not SCHEME.match(name):
+    if not looks_like_scheme(name):
         return None
     if name.partition(":")[0].lower() not in {"http", "https", "mailto"}:
         return REFUSED

@@ -139,3 +139,20 @@ def test_wire_opens_without_planner_and_refuses_unknown_scheme():
             await asyncio.wait_for(session.job, 2)
 
     asyncio.run(asyncio.wait_for(run(), 6))
+
+
+def test_local_names_with_ports_are_not_schemes():
+    # A dotted name with a port used to read as a scheme and got refused
+    # ("myapp.app:8443" -> open_scheme_refused). A real-TLD host with a valid
+    # port now opens as an address; non-TLD dotted names keep the fail-closed
+    # scheme reading, and plain local names never reach a scheme refusal.
+    for name in ["myapp.app:8443", "example.org:8443", "news.bbc.co.uk:80"]:
+        assert instant.match("open " + name).text == "https://" + name
+        cmd = parse_line("open " + quote("https://" + name))
+        assert isinstance(cmd, Command) and cmd.args["text"] == "https://" + name
+    for name in ["notes.txt:8443", "budget.csv:8080", "com.apple.Safari:80"]:
+        assert instant.match("open " + name).text == name
+        assert isinstance(parse_line("open " + quote(name)), Rejected)
+    # Explicit schemes still pass the gate and unknown ones are still refused.
+    assert isinstance(parse_line("open " + quote("ftp://example.org")), Rejected)
+    assert isinstance(parse_line("open " + quote("http://example.org:8080/a")), Command)
