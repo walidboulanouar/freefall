@@ -15,7 +15,7 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import AsyncIterator, Callable, TextIO, Protocol
 
 from ..console import pad, truncate
 from ..act.events import HeldState, OSEvent
@@ -78,6 +78,8 @@ LET_GO_TIMEOUT_S = 3.0
 # How long after a takeover the run waits for the user to stop typing before
 # the next turn plans on a screen they are changing.
 TAKEOVER_IDLE_S = 1.5
+# How often a turn waiting for the model looks at the kill switch.
+KILL_POLL_S = 0.1
 # What the model is told after the client rejected one of its own lines: the
 # line did not run, and it was not the user who stopped it.
 REJECTED_FEEDBACK = "Your last line was rejected and did not run; re-check the screen before acting."
@@ -662,6 +664,7 @@ class Brain:
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
+        self._reading: asyncio.Timeout | None = None  # the wait for the model's next chunk
         # Why each pending interrupt was raised, in order: a user takeover, the
         # brain's own stale-plan replan (`_replan_watch`) and a line the client
         # rejected (server/dispatch.py) are recovered differently.
@@ -1999,6 +2002,38 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
+    async def _next_chunk(self, stream: AsyncIterator[str]) -> str | None:
+        """The reply's next chunk, None at its end, "" when the run stops first
+        (`_stop_watch`): the read is cancelled, which closes the request."""
+        read = asyncio.timeout(None)
+        try:
+            async with read:
+                self._reading = read
+                return await anext(stream)
+        except StopAsyncIteration:
+            return None
+        except Exception:
+            if not read.expired():
+                raise
+            return ""
+        finally:
+            self._reading = None
+
+    async def _stop_watch(self) -> None:
+        """Ends the turn's wait for the model when the run stops. A model can
+        be silent for seconds (reading the screenshot, a slow local server);
+        closing the request makes a local server stop generating, so the next
+        turn does not queue behind a reply nobody reads."""
+        while not (self.interrupted.is_set() or self.killswitch.stopped):
+            # The kill switch is set from other threads, with no event to wait on.
+            try:
+                async with asyncio.timeout(KILL_POLL_S):
+                    await self.interrupted.wait()
+            except TimeoutError:
+                pass
+        if self._reading is not None:
+            self._reading.reschedule(0)
+
     async def _wait_frames(self) -> str | None:
         """While the client holds screen frames, no turn starts: the newest
         frame is from before the hold and may be stale. Once frames flow
@@ -2162,6 +2197,7 @@ class Brain:
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
         stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        stop_task = asyncio.create_task(self._stop_watch())
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -2219,7 +2255,7 @@ class Brain:
 
         guard = StreamGuard()
         try:
-            async for raw_chunk in stream:
+            while (raw_chunk := await self._next_chunk(stream)) is not None:
                 now = self.clock.now()
                 if self.killswitch.stopped or self.interrupted.is_set():
                     stopped = True
@@ -2289,6 +2325,7 @@ class Brain:
             stopped = True  # close the model stream below
             raise
         finally:
+            stop_task.cancel()
             if replan_task:
                 replan_task.cancel()
             aclose = getattr(stream, "aclose", None)
@@ -2320,7 +2357,7 @@ class Brain:
                 f"The {len(skipped)} line(s) after the rejected line did not run: {shown}. "
                 "Look at the new screenshot and plan from there."
             )
-        if n_cmds == 0 and not cut and not skipped:
+        if n_cmds == 0 and not cut and not skipped and not stopped:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
