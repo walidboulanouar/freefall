@@ -146,6 +146,16 @@ BACKGROUND_HINT = (
     "the front), and keys go to it all the same: never open it again to bring it forward."
 )
 
+# Linux Background mode acts only through AT-SPI element actions (never the
+# pointer or keyboard), so the planner is told every turn before it guesses
+# coordinates or raw key lines.
+LINUX_BACKGROUND_HINT = (
+    "Mode: background (Linux). On Linux, Background mode acts on accessibility elements only "
+    "(press #N, type #N, focus #N): mouse commands (click, move, double, drag, scroll) and raw "
+    'keyboard lines (type "text", press KEY) are refused because they need Drive mode. Use #N '
+    "element commands from this turn's list, or tell the user with say if a step needs Drive mode."
+)
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """

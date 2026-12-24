@@ -17,10 +17,16 @@ import asyncio
 
 import pytest
 
-from freefall.brain.prompt import BACKGROUND_HINT, system_prompt
+from freefall.brain.prompt import BACKGROUND_HINT, LINUX_BACKGROUND_HINT, system_prompt
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
-from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
+from freefall.server.dispatch import (
+    CLIPBOARD_NOTICE,
+    LINUX_BACKGROUND_REFUSAL_HINT,
+    MAX_RECOVERIES,
+    RECOVERY_HINTS,
+    recoverable,
+)
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
 from test_server import ack, client, send, until
@@ -113,6 +119,41 @@ def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatc
     assert RECOVERY_HINTS["background_focus"] in feedback and "Drive mode" in feedback
 
 
+def test_linux_background_elements_only_refusal_reaches_the_planner(monkeypatch):
+    # #2867: clients/linux/src/input.rs refuses pointer and raw key lines in
+    # Background mode with BACKGROUND_REFUSAL (nothing posted). The planner is
+    # warned up front and, if it still emits one, told to use #N elements
+    # instead of stopping the whole task.
+    as_brain_host(monkeypatch, "linux")
+    seen = []
+    planner(monkeypatch, [["click 10 10"], ['done "typed"']], seen)
+    refusal = (
+        "bad_command: background mode on Linux acts on elements only "
+        "(press #N, type #N, focus #N); pointer and keys need drive mode"
+    )
+
+    async def run():
+        async with client("background", platform="linux") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="type Ubuntu into the Wikipedia search box")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == "click 10 10"
+            await refuse(ws, first, refusal)
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "typed"'
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+            assert not s.stopped
+
+    asyncio.run(run())
+    first_context = seen[0][1]
+    assert LINUX_BACKGROUND_HINT in first_context
+    assert BACKGROUND_HINT not in first_context
+    feedback = seen[1][1]
+    assert "click 10 10 did not run (bad_command)" in feedback
+    assert LINUX_BACKGROUND_REFUSAL_HINT in feedback
+
+
 @pytest.mark.parametrize(
     ("first", "sent"),
     [
@@ -202,6 +243,20 @@ def test_recoverable_table_and_prompts():
         == (RECOVERY_HINTS["background_focus"])
     )
     assert recoverable("background_focus: x", "drive") is None  # never in Drive: fail closed
+    linux_refusal = (
+        "bad_command: background mode on Linux acts on elements only "
+        "(press #N, type #N, focus #N); pointer and keys need drive mode"
+    )
+    assert recoverable(linux_refusal, "background") == LINUX_BACKGROUND_REFUSAL_HINT
+    for mode in ("drive", "guide", "dry-run"):
+        assert recoverable(linux_refusal, mode) is None
+    for other_bad in (
+        "bad_command: control character in text",
+        "bad_command: a password field is never typed into by element",
+        "bad_command: the field refused the text",
+        "bad_command: nothing to copy in that region",
+    ):
+        assert recoverable(other_bad, "background") is None
     for mode in ("drive", "guide"):
         assert recoverable("no_target_app", mode) is None
     for error in ("stale_target", "open_failed", "", None, "deny"):

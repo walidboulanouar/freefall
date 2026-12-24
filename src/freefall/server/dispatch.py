@@ -393,6 +393,15 @@ RECOVERY_HINTS = {
     '(type "text", not type #N); if it really needs focus, say so with say and ask the user to switch to Drive '
     "mode.",
 }
+# Exact prefix emitted by clients/linux/src/input.rs (BACKGROUND_REFUSAL) when
+# Linux Background mode refuses pointer or raw keyboard input (nothing posted).
+# Other `bad_command:` errors remain fatal and are not matched here.
+LINUX_BACKGROUND_REFUSAL_PREFIX = "bad_command: background mode on Linux acts on elements only"
+LINUX_BACKGROUND_REFUSAL_HINT = (
+    "background mode on Linux acts on accessibility elements only (press #N, type #N, focus #N); "
+    "pointer coordinates and raw keyboard commands need Drive mode. Use an element from this turn's "
+    "list, or tell the user with say that this step needs Drive mode."
+)
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -408,6 +417,8 @@ def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
         return None
+    if mode == "background" and error.startswith(LINUX_BACKGROUND_REFUSAL_PREFIX):
+        return LINUX_BACKGROUND_REFUSAL_HINT
     return RECOVERY_HINTS.get(error.split(":")[0].strip())
 
 
