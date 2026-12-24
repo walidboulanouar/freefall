@@ -23,6 +23,7 @@ pub enum Platform {
     Macos,
     Windows,
     Linux,
+    Android,
 }
 
 impl Platform {
@@ -31,6 +32,7 @@ impl Platform {
             "macos" => Some(Platform::Macos),
             "windows" => Some(Platform::Windows),
             "linux" => Some(Platform::Linux),
+            "android" => Some(Platform::Android),
             _ => None,
         }
     }

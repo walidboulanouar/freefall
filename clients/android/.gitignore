@@ -1,0 +1,8 @@
+# Local SDK path (never commit; Android Studio writes this itself).
+local.properties
+# Gradle
+.gradle/
+build/
+# IDE
+*.iml
+.idea/

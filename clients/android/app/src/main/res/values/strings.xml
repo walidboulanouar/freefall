@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Freefall</string>
+    <string name="a11y_label">Freefall accessibility</string>
+    <string name="ime_label">Freefall keyboard</string>
+
+    <string name="brain_url">Brain URL</string>
+    <string name="brain_url_hint">ws://192.168.x.x:8765/v1/session</string>
+    <string name="mode">Mode</string>
+    <string name="connect">Connect</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="start_capture">Start screen capture</string>
+    <string name="stop_capture">Stop capture</string>
+    <string name="a11y_settings">Accessibility settings</string>
+    <string name="ime_settings">Keyboard settings</string>
+    <string name="talk">Hold to talk</string>
+    <string name="task_hint">Type a task (English command words; any language for the task itself)</string>
+    <string name="send">Send</string>
+    <string name="stop_escape">Stop (Back)</string>
+    <string name="drive_consent">I allow Freefall to control this phone in Drive mode</string>
+    <string name="status_idle">Not connected.</string>
+</resources>

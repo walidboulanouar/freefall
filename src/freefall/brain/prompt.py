@@ -42,6 +42,13 @@ _LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
 - Shift+Delete deletes files permanently in file managers. Never use destructive shell commands."""
+# Android is a touch phone: the planner taps, and keys are a fallback the
+# client maps to Back/Enter/Home or the Freefall keyboard.
+_ANDROID_SHORTCUTS = """- This is a phone: tap targets directly. There are no menu bars, no system keyboard shortcuts and nothing system-wide to press.
+- press escape goes Back, press return activates the focused button or sends, press home returns to the home screen.
+- Click a text field first to focus it, then type "..." to write into it. The on-screen keyboard may appear; your typing still goes to the field.
+- click X Y right is a long press (the context menu); there is no middle click, and no cmd or win key: never plan combinations, tap what you need instead.
+- press backspace removes the previous character. Never use destructive shell or adb commands."""
 
 _TEMPLATE = """You are Freefall, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 
@@ -106,6 +113,15 @@ answer "text"                             (a written answer card: full detail, \
 - When the user asks a question instead of giving a task, write the answer in full with answer "...", then done.
 """
 
+# Touch drawing: a drag draws a straight stroke in any canvas app.
+_ANDROID_DRAW_IN_APP = DRAW_IN_APP.replace(
+    "use the mouse: pick the app's pen",
+    "drag with your finger: pick the app's pen",
+).replace(
+    "for a curve or a freehand shape write hold mouse left, then move X Y along the path",
+    "for a curve or a freehand shape write hold mouse left (a long press), then move X Y along the path",
+)
+
 _PROMPTS = {
     "macos": _TEMPLATE.format(
         os_name="macOS", modifier="cmd", shortcuts=_MAC_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
@@ -115,6 +131,20 @@ _PROMPTS = {
     ),
     "linux": _TEMPLATE.format(
         os_name="Linux", modifier="ctrl", shortcuts=_LINUX_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
+    ),
+    "android": (
+        _TEMPLATE.format(
+            os_name="Android phone",
+            modifier="ctrl",
+            shortcuts=_ANDROID_SHORTCUTS,
+            draw=DRAW_SECTION,
+            draw_in_app=_ANDROID_DRAW_IN_APP,
+        )
+        # The shared template says "a ... computer" and shows ctrl combos as
+        # the example keys; neither fits a touch phone.
+        .replace("operates a Android phone computer", "operates an Android phone")
+        .replace("press ctrl+l, press return, press ctrl+shift+t", "press return, press escape, press tab")
+        .replace("use the mouse as said below", "use touch as said below")
     ),
 }
 
@@ -247,7 +277,8 @@ def _guide_prompt(platform: str, draw: bool = True) -> str:
     prompt = GUIDE_PROMPT if draw else GUIDE_PROMPT_V1
     if platform == "macos":
         return prompt
-    return prompt.replace("things on their Mac", f"things on their {PLATFORM_NAMES[platform]} computer")
+    noun = "phone" if platform == "android" else "computer"
+    return prompt.replace("things on their Mac", f"things on their {PLATFORM_NAMES[platform]} {noun}")
 
 
 def system_prompt(
@@ -271,8 +302,8 @@ def system_prompt(
     coordinates, so it reads the same in every space.
     elements: add the element commands (only when this turn has a table).
     guide: the teaching prompt (Guide mode): say, point and ink only.
-    platform: the client's OS (session.create): ctrl shortcuts on windows and
-    linux. None: the brain's own OS.
+    platform: the client's OS (session.create): ctrl shortcuts on windows,
+    linux and android. None: the brain's own OS.
     language: the user's spoken language (ISO 639-1, "" = not set): adds a
     hint so requests in that language are read as such.
     draw: the client draws shapes, cards and ink (capability `draw`); off:

@@ -330,6 +330,10 @@ GLOBAL_COMBOS = {
         {"option", "shift", "tab"},
         {"option", "f2"},
     ],
+    # Android has no system-wide keyboard shortcuts: the client only ever
+    # injects keys into the focused app (plus Back/Home global actions, which
+    # are not chords). Nothing is refused as global.
+    "android": [],
 }
 
 

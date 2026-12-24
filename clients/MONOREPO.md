@@ -19,6 +19,7 @@ clients/
   brain/lines/             Rust brain, phase 2a: the command line grammar, key names and draw lines
   windows/                 Rust: Windows backends and the freefall-windows binary
   linux/                   Rust: Linux backends and the freefall-linux binary
+  android/                 Kotlin: the phone client (MediaProjection, accessibility, v1 protocol; see android/README.md)
   scripts/fake_brain.py    the real brain with the scripted fake model, for client tests
   Cargo.toml, Cargo.lock   Rust workspace, every dependency pinned
 protocol/
@@ -81,8 +82,8 @@ The brain stays Python and ships inside each installer.
   goes to the brain.
 - Esc twice stops everything. A client without UI denies every confirmation.
 - Guide mode never acts: the client refuses every input-posting line itself.
-- `session.create` names the client's `platform` (macos, windows, linux), so
-  the brain plans ctrl shortcuts on Windows and Linux.
+- `session.create` names the client's `platform` (macos, windows, linux,
+  android), so the brain plans ctrl shortcuts on Windows, Linux and Android.
 - The brain listens on loopback only.
 
 ## Help wanted: first tasks

@@ -139,17 +139,18 @@ impl Mode {
 }
 
 /// `platform` in session.create: which keyboard the planner writes for
-/// (ctrl shortcuts on Windows and Linux, cmd on macOS).
-pub const PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
+/// (ctrl shortcuts on Windows, Linux and Android, cmd on macOS).
+pub const PLATFORMS: [&str; 4] = ["macos", "windows", "linux", "android"];
 
 /// The platform a client binary declares, from its name: "freefall-windows/…"
-/// is windows, "freefall-linux/…" linux. Other names (tests) declare none and
-/// the brain assumes macOS.
+/// is windows, "freefall-linux/…" linux, "freefall-android/…" android. Other
+/// names (tests) declare none and the brain assumes macOS.
 pub fn platform_of(client_name: &str) -> Option<&'static str> {
     let base = client_name.split('/').next().unwrap_or_default();
     match base {
         "freefall-windows" => Some("windows"),
         "freefall-linux" => Some("linux"),
+        "freefall-android" => Some("android"),
         _ => None,
     }
 }

@@ -14,8 +14,11 @@ from __future__ import annotations
 import sys
 import types
 
-# What sys.platform says on each OS the brain runs on.
-SYS_PLATFORM = {"macos": "darwin", "windows": "win32", "linux": "linux"}
+# What sys.platform says on each OS the brain runs on. An Android client's
+# brain runs on a desktop companion (phone -> LAN), so its key names read as
+# on Linux: no Windows forward-delete quirk, and nothing else follows the
+# phone (the client maps keys itself).
+SYS_PLATFORM = {"macos": "darwin", "windows": "win32", "linux": "linux", "android": "linux"}
 
 # The host the running test chose with as_brain_host; None: the machine's own.
 HOST: str | None = None
