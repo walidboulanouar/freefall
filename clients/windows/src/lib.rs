@@ -8,7 +8,8 @@
 //!   the bound process (pid plus creation time), composited on black; no
 //!   window, no frame ([`frame`], [`winlist`], `win::capture`).
 //! - accessibility: UI Automation, one cache request on the target's own
-//!   windows; password fields are never read ([`uia`], `win::ax`).
+//!   windows; password fields are never read, only listed by role and frame
+//!   and focused by element ([`uia`], `win::ax`).
 //! - input: UIA patterns (Invoke, Toggle, Select, Value, SetFocus) for
 //!   element lines and posted window messages for raw lines in background
 //!   mode, never moving the pointer ([`background`]); SendInput tagged with
@@ -120,6 +121,7 @@ fn desktop(args: &[String]) -> Result<(), String> {
         fake: false,
         seconds: 3600,
         yes: false,
+        show_password_managers: false,
     };
     win::init()?;
     let binding = a.private.as_deref().map(win::find_target).transpose()?;
