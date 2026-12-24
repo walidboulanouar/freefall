@@ -1031,6 +1031,15 @@ final class AppState: ObservableObject {
             let n = CompanionNotice.error(code: e.code, message: e.message)
             if n.full != n.short { self?.showProblem(n.full) }
         }
+        s.events.captureRecovered = { [weak self, weak s] previous in
+            guard let self, let s, self.session === s, self.answerIsProblem,
+                  ["accessibility", "capture_start"].contains(where: {
+                      self.answer == CompanionNotice.error(code: $0, message: previous).full
+                  }) else { return }
+            self.answer = nil
+            self.answerNote = nil
+            self.answerIsProblem = false
+        }
         s.events.clock = { [weak self] c in self?.clock(c) }
         s.events.log = { NSLog("Freefall: %@", $0) }
     }
@@ -1513,7 +1522,7 @@ final class AppState: ObservableObject {
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
-        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
+        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line, outcome: out), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
@@ -1534,15 +1543,18 @@ extension Step {
     /// What history.json keeps of this step: a typed value only as its length
     /// ("Typed 12 chars"), never the text. The step on screen keeps the words
     /// until the app quits. Older files lose their typed text on the next save.
-    /// The text this step typed, nil for any other step.
+    /// The text this step typed, nil for any other step and for a step loaded
+    /// from history.json: its "[typed 12 chars]" is a length, not text to count again.
     var typedText: String? {
         switch CommandParser.parse(line)?.command {
-        case .type(let t)?, .typeElement(_, let t)?: return t
+        case .type(let t)?, .typeElement(_, let t)?:
+            return t.range(of: #"^\[typed \d+ chars?\]$"#, options: .regularExpression) == nil ? t : nil
         default: return nil
         }
     }
 
     var persisted: Step {
+        guard typedText != nil else { return self }
         let n: Int, prefix: String
         switch CommandParser.parse(line)?.command {
         case .type(let t)?: (n, prefix) = (t.unicodeScalars.count, "type")
@@ -1552,8 +1564,21 @@ extension Step {
         var s = self
         let chars = n == 1 ? "char" : "chars"
         s.line = "\(prefix) [typed \(n) \(chars)]"
-        s.text = "Typed \(n) \(chars)"
+        s.text = ok ? "Typed \(n) \(chars)" : Self.words(refused: line, via: via)
         return s
+    }
+
+    /// The words for a step that ran, or that did not: "Clicked" only when it
+    /// was. `via` "none" means no input was posted.
+    static func words(for line: String, outcome: ExecOutcome) -> String {
+        outcome.ok ? words(for: line) : words(refused: line, via: outcome.via)
+    }
+
+    /// The verb only, never the typed text: this is also what history.json keeps.
+    static func words(refused line: String, via: String) -> String {
+        // From the parser: `type:"text"` has no space to split the verb off at.
+        let verb = CommandParser.parse(line)?.command?.verb ?? "step"
+        return via == "none" ? "Not sent: \(verb)" : "Not finished: \(verb)"
     }
 
     /// Plain words for a command line ("click 712 116" -> "Clicked").

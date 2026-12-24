@@ -140,3 +140,24 @@ def test_timeout_is_logged(capsys):
     errors, notes, _ = finish(raises=TimeoutError())
     assert errors == [{"code": "timeout", "message": "Task exceeded its time limit"}]
     assert "timeout: Task exceeded its time limit" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("reason", ["User stopped the task", "Drive consent was withdrawn", "The session closed"])
+def test_explicit_stop_records_fixed_reason_not_request(reason, capsys):
+    async def run():
+        session = Session(Config())
+        session.emit = AsyncMock()
+        task = session.tasks.add("private request text", activate=True)
+        session.current = task.id
+        session.job = asyncio.create_task(asyncio.sleep(5))
+        try:
+            await session.stop(False, reason=reason)
+            assert session.current is None and session.job.cancelled()
+            assert session.describe(session.tasks.get(task.id))["state"] == "stopped"
+            assert session.tasks.notes(task.id) == [reason]
+        finally:
+            await session.close()
+
+    asyncio.run(run())
+    logged = capsys.readouterr().err
+    assert f"stopped: {reason}" in logged and "private request text" not in logged

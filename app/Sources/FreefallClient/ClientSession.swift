@@ -104,6 +104,8 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    /// A current, fixed-text capture problem ended; a safe real frame flowed.
+    public var captureRecovered: (String) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -410,20 +412,7 @@ public final class ClientSession {
 
     func startCapture() {
         let c = newCapturer()
-        c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
-        c.onHold = { [weak self] why, since in
-            DispatchQueue.main.async { self?.heldFrames(why, since: since) }
-        }
-        c.onError = { [weak self] e in
-            DispatchQueue.main.async {
-                self?.events.log(e)
-                if e.contains("target app exited") { self?.capturing = false }
-                if e == ScreenCapturer.needsAccessibility {
-                    self?.overlay?.model.showError("Allow Accessibility to share the screen")
-                    self?.events.error(ErrorEvent(code: "accessibility", message: e))
-                }
-            }
-        }
+        follow(c)
         capturer = c
         capturing = true
         Task {
@@ -436,7 +425,51 @@ public final class ClientSession {
         watchTargetApp()
     }
 
+    /// Holds and errors from `c` count only while it is this session's
+    /// capturer: a replaced one may still have a callback on its way.
+    func follow(_ c: ScreenCapturer) {
+        c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
+        c.onHold = { [weak self, weak c] why, since in
+            DispatchQueue.main.async {
+                guard let self, let c, self.capturer === c, !c.stopped else { return }
+                self.heldFrames(why, since: since)
+            }
+        }
+        c.onError = { [weak self, weak c] e in
+            DispatchQueue.main.async {
+                guard let self, let c, self.capturer === c else { return }
+                self.events.log(e)
+                if e.contains("target app exited") {
+                    self.capturing = false
+                    self.showCaptureProblem("The shared app closed", code: "capture_start")
+                }
+                guard !c.stopped else { return }
+                if e == ScreenCapturer.needsAccessibility {
+                    let message = AXPermission.trusted ? ScreenCapturer.accessibilityProbeFailed : e
+                    self.showCaptureProblem(message, code: "accessibility", short: "Cannot verify password masking")
+                }
+            }
+        }
+    }
+
     private var lastCaptureFailure: String?
+
+    /// Current capture state, not the historical answer card or the OS grant.
+    public var captureProblem: String? { lastCaptureFailure ?? framesHeld?.why.overlayText }
+
+    func showCaptureProblem(_ message: String, code: String, short: String? = nil) {
+        guard lastCaptureFailure != message else { return }
+        lastCaptureFailure = message
+        overlay?.model.showError(short ?? message)
+        events.error(ErrorEvent(code: code, message: message))
+    }
+
+    func recoverCaptureProblem() {
+        guard let prior = lastCaptureFailure else { return }
+        lastCaptureFailure = nil
+        events.log("capture recovered: safe frame sent")
+        events.captureRecovered(prior)
+    }
 
     /// The socket can be healthy even when capture never produced a frame.
     /// Keep system error text and private app names out of the overlay.
@@ -454,10 +487,7 @@ public final class ClientSession {
         }
         events.log("capture failed: \(cause.domain) (\(cause.code))")
         // Launching any app can trigger a retry in Private mode.
-        guard lastCaptureFailure != message else { return }
-        lastCaptureFailure = message
-        overlay?.model.showError(message)
-        events.error(ErrorEvent(code: "capture_start", message: message))
+        showCaptureProblem(message, code: "capture_start")
     }
 
     /// False when target-app capture refused (app not on screen yet) or the
@@ -700,7 +730,7 @@ public final class ClientSession {
 
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen, mayTalk else { return }
-        lastCaptureFailure = nil
+        if config.captureEnabled { recoverCaptureProblem() }
         lastFrameSeq = max(lastFrameSeq, f.seq)
         // A frame goes out: whatever held frames before (even a capture that
         // was restarted while holding) is over.

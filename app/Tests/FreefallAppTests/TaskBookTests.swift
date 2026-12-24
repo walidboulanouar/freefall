@@ -1,4 +1,5 @@
 import Foundation
+import FreefallClient
 import FreefallCore
 import Testing
 @testable import FreefallApp
@@ -131,4 +132,49 @@ private func step(_ id: String, _ line: String) -> Step {
                             mode: "background", steps: [Step(id: "c_1", line: "type \"lunch with Priya at noon\"", text: "", status: .done)])
     let back = try JSONDecoder().decode([TaskRecord].self, from: try #require(HistoryStore.encoded([record], session: "s")))
     #expect(back[0].title == title && !back[0].titleIsRedacted)
+}
+
+@Test func aRefusedClickIsNotShownAsClicked() {
+    let refused = ExecOutcome(ok: false, error: "off_target_window: blocked by another app's window", via: "none")
+    #expect(Step.words(for: "click 49 111 left", outcome: refused) == "Not sent: click")
+    #expect(Step.words(for: "type \"private words\"", outcome: ExecOutcome(ok: false, error: "target_changed", via: "pid-events")) == "Not finished: type")
+    #expect(Step.words(for: "click 49 111 left", outcome: ExecOutcome(ok: true, via: "hid-events")) == "Clicked")
+}
+
+/// The parser takes `type:"text"`, so the words for a refused step may not
+/// split the verb off at a space: the text would be kept in history.json.
+@Test(arguments: ["type:\"hunter2\"", "type\"hunter2\"", "type: hunter2", "type:\"hunter2 again\"", "type #4 \"hunter2\""])
+func aRefusedTypeNeverKeepsItsTextHoweverItIsWritten(line: String) {
+    for via in ["none", "pid-events"] {
+        let refused = ExecOutcome(ok: false, error: "target_not_front", via: via)
+        let step = Step(id: "c", line: line, text: Step.words(for: line, outcome: refused), status: .failed, ok: false, via: via)
+        #expect(step.text == (via == "none" ? "Not sent: type" : "Not finished: type"))
+        #expect(!step.persisted.text.contains("hunter2") && !step.persisted.line.contains("hunter2"))
+    }
+}
+
+/// The whole path: the outcome the client reports, the step on screen, the
+/// saved file and what a restart shows from it.
+@MainActor @Test func aRefusedStepStaysRefusedInHistoryAfterARestart() throws {
+    let suite = "ai.freefall.app.refused-step-tests"
+    let store = UserDefaults(suiteName: suite)!
+    store.removePersistentDomain(forName: suite)
+    let s = AppState(store: store)
+    s.brainSession = "s"
+    s.tasks = [TaskRecord(id: "r", run: "s/1", title: "sign in", state: "active", started: Date(timeIntervalSince1970: 0), mode: "drive")]
+    let cases: [(line: String, out: ExecOutcome, text: String)] = [
+        ("click 49 111 left", ExecOutcome(ok: false, error: "off_target_window", via: "none"), "Not sent: click"),
+        ("type \"hunter2-Secret\"", ExecOutcome(ok: false, error: "target_not_front", via: "none"), "Not sent: type"),
+        ("type #4 \"hunter2-Secret\"", ExecOutcome(ok: false, error: "off_target_element", via: "hid-events"), "Not finished: type"),
+        ("type \"hello\"", ExecOutcome(ok: true, via: "pid-events"), "Typed 5 chars"),
+    ]
+    for (i, c) in cases.enumerated() { s.commandDone(WireCommand(cmdID: "c_\(i)", line: c.line), c.out) }
+    #expect(s.tasks[0].steps.map(\.text).prefix(3) == ["Not sent: click", "Not sent: type", "Not finished: type"])
+    var data = try #require(HistoryStore.encoded(s.tasks, session: "s"))
+    for _ in 0..<2 {  // saved again after a restart: the words stay
+        #expect(!String(decoding: data, as: UTF8.self).contains("hunter2"))
+        let back = try JSONDecoder().decode([TaskRecord].self, from: data)
+        #expect(back[0].steps.map(\.text) == cases.map(\.text))
+        data = try #require(HistoryStore.encoded(back, session: "s"))
+    }
 }

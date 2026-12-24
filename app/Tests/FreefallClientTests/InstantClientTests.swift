@@ -26,6 +26,15 @@ import Testing
         return e
     }
 
+    @Test func onlyAnOpenThatTimedOutMayHaveHappened() {
+        for (error, via) in [("open_timeout", "workspace"), ("open_failed", "none")] {
+            let e = executor(.drive, opens: Opens())
+            e.performOpen = { _, _ in error }
+            let out = e.execute(.open(target: "https://example.com"), mapping: nil)
+            #expect(!out.ok && out.error == error && out.via == via)
+        }
+    }
+
     @Test func webAndDraftUseOnlyTheWorkspace() throws {
         let opens = Opens()
         for (address, kind) in [("https://example.com", "url"), ("http://example.com/a", "url"),

@@ -404,6 +404,45 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
+# Why a task stopped, in words for the user. Only for codes listed here: the
+# rest of a client error may hold text from the screen or another app.
+REFUSAL_REASONS = {
+    "off_target_window": "that spot is covered by another app's window, or is outside the app's window. "
+    "Move what covers it and try again",
+    "no_target_app": "the app Freefall was acting in is not available",
+    "target_changed": "the app Freefall was acting in changed or left the front, so it stopped",
+    "target_not_front": "the app Freefall was acting in is not in front",
+    "off_target_element": "that control is not in the app Freefall is acting in, or that app did not come to the front",
+    "element_disabled": "that control is disabled",
+    "no_frame_mapping": "the screenshot could not be matched to the screen",
+    "bad_command": "the app did not accept that step",
+    "mode_unavailable": "that mode is not available",
+    "open_not_found": "no app or folder has that name on this computer",
+    "open_failed": "it could not be opened",
+    "open_timeout": "it did not open in time. It may still open",
+    "off_target_app": "this session only acts in the app you shared",
+    "replacement_unverified": "the new text could not be confirmed in the field. Check the field before trying again",
+}
+# These can come back after part of the step went out (typed characters, a
+# replaced selection, an app still launching), so the reason claims nothing.
+MAYBE_SENT = frozenset({"target_changed", "open_timeout", "replacement_unverified"})
+
+
+def refusal_reason(error, verdict=None, verb=None) -> str:
+    """The stop reason for a step that did not run, with its error code."""
+    code = error.split(":")[0].strip() if isinstance(error, str) else ""
+    if why := REFUSAL_REASONS.get(code):
+        if code not in MAYBE_SENT:
+            # `type #N` can click the field before it is refused, so for typing
+            # only the text is known not to have gone out.
+            why += ". Nothing was typed" if verb in ("type", "el_type") else ". Nothing was sent"
+        return f"{why} ({code})"
+    if verdict == "deny" and (not error or code == "denied"):
+        # The gate said no, or the user did (a password field asks after the client refused).
+        return "that step was not allowed, so it did not run"
+    return "command failed or denied"
+
+
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
@@ -579,7 +618,9 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger(timing.extra.get("stop_reason") or "command failed or denied")
+                self.killswitch.trigger(
+                    timing.extra.get("stop_reason") or refusal_reason(error, timing.extra.get("verdict"), cmd.verb)
+                )
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:

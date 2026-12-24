@@ -83,12 +83,20 @@ import Testing
         let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
                                     clickCenter: { clicks += 1; return ExecOutcome(ok: true, via: "stub-click") })
         #expect(!out.ok && out.error == "off_target_element")
+        #expect(out.via == "stub-click")  // the click went out: not "none"
         #expect(clicks == 1)  // it tried to bring the target forward first
         #expect(poster.log.isEmpty && e.postedCount == 0)
         // A refused click (e.g. another window covers the field) also posts no keys.
         let blocked = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, axInsert: { nil },
                                         clickCenter: { ExecOutcome(ok: false, error: "off_target_window: blocked", via: "none") })
-        #expect(blocked.error == "off_target_window: blocked" && poster.log.isEmpty)
+        #expect(blocked.error == "off_target_window: blocked" && blocked.via == "none" && poster.log.isEmpty)
+        // Clicked, then the keys themselves are refused: the click still counts.
+        e.boundTarget = { nil }
+        e.frontmostPID = { 42 }
+        let gone = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, axInsert: { nil },
+                                     clickCenter: { ExecOutcome(ok: true, via: "stub-click") })
+        #expect(gone.error == "no_target_app" && gone.via == "stub-click" && poster.log.isEmpty)
+        e.boundTarget = { ProcessIdentity(pid: 42, startSec: 1, startUsec: 0) }
         // Once the target is frontmost the key fallback runs (recorded here, not posted).
         e.frontmostPID = { 42 }
         let typed = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },

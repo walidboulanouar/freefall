@@ -583,13 +583,16 @@ public final class Executor {
         }
         let t = clock.now()
         let expected = Self.normalizeAXText(text)
-        guard let attribute = [kAXSelectedTextAttribute, kAXValueAttribute].first(where: field.isSettable),
-              field.set(attribute, text), waitForAXValue(field, matching: { Self.normalizeAXText($0) == expected }) != nil else {
-            // An ambiguous write must never be retried as an append.
+        guard let attribute = [kAXSelectedTextAttribute, kAXValueAttribute].first(where: field.isSettable) else {
             return ExecOutcome(ok: false, error: "replacement_unverified", via: "none")
         }
-        return ExecOutcome(ok: true, via: attribute == kAXSelectedTextAttribute ? "ax-insert" : "ax-value",
-                           postedAt: t, observed: field.summary(), planned: planned)
+        let via = attribute == kAXSelectedTextAttribute ? "ax-insert" : "ax-value"
+        guard field.set(attribute, text), waitForAXValue(field, matching: { Self.normalizeAXText($0) == expected }) != nil else {
+            // An ambiguous write must never be retried as an append, and it
+            // may be in the field: not reported as "none".
+            return ExecOutcome(ok: false, error: "replacement_unverified", via: via)
+        }
+        return ExecOutcome(ok: true, via: via, postedAt: t, observed: field.summary(), planned: planned)
     }
 
     static func normalizeAXText(_ s: String) -> String {
@@ -805,7 +808,10 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
-        if let err = performOpen(target, mode == .drive) { return fail(err) }
+        if let err = performOpen(target, mode == .drive) {
+            // Asked, but no answer in time: it may still open.
+            return err == "open_timeout" ? ExecOutcome(ok: false, error: err, via: "workspace") : fail(err)
+        }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
         // "Safari"` came back as no_target_app, or went to the app used before.
@@ -1075,29 +1081,38 @@ public final class Executor {
 
     func typeIntoElement(_ text: String, pid: pid_t, mapping: Mapping?, focus: () -> Bool, axOnly: Bool = false,
                          axInsert: () -> ExecOutcome?, clickCenter: () -> ExecOutcome) -> ExecOutcome {
-        var clicked = false
+        var clickedVia: String?
+        // "none" means no input was posted. After the click that is not so,
+        // even when nothing was typed.
+        func afterClick(_ out: ExecOutcome) -> ExecOutcome {
+            guard let clickedVia, !out.ok, out.via == "none" else { return out }
+            var out = out
+            out.via = clickedVia
+            return out
+        }
         if !focus() {
             if axOnly { return Self.axFocusFailed }
             let c = clickCenter()
             guard c.ok else { return c }
-            clicked = true
+            clickedVia = c.via
         }
-        if let out = axInsert() { return out }
+        if let out = axInsert() { return afterClick(out) }
         if mode == .drive && frontmostPID() != pid {
-            if !clicked {
+            if clickedVia == nil {
                 if axOnly { return Self.axFocusFailed }
                 let c = clickCenter()
                 guard c.ok else { return c }
+                clickedVia = c.via
             }
             guard waitFrontmost(pid) else {
-                return ExecOutcome(ok: false, error: "off_target_element", via: "none",
-                                   observed: ["detail": "target app is not frontmost; keys would reach another app"])
+                return afterClick(ExecOutcome(ok: false, error: "off_target_element", via: "none",
+                                              observed: ["detail": "target app is not frontmost; keys would reach another app"]))
             }
         }
         let prevPreferAX = preferAX
         preferAX = false
         defer { preferAX = prevPreferAX }
-        return execute(.type(text: text), mapping: mapping)  // keys to the focused field
+        return afterClick(execute(.type(text: text), mapping: mapping))  // keys to the focused field
     }
 
     func waitFrontmost(_ pid: pid_t) -> Bool {

@@ -2928,12 +2928,19 @@ class Brain:
                 self.tasks.activate(self.note_task_id)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
-            return RunResult(
-                "error",
-                error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
-            )
+            # The client can publish a privacy hold during that initial wait.
+            # Give it the usual bounded recovery window instead of mistaking
+            # a withheld first frame for a crashed planner or missing grant.
+            if self.frames_held and self.frames_held() is not None:
+                if (why := await self._wait_frames()) is not None:
+                    return RunResult("error", error=f"Screen withheld before planning: {why}")
+                first = self.ring.newest()
+            if first is None:
+                return RunResult(
+                    "error", error="No screen frame arrived before planning; no active capture hold was reported"
+                )
         utterance = self.transcript[-1] if self.transcript else task
-        await self.ground_target(utterance, self.ring.newest() or first)
+        grounded = False
         result = RunResult("max_turns")
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
@@ -2955,6 +2962,11 @@ class Brain:
                 result.status, result.error = "error", f"the app stopped sending the screen: {why}"
                 self.print(f"stopped: {result.error}")
                 break
+            if not grounded:
+                # Grounding can itself call a model. Never pass it an image
+                # from before the privacy hold or one still being withheld.
+                await self.ground_target(utterance, self.ring.newest() or first)
+                grounded = True
             turn += 1
             early = None
             if (

@@ -835,7 +835,7 @@ class Session:
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])
                     if not self.consent and self.mode == "drive":
-                        await self.stop()
+                        await self.stop(reason="Drive consent was withdrawn")
                         self.mode = "dry-run"
             case "computer.command.results":
                 for r in d["results"]:
@@ -848,7 +848,7 @@ class Session:
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
-                await self.stop()
+                await self.stop(reason=self.NACK_REASONS.get(d.get("scope"), "The app stopped the task"))
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "routines.set":
@@ -886,7 +886,7 @@ class Session:
                 if not self.tasks.get(key):
                     raise ValueError("unknown task")
                 if self.current == key or (event["type"] == "task.activate" and self.job and not self.job.done()):
-                    await self.stop()
+                    await self.stop(reason="User changed the active task")
                 if event["type"] == "task.activate":
                     # Re-activation keeps the task's origin: a model-added task stays "model".
                     await self.start(self.tasks.get(key).title, key=key, user=key in self.user_tasks)
@@ -894,7 +894,8 @@ class Session:
                     self.tasks.done(key)
                     self.asked.discard(key)  # the user closed it: no longer waiting
                     if event["type"] == "task.dismiss":
-                        self.stopped.add(key)
+                        if key not in self.stopped:
+                            self.record_stop(key, "User dismissed the task")
                     else:
                         self.stopped.discard(key)
                     await self.publish_tasks()
@@ -1220,12 +1221,20 @@ class Session:
             self.fresh_after = None
             return
 
+    NACK_REASONS = {"user-input": "User input interrupted the task", "escape": "User stopped the task"}
+
+    def record_stop(self, task_id: int, reason: str) -> None:
+        """Fixed local explanations only, never the request or screen text."""
+        self.stopped.add(task_id)
+        self.tasks.note(reason, task_id)
+        log(f"task {task_id} stopped: {reason}")
+
     async def _cancelled_job(self, t):
         # Closing Live can cancel a job through its delegate watcher.
         # Explicit Stop and session shutdown already finish it in stop().
         if self.stopping or self.job is not asyncio.current_task() or self.current != t.id:
             return
-        self.stopped.add(t.id)
+        self.record_stop(t.id, "The task was cancelled")
         self.tasks.done(t.id)
         self.current = None
         with suppress(Exception):  # a disconnected client must not mask cancellation
@@ -1287,7 +1296,12 @@ class Session:
                     message = with_hint(message, slow_local_hint(self.cfg, self.platform))
                 self.tasks.note(failure_note(result, message), t.id)
                 self.stopped.add(t.id)
-                log(f"task {t.id} {result.status}: {message}")
+                if (result.error or "").startswith("Screen withheld before planning: "):
+                    log(f"task {t.id} stopped: Screen withheld before planning")
+                elif (result.error or "").startswith("No screen frame arrived before planning; "):
+                    log(f"task {t.id} stopped: No screen frame arrived before planning")
+                else:
+                    log(f"task {t.id} {result.status}: {message}")
                 await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             message = with_hint("Task exceeded its time limit", slow_local_hint(self.cfg, self.platform))
@@ -1390,6 +1404,7 @@ class Session:
                 status = "no_change" if moved is False else "unchecked"
                 why = self.SCROLL_NOT_SEEN[status]
                 self.tasks.note(why, t.id)
+                log(f"task {t.id} stopped: {why}")
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}”: {why}"[:300])
             elif not ran:
                 self.stopped.add(t.id)
@@ -1404,6 +1419,7 @@ class Session:
                         else "stopped"
                     )
                 )
+                log(f"task {t.id} stopped: {self.INSTANT_ERRORS.get(why.split(':')[0], 'Command did not run')}")
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
@@ -1411,16 +1427,17 @@ class Session:
         except AgentActing as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
+            log(f"task {t.id} refused: {acting_code(exc)}")
             await self.emit("error", code=acting_code(exc), message=str(exc))
         except instant.InstantError as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
+            log(f"task {t.id} stopped: Instant command could not begin")
             await self.emit("error", code="instant", message=str(exc))
         except TimeoutError:
             status = "timeout"
             message = "Task exceeded its time limit"
-            self.stopped.add(t.id)
-            self.tasks.note(message, t.id)
+            self.record_stop(t.id, message)
             await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
             await self._cancelled_job(t)
@@ -1582,7 +1599,7 @@ class Session:
         further model call happens in this session."""
         self.last_error = f"frame guard tripped: {self.frame_guard.tripped}"
         await self.live_stop()
-        await self.stop(False)
+        await self.stop(False, reason="Screen privacy guard stopped the task")
 
     @contextmanager
     def live_turn(self):
@@ -1671,7 +1688,7 @@ class Session:
         self.job = asyncio.create_task(run())
         return self.job
 
-    async def stop(self, notify=True):
+    async def stop(self, notify=True, *, reason="User stopped the task"):
         self.stopping = True
         try:
             cancelled = []
@@ -1698,7 +1715,7 @@ class Session:
                 waits.append(asyncio.wait(tools, timeout=LIVE_TOOL_STOP_WAIT_S))
             await asyncio.gather(*waits)
             if self.current:
-                self.stopped.add(self.current)
+                self.record_stop(self.current, reason)
                 self.tasks.done(self.current)
                 self.current = None
         finally:
@@ -1721,7 +1738,7 @@ class Session:
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):
                     await self.warming
-            await self.stop(False)
+            await self.stop(False, reason="The session closed")
 
     async def call(self, op, **args):
         if self.local and op == "run_task":
@@ -1776,7 +1793,7 @@ class Session:
                 self.mode = args["mode"]
                 return dict(mode=self.mode)
             case "stop":
-                await self.stop()
+                await self.stop(reason="A connected agent stopped the task")  # an MCP client, not the user
                 return dict(stopped=True)
             case "run_task":
                 args.pop("user", None)

@@ -490,6 +490,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     public static let needsAccessibility = "Freefall needs Accessibility access to hide password fields, so no screen is sent until it is allowed in System Settings > Privacy & Security > Accessibility."
 
+    public static let accessibilityProbeFailed = "Capture paused: macOS shows Accessibility on, but Freefall could not verify password masking. Freefall has not sent this frame."
+
     /// Password manager windows on screen now (Quartz points), blacked out
     /// with the password fields. Replaceable in tests.
     var passwordManagerWindows: () -> [CGRect] = {
