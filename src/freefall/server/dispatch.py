@@ -12,6 +12,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
+from ..capture.real import NO_CAPTURE, capture_refusal
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
@@ -293,6 +294,8 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
+        if s.mode in ("background", "drive") and (why := capture_refusal(cmd, frame)):
+            return ExecResult(cmd, error=why)
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
@@ -585,6 +588,8 @@ class SessionBrain(Brain):
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+            elif error and error.startswith(NO_CAPTURE):
+                self.killswitch.trigger(s.INSTANT_ERRORS[NO_CAPTURE])
             else:
                 self.killswitch.trigger(timing.extra.get("stop_reason") or "command failed or denied")
         elif cmd.verb == "note":

@@ -47,7 +47,7 @@ def test_holo31_points_on_the_grid_and_lands_in_frame_pixels(spec):
 
 @pytest.mark.parametrize(
     "spec",
-    ["ollama:qwen2.5vl:7b", "ollama:qwen3:4b", "ollama:qwen3.50-fake", "ollama:holo1.5:7b", "ollama:holonet"],
+    ["ollama:qwen3:4b", "ollama:qwen3.50-fake", "ollama:holo1.5:7b", "ollama:holonet"],
 )
 def test_pixel_models_are_unchanged(spec):
     space, args = click_for(spec)

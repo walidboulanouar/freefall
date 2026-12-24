@@ -34,6 +34,9 @@ not start with a verb are ignored (kept in `LineParser.prose`).
 
 from __future__ import annotations
 
+import functools
+import json
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Union
@@ -564,20 +567,84 @@ def parse_line(
 # validated on the grid, then converted to the frame's pixels (the whole
 # display or the app crop, whichever the frame is) and rewritten, so the
 # safety gate, the logs and the client only ever see pixels.
-PIXELS, NORM1000 = "pixels", "norm1000"
-COORDINATE_SPACES = (PIXELS, NORM1000)
+# "resized": pixels of the image the model really looks at. Qwen2.5-VL answers
+# in the pixels its server resized the screenshot to, and the server does not
+# say which size that was (Ollama enlarged an 872x576 app window to 1120x756,
+# so every click landed 28-31% too far right and down). The screenshot is
+# therefore sent at `resized_size`, which no server resizes again, and the
+# reply is scaled back to the frame.
+PIXELS, NORM1000, RESIZED = "pixels", "norm1000", "resized"
+COORDINATE_SPACES = (PIXELS, NORM1000, RESIZED)
 GRID = 1000
+# Qwen2.5-VL reads 28x28 pixel tiles. Servers round both sides to a multiple
+# of 28 and scale to fit their own tile limits: llama.cpp (Ollama 0.40, LM
+# Studio) takes 1024 to 4096 tiles, Ollama's older engine at most 1280, vLLM
+# and transformers 4 to 16384. 1024-1280 is inside all of them.
+TILE = 28
+MIN_TILES, MAX_TILES = 1024, 1280
 
 
-def grid_to_px(value: int, size: int) -> int:
-    """0-1000 grid -> [0, size - 1] pixels (same rule as Gemini computer use)."""
-    v = max(0, min(GRID - 1, value))
-    return max(0, min(size - 1, int(v / GRID * size)))
+@functools.lru_cache(maxsize=64)
+def resized_size(width: int, height: int) -> tuple[int, int]:
+    """The size a frame is sent at to a model that answers in resized pixels:
+    whole tiles, inside every known server's limits, with the frame's shape
+    kept as close as tiles allow and its area changed as little as possible."""
+    if any(type(d) is not int or d <= 0 for d in (width, height)):
+        raise ValueError("resized coordinates need positive integer screenshot dimensions")
+    best, best_cost = (0, 0), math.inf
+    for rows in range(1, MAX_TILES + 1):
+        exact = rows * width / height
+        for cols in {math.floor(exact), math.ceil(exact)}:
+            if not MIN_TILES <= cols * rows <= MAX_TILES:
+                continue
+            shape = abs(math.log(cols / exact))
+            area = abs(math.log(cols * rows * TILE * TILE / (width * height)))
+            cost = shape + area / 4
+            if cost < best_cost:
+                best, best_cost = (cols * TILE, rows * TILE), cost
+    if best == (0, 0):
+        raise ValueError(f"a {width}x{height} screenshot is too narrow to send to this model")
+    return best
 
 
-def grid_len_to_px(value: int, size: int) -> int:
+def space_size(space: str, width: int, height: int) -> tuple[int, int]:
+    """How far X and Y run in `space` over a width x height frame."""
+    if space == NORM1000:
+        return GRID, GRID
+    return resized_size(width, height) if space == RESIZED else (width, height)
+
+
+def px_to_space(x: int, y: int, width: int, height: int, space: str) -> tuple[int, int]:
+    """A frame pixel in the numbers the model writes (cursor, elements, hints)."""
+    if space == PIXELS:
+        return x, y
+    sw, sh = space_size(space, width, height)
+    return round(x * sw / max(1, width)), round(y * sh / max(1, height))
+
+
+def grid_to_px(value: int, size: int, grid: int = GRID) -> int:
+    """Scale first, then cap the endpoint to the last addressable pixel.
+    `grid`: how many steps the model's axis has (1000, or the resized side)."""
+    if type(size) is not int or size <= 0:
+        raise ValueError("normalized coordinates need positive integer screenshot dimensions")
+    v = max(0, min(grid, value))
+    return min(size - 1, v * size // grid)
+
+
+def normalized_point(x: int, y: int, width: int, height: int) -> tuple[int, int]:
+    """Strict single point on a 0..1000 grid, in the actual image's pixels.
+
+    Keep separate from the internal drawing scaler: untrusted model output
+    that is non-integral or outside the grid must never become an edge click.
+    """
+    if any(type(v) is not int or not 0 <= v <= GRID for v in (x, y)):
+        raise ValueError("normalized coordinates must be integers from 0 to 1000")
+    return grid_to_px(x, width), grid_to_px(y, height)
+
+
+def grid_len_to_px(value: int, size: int, grid: int = GRID) -> int:
     """A width or height on the grid -> pixels, at least 1."""
-    return max(1, round(max(0, min(GRID, value)) / GRID * size))
+    return max(1, round(max(0, min(grid, value)) / grid * size))
 
 
 def format_command(cmd: Command) -> str:
@@ -605,29 +672,133 @@ def format_command(cmd: Command) -> str:
     return cmd.raw
 
 
-def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
-    """Convert a command written on the 0-1000 grid to frame pixels.
+def grid_to_frame(cmd: Command, width: int, height: int, grid: tuple[int, int] = (GRID, GRID)) -> Parsed:
+    """Convert a command written on the 0-1000 grid to frame pixels, or one
+    written in resized pixels when `grid` is that image's size.
 
     Points, inspect and highlight sizes are scaled; a circle's radius is
     scaled by the mean of the frame's width and height (the grid stretches
     the two axes differently). Scroll amounts (DX DY) stay as they are, since
     the grammar defines them as an amount to scroll, not a place.
     """
+    if any(type(d) is not int or d <= 0 for d in (width, height)):
+        return Rejected(cmd.as_written, "normalized coordinates need positive integer screenshot dimensions", cmd.index)
     if cmd.verb in draw.ALL_DRAW_VERBS:
-        return draw.to_frame(cmd, width, height)
+        return draw.to_frame(cmd, width, height, grid)
     if cmd.verb not in COORD_VERBS:
         return cmd
+    gw, gh = grid
     a = dict(cmd.args)
     for kx, ky in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
         if kx in a:
-            a[kx], a[ky] = grid_to_px(a[kx], width), grid_to_px(a[ky], height)
+            a[kx], a[ky] = grid_to_px(a[kx], width, gw), grid_to_px(a[ky], height, gh)
     if cmd.verb in RECT_VERBS:
-        a["w"], a["h"] = grid_len_to_px(a["w"], width), grid_len_to_px(a["h"], height)
+        a["w"], a["h"] = grid_len_to_px(a["w"], width, gw), grid_len_to_px(a["h"], height, gh)
     if cmd.verb == "circle":
-        a["r"] = grid_len_to_px(a["r"], round((width + height) / 2))
+        a["r"] = grid_len_to_px(a["r"], round((width + height) / 2), round((gw + gh) / 2))
     out = Command(cmd.verb, a, cmd.raw, cmd.index, source=cmd.raw)
     out.raw = format_command(out)
     return out
+
+
+# --------------------------------------------------------------- JSON replies
+# Qwen2.5-VL, Qwen3-VL and Holo often answer a location as JSON, usually in a
+# code fence: [{"point_2d": [917, 147], "label": "Cancel"}],
+# {"bbox_2d": [867, 130, 969, 173]} or {"x": 818, "y": 197}.
+MAX_JSON_CHARS = 2_000
+JSON_ACTIONS = {
+    "click": "click",
+    "left_click": "click",
+    "tap": "click",
+    "double_click": "double",
+    "double": "double",
+    "right_click": "right_click",
+    "move": "move",
+    "mouse_move": "move",
+    "hover": "move",
+}
+JSON_REFUSED = "JSON is not a command: write one line, for example click X Y"
+
+
+def _unique(pairs):
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("repeated key in JSON reply")
+    return out
+
+
+def _no_constant(name: str):
+    raise ValueError(f"{name} in JSON reply")
+
+
+def load_json(text: str) -> Any:
+    """json.loads that refuses a repeated key and NaN or Infinity."""
+    try:
+        return json.loads(text, object_pairs_hook=_unique, parse_constant=_no_constant)
+    except RecursionError:
+        raise ValueError("JSON reply nested too deep") from None
+
+
+def json_point(data: Any) -> tuple[int, int] | None:
+    """The one place a JSON reply names, in the numbers the model wrote: a
+    point, or the centre of a box. None when there is no place, more than
+    one, or it is malformed: guessing between places would click a wrong one."""
+    if isinstance(data, list) and len(data) == 1:
+        data = data[0]
+    if not isinstance(data, dict):
+        return None
+    found = []
+    for keys, n in ((("point_2d", "point", "coordinate"), 2), (("bbox_2d", "bbox"), 4)):
+        found += [(data[k], n) for k in keys if k in data]
+    if "x" in data or "y" in data:
+        found.append(([data.get("x"), data.get("y")], 2))
+    if len(found) != 1:
+        return None
+    v, n = found[0]
+    if not isinstance(v, list) or len(v) != n:
+        return None
+    if any(type(c) not in (int, float) or not 0 <= c <= 1_000_000 for c in v):
+        return None
+    if max(v) <= 1 and any(type(c) is float for c in v):
+        return None  # fractions of the screen: read as pixels they are its top left corner
+    if n == 2:
+        return round(v[0]), round(v[1])
+    x0, y0, x1, y1 = v
+    return (int((x0 + x1) / 2), int((y0 + y1) / 2)) if x0 < x1 and y0 < y1 else None
+
+
+def json_command(data: Any) -> str | None:
+    """The command line a JSON reply stands for, or None unless it names one
+    known pointer action and one place."""
+    if isinstance(data, list) and len(data) == 1:
+        data = data[0]
+    point = json_point(data)
+    if point is None:
+        return None
+    actions = [data[k] for k in ("action", "type") if k in data]
+    verb = JSON_ACTIONS.get(actions[0].strip().lower()) if len(actions) == 1 and isinstance(actions[0], str) else None
+    return f"{verb} {point[0]} {point[1]}" if verb else None
+
+
+def _names_a_place(text: str) -> bool:
+    try:
+        return json_point(load_json(text)) is not None
+    except ValueError:
+        return True  # JSON, but not to be trusted
+
+
+def reply_point(text: str) -> tuple[int, int] | None:
+    """The place in a grounding model's whole reply when that reply is JSON,
+    with or without a code fence. The caller already knows the action."""
+    s = text.strip()
+    if m := re.fullmatch(r"```[A-Za-z]*\s*(.*?)\s*```", s, re.S):
+        s = m.group(1)
+    if s[:1] not in ("{", "[") or len(s) > MAX_JSON_CHARS:
+        return None
+    try:
+        return json_point(load_json(s))
+    except ValueError:
+        return None
 
 
 @dataclass
@@ -635,7 +806,13 @@ class LineParser:
     """Feed streamed text; get complete, validated commands back immediately.
 
     `width`/`height` are the frame's pixel size. With `space="norm1000"` the
-    model's numbers are read on a 0-1000 grid and converted to that size.
+    model's numbers are read on a 0-1000 grid and converted to that size;
+    with `space="resized"`, in pixels of the image it was sent (resized_size).
+
+    A JSON reply (bare or in a code fence, on one line or several) is read as
+    one command when it names an action and one place (json_command). A place
+    without an action is where something is, not a request to click it: it is
+    rejected, so the model is told how to answer.
     """
 
     width: int | None = None
@@ -646,14 +823,15 @@ class LineParser:
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
+    pending: str = ""  # an unfinished JSON reply
 
     def __post_init__(self) -> None:
         if self.space not in COORDINATE_SPACES:
             raise ValueError(f"unknown coordinate space {self.space!r}; use one of {COORDINATE_SPACES}")
-        if self.space == NORM1000 and not (self.width and self.height and self.width > 0 and self.height > 0):
+        if self.space != PIXELS and any(type(d) is not int or d <= 0 for d in (self.width, self.height)):
             # Without the frame size, grid points cannot be converted and
             # would reach the client as if they were pixels.
-            raise ValueError(f"{NORM1000} needs the frame width and height, got {self.width}x{self.height}")
+            raise ValueError(f"{self.space} needs the frame width and height, got {self.width}x{self.height}")
 
     def feed(self, chunk: str) -> list[Parsed]:
         self.buffer += chunk
@@ -665,27 +843,73 @@ class LineParser:
 
     def flush(self) -> list[Parsed]:
         line, self.buffer = self.buffer, ""
-        return self._line(line) if line.strip() else []
+        out = self._line(line) if line.strip() else []
+        self._drop_json()
+        return out
+
+    def _drop_json(self) -> None:
+        """JSON that never became complete is prose: nothing in it runs."""
+        if self.pending:
+            self.prose.append(self.pending.strip())
+            self.pending = ""
 
     def _line(self, line: str) -> list[Parsed]:
         stripped = line.strip()
         if stripped.startswith("```"):
+            self._drop_json()
             self.in_fence = not self.in_fence
             rest = stripped.lstrip("`").strip()
             # ```text  -> language tag, ignore; ```click 1 2``` -> command
             if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS:
                 return []
-            line = rest
-        if self.space == NORM1000:
-            # Validate on the grid (0..1000 inclusive), then convert.
-            p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)
-            if isinstance(p, Command):
-                p = grid_to_frame(p, self.width, self.height)
-        else:
+            line = stripped = re.sub(r"^json\s*(?=[\[{])", "", rest, flags=re.I)
+        if self.pending or stripped[:1] in ("{", "["):
+            return self._json(stripped)
+        return self._command(line)
+
+    def _json(self, text: str) -> list[Parsed]:
+        text = text.rstrip("`").rstrip()
+        first = not self.pending
+        self.pending += text + "\n"
+        if len(self.pending) > MAX_JSON_CHARS:
+            self._drop_json()
+            return []
+        try:
+            data = load_json(self.pending)
+        except json.JSONDecodeError as e:
+            if not first or e.pos >= len(text) or e.msg.startswith("Unterminated string"):
+                return []  # not complete yet
+            # More lines cannot complete it: a sentence that starts with a
+            # bracket, unless a whole command came before the extra words.
+            self.pending = ""
+            if e.msg != "Extra data" or not _names_a_place(text[: e.pos]):
+                return self._command(text)
+            data, self.pending = None, text
+        except ValueError:
+            data = None  # complete, but not something to trust (a repeated key, NaN)
+        raw, self.pending = " ".join(self.pending.split()), ""
+        written = json_command(data)
+        if written is not None:
+            return self._command(written)
+        self.count += 1
+        return [Rejected(raw[:200], JSON_REFUSED, self.count - 1)]
+
+    def _command(self, line: str) -> list[Parsed]:
+        if self.space == PIXELS:
             p = parse_line(line, width=self.width, height=self.height, index=self.count, elements=self.elements)
+        else:
+            # Validate in the model's own numbers, then convert. The 0-1000
+            # grid includes 1000; an image's last pixel is its size less one.
+            grid = space_size(self.space, self.width, self.height)
+            extra = 1 if self.space == NORM1000 else 0
+            p = parse_line(
+                line, width=grid[0] + extra, height=grid[1] + extra, index=self.count, elements=self.elements
+            )
+            if isinstance(p, Command):
+                p = grid_to_frame(p, self.width, self.height, grid)
         if p is None:
-            if stripped:
-                self.prose.append(stripped)
+            if line.strip():
+                self.prose.append(line.strip())
             return []
         self.count += 1
         return [p]
@@ -713,8 +937,15 @@ def model_space(model: str) -> str:
     """Convention by model id, for adapters that serve many vendors' models."""
     model = model.lower()
     # Qwen3-VL, Qwen3.5 and Holo3 (H Company's Qwen3.5 fine-tune, e.g.
-    # holo-3.1) point on a 0-1000 grid. Qwen2.5-VL uses pixels.
+    # holo-3.1) point on a 0-1000 grid. Qwen2.5-VL uses pixels of the image
+    # its server resized the screenshot to (RESIZED above).
     name = model.rsplit("/", 1)[-1]
+    # The H Company Holo4 35B GGUF model card points to the same integer
+    # localization protocol. Do not guess the space of arbitrary Holo4 aliases.
+    if re.fullmatch(r"(?:hf\.co/)?hcompany/holo4-35b-a3b-gguf(?::[^/]+)?", model):
+        return NORM1000
     if re.match(r"(?:qwen3-vl|qwen3\.5|holo-?3(?:\.\d+)?)(?:$|[:-])", name):
         return NORM1000
+    if re.match(r"qwen2\.5-?vl(?:$|[:-])", name):
+        return RESIZED
     return NORM1000 if "gemini" in model else PIXELS

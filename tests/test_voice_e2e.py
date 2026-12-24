@@ -25,6 +25,7 @@ from freefall.providers.fake import FakeProvider
 
 from brain_host import as_brain_host
 from test_voice_local import offline, whisper  # noqa: F401  (fixtures)
+from screens import screen
 
 FIX = Path(__file__).parent / "fixtures" / "voice"
 SCRIPT = 'click 100 50\ntype "hello"\nsay "I typed hello"\ndone "typed hello"\n'
@@ -196,7 +197,6 @@ def paused(ev):
 
 def wire(cfg, body, monkeypatch):
     """Run `body(client, created, planner)` against a Hub on loopback."""
-    from PIL import Image
     from websockets.asyncio.client import connect
     from websockets.asyncio.server import serve
 
@@ -206,7 +206,7 @@ def wire(cfg, body, monkeypatch):
     planner = FakeProvider("scripted", SCRIPT)
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_a, **_k: planner)
     buf = io.BytesIO()
-    Image.new("RGB", (320, 200), "white").save(buf, "JPEG")
+    screen((320, 200), "white").save(buf, "JPEG")
 
     async def run():
         async with serve(Hub(cfg).websocket, "127.0.0.1", 0, origins=[None], max_size=8 << 20) as server:

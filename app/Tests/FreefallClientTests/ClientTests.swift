@@ -21,6 +21,21 @@ import Testing
         #expect(ClientSession.grayJPEG(width: 0, height: 40) == nil)
     }
 
+    @Test func aSessionOnGrayFramesNeverPressesTheMouse() {
+        let clicks = ["click 5 5", "click 5 5 right", "double 5 5", "drag 5 5 9 9", "hold mouse"]
+        for line in clicks {
+            for mode in [InputMode.background, .drive] {
+                #expect(ClientSession.blankFrameRefusal(line, mode: mode, blankFrames: true)?.hasPrefix("no_screen_capture") == true)
+                #expect(ClientSession.blankFrameRefusal(line, mode: mode, blankFrames: false) == nil)
+            }
+            // The first look and the self-test are dry runs on gray frames.
+            #expect(ClientSession.blankFrameRefusal(line, mode: .dryRun, blankFrames: true) == nil)
+        }
+        for line in ["release mouse", "press return", "scroll 5 5 0 9", "move 5 5"] {
+            #expect(ClientSession.blankFrameRefusal(line, mode: .drive, blankFrames: true) == nil)
+        }
+    }
+
     @Test func frameMetaSaysWhenThePixelsWereCapturedNeverAfterTs() throws {
         let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 64, heightPt: 40, scale: 1)
         func meta(_ captured: Double?) throws -> [String: Any] {

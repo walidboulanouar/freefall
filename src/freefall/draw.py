@@ -492,8 +492,9 @@ def format_line(cmd) -> str:
     return " ".join(parts)
 
 
-def to_frame(cmd, width: int, height: int):
-    """A draw line written on the 0-1000 grid, in frame pixels. Places are
+def to_frame(cmd, width: int, height: int, grid: tuple[int, int] = (1000, 1000)):
+    """A draw line written on the 0-1000 grid (or on an image of size `grid`),
+    in frame pixels. Places are
     scaled like clicks, sizes like inspect and a radius by the mean side.
     Reject lines whose endpoints, or ink whose whole path, collapse to a
     single pixel."""
@@ -501,20 +502,21 @@ def to_frame(cmd, width: int, height: int):
 
     if cmd.verb not in DRAW_VERBS:
         return cmd  # element shapes carry no coordinates
+    gw, gh = grid
     a = dict(cmd.args)
     for kx, ky in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
         if kx in a:
-            a[kx], a[ky] = grid_to_px(a[kx], width), grid_to_px(a[ky], height)
+            a[kx], a[ky] = grid_to_px(a[kx], width, gw), grid_to_px(a[ky], height, gh)
     if cmd.verb in ("line", "arrow") and (a["x1"], a["y1"]) == (a["x2"], a["y2"]):
         return Rejected(cmd.as_written, f"{cmd.verb} needs two different points in pixels", cmd.index)
     if "w" in a:
         # The grid includes 1000. A rounded extent can reach past the last pixel.
-        a["w"] = min(grid_len_to_px(a["w"], width), width - a["x"])
-        a["h"] = min(grid_len_to_px(a["h"], height), height - a["y"])
+        a["w"] = min(grid_len_to_px(a["w"], width, gw), width - a["x"])
+        a["h"] = min(grid_len_to_px(a["h"], height, gh), height - a["y"])
     if "r" in a:
-        a["r"] = grid_len_to_px(a["r"], round((width + height) / 2))
+        a["r"] = grid_len_to_px(a["r"], round((width + height) / 2), round((gw + gh) / 2))
     if "pts" in a:
-        a["pts"] = [[grid_to_px(x, width), grid_to_px(y, height)] for x, y in a["pts"]]
+        a["pts"] = [[grid_to_px(x, width, gw), grid_to_px(y, height, gh)] for x, y in a["pts"]]
     if "moves" in a:
         # Scale each endpoint before taking differences. Rounding individual
         # steps loses small moves and lets the path drift outside the frame.
@@ -523,7 +525,7 @@ def to_frame(cmd, width: int, height: int):
         moves = []
         for dx, dy in a["moves"]:
             gx, gy = gx + dx, gy + dy
-            nx, ny = grid_to_px(gx, width), grid_to_px(gy, height)
+            nx, ny = grid_to_px(gx, width, gw), grid_to_px(gy, height, gh)
             moves.append([nx - x, ny - y])
             x, y = nx, ny
         if not any(dx or dy for dx, dy in moves):

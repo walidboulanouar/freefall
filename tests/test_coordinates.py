@@ -18,6 +18,7 @@ from freefall.act.quartz import DryRunBackend
 from freefall.commands import (
     NORM1000,
     PIXELS,
+    RESIZED,
     Command,
     LineParser,
     Rejected,
@@ -175,7 +176,7 @@ def test_provider_conventions():
     assert coordinate_space(get_provider("gemini:gemini-3.1-flash-lite", cfg)) == NORM1000
     assert coordinate_space(get_provider("openrouter:google/gemini-3.1-flash-lite", cfg)) == NORM1000
     assert coordinate_space(get_provider("openrouter:anthropic/claude-haiku-5-5", cfg)) == PIXELS
-    assert coordinate_space(get_provider("ollama:qwen2.5vl", cfg)) == PIXELS
+    assert coordinate_space(get_provider("ollama:qwen2.5vl", cfg)) == RESIZED
     assert coordinate_space(get_provider("deepseek:deepseek-flash", cfg)) == NORM1000
     assert coordinate_space(get_provider("gemini-computer-use:gemini-3-computer-use", cfg)) == PIXELS
     assert coordinate_space(FakeProvider()) == PIXELS
@@ -193,7 +194,7 @@ def test_provider_conventions():
         ("ollama:qwen3-vl:4b-instruct", NORM1000),
         ("lmstudio:Qwen/Qwen3-VL-8B-Instruct-GGUF", NORM1000),
         ("openrouter:qwen/qwen3-vl-32b-instruct", NORM1000),
-        ("ollama:qwen2.5vl:7b", PIXELS),
+        ("ollama:qwen2.5vl:7b", RESIZED),
         ("ollama:qwen3:4b", PIXELS),
         ("vllm:Qwen3-VL/custom-pixel-model", PIXELS),
     ],
