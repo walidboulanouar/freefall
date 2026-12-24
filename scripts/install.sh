@@ -97,16 +97,22 @@ if [ "$APP_BUILD" = 1 ]; then
   [ "${SWIFT_VERSION:-0}" -ge 6 ] || fail "Swift 6 or newer is needed (found: $(swift --version 2>&1 | head -1)). Update the Command Line Tools."
   # A source build keeps its permissions across rebuilds unless told otherwise.
   FREEFALL_SIGNING="${FREEFALL_SIGNING:-stable}" "$ROOT/app/scripts/bundle.sh"
+  # Every install lands in Applications, not only in the build folder.
+  step "Install /Applications/Freefall.app"
+  osascript -e 'tell application "Freefall" to quit' >/dev/null 2>&1 || true
+  rm -rf /Applications/Freefall.app
+  ditto "$ROOT/app/build/Freefall.app" /Applications/Freefall.app
+  echo "    /Applications/Freefall.app"
 fi
 
 # ---------------------------------------------------------------- done
 END=$(date +%s)
 step "Ready in $((END - START)) s"
 if [ "$APP_BUILD" = 1 ]; then
-  echo "    open app/build/Freefall.app     the app starts its brain by itself"
+  echo "    open /Applications/Freefall.app     the app starts its brain by itself"
 fi
 echo "    make doctor                     check permissions and keys, with fixes in plain words"
 echo "    make brain                      run the brain by hand (for the CLI or another client)"
 if [ "$OPEN" = 1 ] && [ "$APP_BUILD" = 1 ]; then
-  open "$ROOT/app/build/Freefall.app"
+  open /Applications/Freefall.app
 fi

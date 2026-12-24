@@ -281,7 +281,8 @@ public final class DrawOverlayController {
     func rebuild() {
         for p in panels {
             p.orderOut(nil)
-            OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)
+            p.ignoresMouseEvents = true
+            OwnWindows.set(p.windowNumber, ignoresMouseEvents: true)
         }
         displays = Displays.all()
         let mainH = CGDisplayBounds(CGMainDisplayID()).height

@@ -141,13 +141,25 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 /// the offline fake stay reachable from `freefall-client` for development only.
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-live-1"
-    public static let appVendors: Set<String> = ["gemini-live", "gemini", "gemini-duplex", "openai-realtime", "realtime", "openai"]
+    public static let localDefault = "local:"
+    public static let appVendors: Set<String> = ["gemini-live", "gemini", "gemini-duplex", "openai-realtime", "realtime", "openai", "local", "local-live"]
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {
         guard let s = spec, let vendor = s.split(separator: ":").first.map(String.init),
               appVendors.contains(vendor.lowercased()) else { return appDefault }
         return s
+    }
+
+    /// Local speech cannot go to a cloud Live model. Use the on-device Live
+    /// backend then; otherwise keep the user's Live choice.
+    public static func forSession(voiceLocal: Bool, spec: String?) -> String {
+        voiceLocal ? localDefault : forApp(spec)
+    }
+
+    public static func isLocal(_ spec: String?) -> Bool {
+        guard let vendor = spec?.split(separator: ":").first.map(String.init) else { return false }
+        return vendor.lowercased() == "local" || vendor.lowercased() == "local-live"
     }
 }
 

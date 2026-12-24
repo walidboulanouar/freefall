@@ -291,9 +291,10 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
+async def serve(host, port, cfg, phone=False, phone_port=8766):
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
+    phone_server = None
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
@@ -301,7 +302,13 @@ async def serve(host, port, cfg):
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
             try:
+                if phone:
+                    from ..phone import start_phone
+
+                    phone_server = await start_phone(hub, port=phone_port)
                 await asyncio.Future()
             finally:
+                if phone_server is not None:
+                    await phone_server.stop()
                 # Before the control server closes: it would wait for them.
                 await hub.cancel_control()

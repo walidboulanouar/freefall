@@ -62,6 +62,9 @@ def is_local(kind: str, spec: str, cfg: Config) -> bool:
         return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
     if vendor in OFFLINE_PROVIDERS:
         return True
+    # Local Live keeps the microphone and the planner on this Mac.
+    if kind == "live provider" and vendor in {"local", "local-live"}:
+        return True
     return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
 
 

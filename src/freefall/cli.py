@@ -118,6 +118,7 @@ def _key_vendor(spec: str) -> str | None:
     vendor, rest = split_spec(spec)
     if vendor in {
         "local",
+        "local-live",
         "heuristic",
         "none",
         "fake",
@@ -1587,7 +1588,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="use a hosted safety checker or speech-to-text only when you named it (config file, "
         "FREEFALL_DECIDER / FREEFALL_STT or --decider / --stt), never just because its key is set",
     )
+    serve.add_argument(
+        "--phone",
+        action="store_true",
+        help="serve the phone page on the local network (HTTPS, pairing code, enrolled voice)",
+    )
+    serve.add_argument("--phone-port", type=int, default=8766, help="phone page port (default 8766)")
     serve.set_defaults(func=cmd_serve)
+    svc = sub.add_parser("service", help="install or run the Freefall system service")
+    svc.add_argument("action", choices=["install", "start", "stop", "status", "uninstall", "run"])
+    svc.add_argument("--json", action="store_true", help="print machine-readable status")
+    svc.set_defaults(func=cmd_service)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
     speech.add_argument(
@@ -1881,7 +1892,7 @@ def cmd_serve(args):
         flush=True,
     )
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, phone=getattr(args, "phone", False), phone_port=getattr(args, "phone_port", 8766)))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
@@ -1898,6 +1909,30 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+
+
+def cmd_service(args):
+    from . import service
+
+    if args.action == "run":
+        return service.run()
+    if args.action in {"install", "start"}:
+        out = service.install()
+    elif args.action == "stop":
+        out = service.stop()
+    elif args.action == "uninstall":
+        out = service.uninstall()
+    else:
+        out = service.status()
+    if args.json:
+        print(json.dumps(out))
+    else:
+        state = "running" if out["brain"] else ("loaded" if out["loaded"] else "stopped")
+        print(f"Freefall service {state} on port {out['port']}")
+        if out["phone"]:
+            print(f"phone page on port {out['phone_port']}")
+        print(f"model {out['provider']}  speech {out['stt']}")
+    return 0 if out.get("brain") or args.action in {"stop", "uninstall", "status"} else 1
 
 
 def cmd_speech_model(args):

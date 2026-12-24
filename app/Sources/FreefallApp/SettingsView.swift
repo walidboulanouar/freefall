@@ -119,6 +119,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .onAppear { state.refreshLocalModels(connectIfNeeded: state.provider == "Local") }
     }
 
     var safetySection: some View {
@@ -171,21 +172,63 @@ struct SettingsView: View {
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
+            Toggle(isOn: $state.systemService) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Keep Freefall running as a system service")
+                    Text("The service stays up after the app quits. Freefall uses it for the brain, local models, speech, the phone page, and Mac control.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
             LabeledContent("Provider and model") {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
                         state.provider = name
-                        state.model = ModelChoice.preselectedModel(provider: name)
-                        state.brainSettingsChanged()
+                        if name == "Local" {
+                            state.refreshLocalModels(connectIfNeeded: true)
+                        } else {
+                            state.model = ModelChoice.preselectedModel(provider: name)
+                            state.brainSettingsChanged()
+                        }
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    if state.provider == "Local", !state.localChoices.isEmpty {
+                        Picker("", selection: Binding(get: { state.localVendor + "|" + state.model }, set: { id in
+                            guard let pick = state.localChoices.first(where: { $0.id == id }) else { return }
+                            state.localVendor = pick.vendor
+                            state.model = pick.model
+                            state.brainSettingsChanged()
+                        })) {
+                            ForEach(state.localChoices) { Text($0.label).tag($0.id) }
+                            if !state.localChoices.contains(where: { $0.vendor == state.localVendor && $0.model == state.model }) {
+                                Text(state.model).tag(state.localVendor + "|" + state.model)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 220)
+                    } else {
+                        TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                            .onSubmit { state.brainSettingsChanged() }
+                    }
                 }
+            }
+            if state.provider == "Local" {
+                if let note = state.ollamaNote {
+                    Text(note).font(T.callout).foregroundStyle(P.ink2)
+                } else if !state.localChoices.isEmpty {
+                    Text("These are the local models running or installed on this Mac. Freefall connects a vision model that is already loaded when it can. Speech models that finished downloading are listed under Voice.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                    if !state.installedSpeech.isEmpty {
+                        Text("Speech ready: \(state.installedSpeech.joined(separator: ", ")). In use: \(state.speechModel.isEmpty ? "cloud" : state.speechModel).")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                Button("Refresh local models") { state.refreshLocalModels(connectIfNeeded: true) }
             }
             ModelPicksNote(provider: state.provider, model: state.model)
             ChatGPTPlanRow(state: state)
+            Button("Save") { state.brainSettingsChanged() }
+                .accessibilityLabel("Save model settings")
         }
     }
 
@@ -374,11 +417,11 @@ struct SettingsView: View {
                 Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Voice stays on this Mac")
-                        Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model. Set up the server once: the README section Voice that stays on your Mac.")
+                        Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live stays on this Mac while this is on. Set up the server once: the README section Voice that stays on your Mac.")
                             .font(T.callout).foregroundStyle(P.ink2)
                         if let m = LocalSpeechModel.named(state.speechModel) {
                             // The model wins over this switch, so off here does not mean Live can start.
-                            Text("\(m.name) is picked below, in Speech recognition. Live mode stays off while it is, even with this switch off.")
+                            Text("\(m.name) is picked below, in Speech recognition. Live stays on this Mac while it is, even with this switch off.")
                                 .font(T.callout).foregroundStyle(P.ink2)
                         }
                     }
@@ -389,10 +432,27 @@ struct SettingsView: View {
                 })) {
                     ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
                 }
-                Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Freefall starts.")
+                Text("The language you speak. It goes to speech to text and tells the model how to read your request. Save restarts the brain so the new language is the one actually in use.")
                     .font(T.callout).foregroundStyle(P.ink2)
+                Button("Save") { state.brainSettingsChanged() }
+                    .accessibilityLabel("Save voice settings")
             }
             SpeechRecognitionSection(state: state)
+            Section(header: FormHeader("Live")) {
+                Picker("Live model", selection: Binding(get: { state.liveProvider }, set: { spec in
+                    state.liveProvider = spec
+                    state.brainSettingsChanged()
+                })) {
+                    Text("On this Mac").tag(LiveProviders.localDefault)
+                    Text("Gemini Live").tag(LiveProviders.appDefault)
+                    Text("OpenAI Realtime").tag("openai-realtime:gpt-realtime-2.1")
+                }
+                Text(state.voiceKeptLocal
+                     ? "Speech stays on this Mac, so Live uses the on-device backend and the planner you picked in Models. Change the speech model above, or the planner in Models."
+                     : "On this Mac keeps the microphone here. Gemini and OpenAI stream Live audio to that company. The planner in Models and the speech model above can still be changed on their own.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            PhoneSection(state: state)
             Section(header: FormHeader("Spoken replies")) {
                 Toggle(isOn: $state.voiceOn) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -438,7 +498,10 @@ struct SettingsView: View {
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
-        .onAppear { microphoneList = state.microphones.inputDevices() }
+        .onAppear {
+            microphoneList = state.microphones.inputDevices()
+            state.refreshPhoneStatus()
+        }
     }
 
     @ViewState var launchAtLogin = false
@@ -571,5 +634,32 @@ struct SettingsView: View {
                 Text(DiagnosticReport.contents).font(T.callout).foregroundStyle(P.ink2)
             }
         }
+    }
+}
+
+/// Phone page on this Wi-Fi: pair, enroll a voice, listen and talk.
+struct PhoneSection: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        Section(header: FormHeader("Phone")) {
+            if state.phoneURL.isEmpty {
+                Text("The phone page starts with the brain. Open Freefall, then come back here for the address and code.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            } else {
+                LabeledContent("Address") {
+                    Text(state.phoneURL).font(T.mono).textSelection(.enabled)
+                }
+                LabeledContent("Pairing code") {
+                    Text(state.phonePIN).font(T.mono).textSelection(.enabled)
+                }
+                Text(state.phoneEnrolled
+                     ? "A voice is enrolled. Start a call on the phone and Freefall talks back in a local voice. Only that enrolled voice can give commands."
+                     : "Open the address on your phone, enter the code, then record your voice. The first visit warns about the local certificate: continue, or the microphone stays blocked.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            Button("Refresh phone status") { state.refreshPhoneStatus() }
+        }
+        .onAppear { state.refreshPhoneStatus() }
     }
 }

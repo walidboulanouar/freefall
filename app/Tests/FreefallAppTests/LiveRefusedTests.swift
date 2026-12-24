@@ -1,61 +1,64 @@
+import Foundation
+import FreefallClient
 import FreefallCore
 import Testing
 @testable import FreefallApp
 
-/// #1237: Live is refused while the voice stays on this Mac, and the refusal
-/// names the setting that keeps it there. It used to name the "Voice stays on
-/// this Mac" switch every time, also when that switch was off.
+private final class FakeMic: MicrophoneStreaming {
+    var onChunk: ((Data) -> Void)?
+    var onLevel: ((Double) -> Void)?
+    var deviceID: UInt32?
+    func start() throws {}
+    func stop() {}
+}
+
+/// Live stays available while the voice stays on this Mac: it uses the
+/// on-device Live backend, so the microphone never leaves this computer.
 @MainActor
 @Suite struct LiveRefusedTests {
-    /// Live asked for and refused: nothing opened, no consent asked.
-    func refused(model: String = "", voiceLocal: Bool = false, brain: Bool? = nil) -> (short: String, full: String) {
-        let state = onboardingState()
-        state.speechModel = model
-        state.voiceLocal = voiceLocal
-        state.brainReportsVoiceLocal = brain
+    func liveState(model: String = "", voiceLocal: Bool = false) -> AppState {
+        KeychainStore.service = "ai.freefall.live-local-tests"
+        let suite = "ai.freefall.app.live-local-tests"
+        let store = UserDefaults(suiteName: suite)!
+        store.removePersistentDomain(forName: suite)
+        let s = AppState(store: store, mic: FakeMic())
+        s.keyIsSaved = { _ in false }
+        s.chatgptSignIn = .chatgpt
+        s.agentAccounts = [.codex: .signedIn, .claude: .missing, .antigravity: .missing]
+        s.speechModel = model
+        s.voiceLocal = voiceLocal
+        s.provider = "OpenAI"
+        s.model = "gpt-6-luna"
+        s.captureMode = .screen
+        s.consent = Disclosure.Consent(accepted: Set(s.recipients(includeLive: true)))
+        s.startAudioWatch = { _ in { } }
+        s.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
+        s.recordReadiness = { _ in }
+        s.session = ClientSession(config: SessionConfig())
+        s.status = .connected
+        return s
+    }
+
+    @Test func localSpeechStartsLiveOnThisMac() {
+        let state = liveState(model: "whisper:small")
         state.setLive(true)
-        #expect(!state.live && !state.wantsLive && !state.needsDisclosure)
-        #expect(state.overlay.model.state == .error && state.answerIsProblem)
-        return (state.overlay.model.labelText, state.answer ?? "")
+        #expect(state.live)
+        #expect(state.liveSpec == LiveProviders.localDefault)
     }
 
-    @Test func aSpeechModelIsNamedInsteadOfTheSwitch() {
-        for brain in [nil, false, true] as [Bool?] {
-            let said = refused(model: "whisper:small", brain: brain)
-            #expect(said.short == "Whisper Small is picked: Live is off")
-            #expect(said.full.contains("Settings > Voice > Speech recognition") && said.full.contains("Cloud"))
-            #expect(!said.full.contains("Voice stays on this Mac"))  // that switch is off already
-            // A brain someone else started ignores the picked model: no promise about where the voice goes.
-            #expect(!said.full.contains("on this Mac"))
-        }
+    @Test func theSwitchAlsoStartsLocalLive() {
+        let state = liveState(voiceLocal: true)
+        state.setLive(true)
+        #expect(state.live)
+        #expect(LiveProviders.isLocal(state.liveSpec))
     }
 
-    @Test func theSwitchIsNamedWhenItIsOn() {
-        let said = refused(voiceLocal: true, brain: true)
-        #expect(said.short == "Voice stays on this Mac: Live is off")
-        #expect(said.full.contains("turn off Voice stays on this Mac") && !said.full.contains("Speech recognition"))
-    }
-
-    /// Changing only one of them would leave Live refused.
-    @Test func bothAreNamedWhenBothAreOn() {
-        let said = refused(model: "parakeet:v3", voiceLocal: true)
-        #expect(said.short == "Parakeet v3 is picked: Live is off")
-        #expect(said.full.contains("Cloud") && said.full.contains("turn off Voice stays on this Mac"))
-    }
-
-    /// Both settings are off and the connected brain keeps the voice here by
-    /// its own choice: no setting in the app to send the user to.
-    @Test func theBrainIsNamedWhenNoSettingHereKeepsTheVoice() {
-        let said = refused(brain: true)
-        #expect(said.short == "The brain keeps voice local: Live is off")
-        #expect(said.full.contains("--stt") && said.full.contains("config.toml"))
-        #expect(!said.full.contains("turn off") && !said.full.contains("choose Cloud"))
-    }
-
-    @Test func onboardingSaysASpeechModelKeepsLiveOff() {
+    @Test func onboardingSaysASpeechModelKeepsLiveOnThisMac() {
         let state = onboardingState()
         #expect(!OnboardingView(state: state, flow: .walked(to: .voice)).speechNote.contains("Live"))
         state.speechModel = "whisper:small"
-        #expect(OnboardingView(state: state, flow: .walked(to: .voice)).speechNote.contains("Live mode stays off"))
+        let note = OnboardingView(state: state, flow: .walked(to: .voice)).speechNote
+        #expect(note.contains("on-device Live"))
+        #expect(!note.contains("Live mode stays off"))
     }
 }

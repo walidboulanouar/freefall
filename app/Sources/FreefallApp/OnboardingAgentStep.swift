@@ -276,8 +276,13 @@ extension OnboardingView {
                                selection: Binding(get: { state.provider }, set: { pick($0) }))
                     if Self.manualProviders.contains(where: { $0.value == state.provider }) {
                         if state.provider == "Local" {
-                            Text(BrainLaunch.localPullHint(model: state.model))
-                                .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                            if state.localChoices.isEmpty {
+                                Text(state.ollamaNote ?? BrainLaunch.localPullHint(model: state.model))
+                                    .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                Text("These local models are running or installed on this Mac. Pick one and Freefall connects it.")
+                                    .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                            }
                         } else {
                             keyRow
                         }
@@ -352,6 +357,20 @@ extension OnboardingView {
             Group {
                 if isStatic {
                     OBFieldLook(text: state.model, mono: true).frame(width: 220)
+                } else if state.provider == "Local", !state.localChoices.isEmpty {
+                    Picker("Model", selection: Binding(get: { state.localVendor + "|" + state.model }, set: { id in
+                        guard let pick = state.localChoices.first(where: { $0.id == id }) else { return }
+                        state.localVendor = pick.vendor
+                        state.model = pick.model
+                        state.applyBrainSettings()
+                    })) {
+                        ForEach(state.localChoices) { Text($0.label).tag($0.id) }
+                        if !state.localChoices.contains(where: { $0.vendor == state.localVendor && $0.model == state.model }) {
+                            Text(state.model).tag(state.localVendor + "|" + state.model)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 220)
                 } else {
                     TextField("Model", text: $state.model).font(.system(.body, design: .monospaced))
                         .textFieldStyle(.roundedBorder).frame(width: 220)
@@ -360,6 +379,7 @@ extension OnboardingView {
             }
             .obControl("Model name", hint: "The model id for \(chosen.name). The default is fine.")
         }
+        .onAppear { if state.provider == "Local" { state.refreshLocalModels(connectIfNeeded: true) } }
     }
 
     /// Asks the provider whether the key works (one free request, no

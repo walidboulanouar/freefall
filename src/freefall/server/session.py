@@ -15,7 +15,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import draw, instant, quick
 from ..act.events import sync_held
 from ..app_notes import AppNotes
 from ..audio import local_speech
@@ -44,7 +44,7 @@ from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, line_frameless, scripted
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -322,9 +322,14 @@ class Session:
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
+        self.last_say = ""
         # Live start attempts so far: a late stop of an older Live reports its
         # end only when no newer attempt came since (live_stop, public #1374).
         self.live_starts = 0
+        # Mic PCM that arrives while Live is starting. It is fed to Live once
+        # the backend is up, instead of sitting in the push-to-talk buffer.
+        self.live_hold = False
+        self.live_hold_audio = bytearray()
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
@@ -539,6 +544,14 @@ class Session:
                 raise ValueError("invalid PCM16")
             self.live.feed_audio(payload)
             return
+        if kind == 2 and self.live_hold:
+            if len(payload) % 2:
+                raise ValueError("invalid PCM16")
+            self.live_hold_audio.extend(payload)
+            max_hold = 24000 * 2 * 8
+            if len(self.live_hold_audio) > max_hold:
+                del self.live_hold_audio[: len(self.live_hold_audio) - max_hold]
+            return
         if kind == 2:
             if len(payload) % 2:
                 self.drop_audio()
@@ -680,6 +693,10 @@ class Session:
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
+                return
+            from ..speech_guard import is_courtesy
+
+            if is_courtesy(text):
                 return
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
@@ -1108,6 +1125,10 @@ class Session:
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
+        from ..speech_guard import is_courtesy
+
+        if is_courtesy(text):
+            return None
         self.validate_mode(mode or self.mode)
         routine = None
         if user and key is None and provider is None:
@@ -1132,6 +1153,11 @@ class Session:
                     # "type hunter2": the task title holds the value; it is stored as its length.
                     remember_typed(intent.text)
                 return self.start_instant(text, intent, mode, decider, user=user)
+            if job := quick.match(text):
+                # The local 4B model is slow and often chats. Hosted planners
+                # still plan these requests, so existing recovery tests hold.
+                if split_spec(self.cfg.provider)[0] in {"ollama", "lmstudio", "vllm", "local"}:
+                    return self.start_quick(text, job, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1368,15 +1394,22 @@ class Session:
         status = "stopped"
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
-                await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
-                # Frames held by the app: the newest is from before the hold.
-                if (why := await b._wait_frames()) is not None:
-                    raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
-                frame = self.ring.newest() or await self.ring.wait_first()
-                if frame is None:
-                    raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                frame = self.ring.newest()
+                # Opening an app, pressing a key, or typing does not need pixels.
+                # A hold still waits: the newest frame is from before it.
+                frameless = intent.kind in ("open", "press", "type")
+                if frameless and frame is None and self.frames_held is None:
+                    lines = instant.plan(intent, 8, 8)
+                else:
+                    await self.fresh(allow_held=True)
+                    # Frames held by the app: the newest is from before the hold.
+                    if (why := await b._wait_frames()) is not None:
+                        raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
+                    frame = self.ring.newest() or await self.ring.wait_first()
+                    if frame is None:
+                        raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
+                    lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
                 await b.raw(lines)
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
@@ -1439,6 +1472,57 @@ class Session:
         await self.publish_tasks()
         await self.label("Listening")
 
+    def start_quick(self, text, job, mode=None, decider=None, user=False):
+        """Run a fast browser or open-and-do request without the planner."""
+        self.mode = mode or self.mode
+        t = self.tasks.add(text, activate=True)
+        if user:
+            self.user_tasks.add(t.id)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant="quick")
+        self.stopped.discard(t.id)
+        self.asked.discard(t.id)
+        self.current = t.id
+        self.job = asyncio.create_task(self.run_quick(t, job, decider))
+        return self.describe(t)
+
+    async def run_quick(self, t, job, decider=None):
+        b = None
+        try:
+            async with asyncio.timeout(self.cfg.max_seconds):
+                b = self.brain(decider=decider, model=NoModel())
+                await self.publish_tasks()
+                reading = asyncio.create_task(quick.answer(job)) if job.read else None
+                await b.raw(list(job.lines))
+                from ..speech_guard import clean_reply
+
+                spoken = clean_reply(await reading if reading is not None else "")
+                if spoken:
+                    await b.raw(["say " + quote(spoken[:240])])
+                    self.last_say = spoken[:240]
+                failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+                if failed:
+                    self.stopped.add(t.id)
+                    why = failed[0].extra.get("error") or "blocked by the safety gate"
+                    await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+        except AgentActing as exc:
+            self.stopped.add(t.id)
+            self.tasks.note(str(exc), t.id)
+            await self.emit("error", code=acting_code(exc), message=str(exc))
+        except TimeoutError:
+            self.stopped.add(t.id)
+            self.tasks.note("Task exceeded its time limit", t.id)
+            await self.emit("error", code="timeout", message="Task exceeded its time limit")
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
+        except Exception as exc:
+            await self.task_crashed(t, exc)
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().
         try:
@@ -1459,11 +1543,21 @@ class Session:
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
     async def live_start(self, provider=None, speak=False):
-        from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
-
         if self.live is not None or self.guard_tripped():
             return
         self.live_starts += 1  # before any await or refusal: this attempt reports for itself
+        self.live_hold = True
+        try:
+            await self._live_start_held(provider, speak)
+        except Exception:
+            if self.live is None:
+                self.live_hold = False
+                self.live_hold_audio.clear()
+            raise
+
+    async def _live_start_held(self, provider=None, speak=False):
+        from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
+
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
@@ -1477,11 +1571,11 @@ class Session:
                 log(f"refused live.start: {exc}")
                 await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
                 raise LiveStartError(str(exc)) from None
-        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
-            # Live streams the microphone to its model; "voice stays on this
-            # Mac" (stt = whisper-local) rules that out, so refuse in code.
-            # A speech model the brain runs itself does too, with that switch
-            # off: name the model then (#1237).
+        from ..live.local import is_local_live
+
+        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake" and not is_local_live(spec):
+            # Cloud Live streams the microphone to its model. Local Live keeps
+            # speech on this Mac, so it is allowed. Fake stays for tests.
             why = f"{cfg.stt} is in use on this Mac" if is_local(cfg.stt) else "Voice stays on this Mac is on"
             await self.emit(
                 "live.state",
@@ -1505,7 +1599,10 @@ class Session:
         for n, candidate in enumerate(candidates):
             backend = None
             try:
-                backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
+                silence_ms = cfg.live_silence_ms
+                if is_local_live(candidate):
+                    silence_ms = max(int(silence_ms or 0), 850)
+                backend = make_backend(candidate, cfg, silence_ms=silence_ms)
                 grounder = None
                 if cfg.grounder:
                     try:
@@ -1532,12 +1629,19 @@ class Session:
                     continue
                 name = redact(spec)
                 await self.emit("live.state", on=False, provider=name, error=first_reason)
+                self.live_hold = False
+                self.live_hold_audio.clear()
                 raise LiveStartError(first_reason) from None
         if n:
             log(f"Live: {redact(spec)} did not connect; using {backend.name} (same company)")
         self.live = agent
+        held = bytes(self.live_hold_audio)
+        self.live_hold_audio.clear()
+        self.live_hold = False
         self.drop_audio()
         self.audio_overflow = False
+        for i in range(0, len(held), 1920):
+            agent.feed_audio(held[i : i + 1920])
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         # Listening tells clients to drop pending commands and release held input.
         if not self.turn_busy():
@@ -1545,6 +1649,8 @@ class Session:
 
     async def live_stop(self, notify=True, *, disconnected=False):
         agent, self.live = self.live, None
+        self.live_hold = False
+        self.live_hold_audio.clear()
         if agent is None:
             return
         starts = self.live_starts
@@ -1624,12 +1730,25 @@ class Session:
             self.validate_mode(self.mode)
             if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
                 return ["denied: " + DryRunOnly.MESSAGE]
+            skipped = []
             if self.frames_held is not None:
-                # The last frame may be stale: nothing acts on it.
-                return [self.held_message()]
-            await self.fresh()
+                # Held frames may be stale. Still run open/press/type.
+                kept = [line for line in lines if line_frameless(line)]
+                skipped = [line for line in lines if not line_frameless(line)]
+                if not kept:
+                    return [self.held_message()]
+                lines = kept
+            elif self.ring.newest() is None:
+                # No screenshot yet: raw() runs frameless lines and reports the rest.
+                if lines and not any(line_frameless(line) for line in lines):
+                    await self.fresh()
+            else:
+                await self.fresh()
             try:
-                return await self.brain().raw(lines)
+                result = await self.brain().raw(lines)
+                if skipped:
+                    result = list(result) + [f"{line} (error: need a frame)" for line in skipped]
+                return result
             finally:
                 await self.label("Listening")
 

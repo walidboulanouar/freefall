@@ -385,8 +385,19 @@ class Model:
         if len(wave) < RATE // 10:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
-        options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
-        return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
+        # Whisper detects a language when none is named, and takes Urdu (and the
+        # other ISO codes) when the user picked one.
+        supported = MODELS[self.spec].languages
+        whisper = MODELS[self.spec].kind == "whisper"
+        if language_hint and (whisper or language_hint in supported):
+            options = {"language": language_hint}
+        else:
+            options = self.options
+        text = str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
+        # A forced language can miss the other language the user actually spoke.
+        if not text and language_hint:
+            text = str(self.asr.recognize(wave, sample_rate=RATE)).strip()
+        return text
 
 
 _model: Model | None = None

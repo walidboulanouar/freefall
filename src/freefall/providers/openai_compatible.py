@@ -59,6 +59,9 @@ class OpenAICompatibleProvider:
         # Ollama thinking models spend seconds thinking before the first
         # command line; off unless config keeps it on (is_ollama, create).
         self.think_off = think_off
+        # Ollama keeps a vision model in RAM for minutes by default. On a
+        # 16 GB Mac that plus Whisper swaps and freezes input.
+        self.ollama = is_ollama(self.vendor, base_url)
         # Config reasoning_effort, only from create() below: the OpenRouter,
         # DeepSeek and Vercel subclasses build their own and never send it.
         self.reasoning_effort = reasoning_effort.strip()
@@ -81,6 +84,8 @@ class OpenAICompatibleProvider:
             p.update(OLLAMA_THINK_OFF)
         elif self.reasoning_effort:
             p["reasoning_effort"] = self.reasoning_effort
+        if self.ollama:
+            p["keep_alive"] = "5m"
         return p
 
     async def stream(

@@ -85,6 +85,113 @@ extension AppState {
               let rows = obj["data"] as? [[String: Any]] else { return nil }
         return rows.compactMap { $0["id"] as? String }
     }
+
+    /// Probe Ollama, LM Studio and vLLM, plus speech models whose files are complete.
+    static func listedLocalModels(done: @escaping ([LocalModelChoice], [String]) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let servers: [(String, String, String)] = [
+                ("ollama", "Ollama", "http://127.0.0.1:11434/v1"),
+                ("lmstudio", "LM Studio", "http://127.0.0.1:1234/v1"),
+                ("vllm", "vLLM", "http://127.0.0.1:8000/v1"),
+            ]
+            var choices: [LocalModelChoice] = []
+            let loaded = Set(ollamaLoadedModels())
+            for (vendor, title, base) in servers {
+                let names = localServerModels(baseURL: base)
+                for name in names {
+                    choices.append(LocalModelChoice(
+                        vendor: vendor, server: title, model: name,
+                        loaded: vendor == "ollama" ? loaded.contains(name) : true))
+                }
+            }
+            let speech = installedSpeechModels()
+            DispatchQueue.main.async { done(choices, speech) }
+        }
+    }
+
+    /// GET <base>/models on a loopback OpenAI-compatible server. Failure is none.
+    static func localServerModels(baseURL: String) -> [String] {
+        let base = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let url = URL(string: base + "/models") else { return [] }
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = 1
+        let session = URLSession(configuration: config)
+        let sem = DispatchSemaphore(value: 0)
+        var names: [String] = []
+        session.dataTask(with: url) { data, _, _ in
+            defer { sem.signal() }
+            names = data.flatMap { ollamaModelNames($0) } ?? []
+        }.resume()
+        _ = sem.wait(timeout: .now() + 1.2)
+        session.finishTasksAndInvalidate()
+        return names
+    }
+
+    /// `GET /api/ps`: models Ollama currently has loaded.
+    static func ollamaLoadedModels() -> [String] {
+        guard let url = URL(string: "http://127.0.0.1:11434/api/ps") else { return [] }
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = 1
+        let session = URLSession(configuration: config)
+        let sem = DispatchSemaphore(value: 0)
+        var names: [String] = []
+        session.dataTask(with: url) { data, _, _ in
+            defer { sem.signal() }
+            guard let data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rows = obj["models"] as? [[String: Any]] else { return }
+            names = rows.compactMap { ($0["name"] as? String) ?? ($0["model"] as? String) }
+        }.resume()
+        _ = sem.wait(timeout: .now() + 1.2)
+        session.finishTasksAndInvalidate()
+        return names
+    }
+
+    /// Speech models whose folder holds a real weight file, not an empty download.
+    static func installedSpeechModels() -> [String] {
+        let root = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Freefall/models")
+        let folders = [
+            ("whisper:turbo", "whisper-large-v3-turbo-quantized"),
+            ("whisper:small", "whisper-small-quantized"),
+            ("parakeet:v3", "parakeet-tdt-0.6b-v3-int8"),
+            ("canary:180m-flash", "canary-180m-flash-mix"),
+        ]
+        return folders.compactMap { spec, folder in
+            let dir = root.appendingPathComponent(folder)
+            guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
+                return nil
+            }
+            let total = files.reduce(0) { sum, url in
+                sum + ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            }
+            return total > 50_000_000 ? spec : nil
+        }
+    }
+}
+
+/// One local planner the picker can connect.
+struct LocalModelChoice: Identifiable, Equatable {
+    var vendor: String
+    var server: String
+    var model: String
+    var loaded: Bool
+    var id: String { vendor + "|" + model }
+    var label: String { loaded ? "\(server) · \(model) · running" : "\(server) · \(model)" }
+
+    /// Keep a loaded vision model first, then any vision model, then the first listed.
+    static func humanPick(_ choices: [LocalModelChoice]) -> LocalModelChoice? {
+        let names = choices.map(\.model)
+        if let loaded = choices.first(where: { $0.loaded && ModelChoice.visionModel([$0.model]) != nil }) {
+            return loaded
+        }
+        if let vision = ModelChoice.visionModel(names), let row = choices.first(where: { $0.model == vision }) {
+            return row
+        }
+        return choices.first
+    }
 }
 
 /// The planner benchmark's picks for a provider, one line each: best

@@ -40,6 +40,13 @@ import Testing
         #expect(LiveProviders.forApp(nil) == LiveProviders.appDefault)
         #expect(LiveProviders.forApp("openai-realtime:gpt-realtime-2.1") == "openai-realtime:gpt-realtime-2.1")
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
+        #expect(LiveProviders.forApp("local:") == "local:")
+        #expect(LiveProviders.forApp("local:qwen3-vl:4b-instruct") == "local:qwen3-vl:4b-instruct")
+        #expect(LiveProviders.forSession(voiceLocal: true, spec: "gemini-live:gemini-4-live") == LiveProviders.localDefault)
+        #expect(LiveProviders.forSession(voiceLocal: false, spec: "openai-realtime:gpt-realtime-2.1")
+            == "openai-realtime:gpt-realtime-2.1")
+        #expect(LiveProviders.isLocal("local:"))
+        #expect(!LiveProviders.isLocal("gemini-live:gemini-live-1"))
     }
 
     @Test func defaultIsGeminiLive1AndDuplexIsAChoice() {

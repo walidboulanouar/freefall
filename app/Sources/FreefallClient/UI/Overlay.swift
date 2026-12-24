@@ -271,7 +271,8 @@ public final class OverlayController {
     func rebuild() {
         for p in panels {
             p.orderOut(nil)
-            OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
+            p.ignoresMouseEvents = true
+            OwnWindows.set(p.windowNumber, ignoresMouseEvents: true)
         }
         panels = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
@@ -290,7 +291,12 @@ public final class OverlayController {
         model.advance(pointer: pointer)
         drawing.step(pointer: pointer, now: model.pose.time)
         // Clicks pass through except over a pill.
-        let pill = model.pillRect?.insetBy(dx: -2, dy: -2)
+        let rawPill = model.pillRect?.insetBy(dx: -2, dy: -2)
+        // A bad layout must never turn the full-screen panel into a click trap.
+        let pill: CGRect? = {
+            guard let r = rawPill, r.width >= 8, r.width <= 720, r.height >= 8, r.height <= 120 else { return nil }
+            return r
+        }()
         // The pill takes clicks once the pointer reaches it, so drive mode
         // treats it as a window on top even while the panel lets clicks through.
         OwnWindows.setTakingClicks(pill.map { [$0] } ?? [])

@@ -383,3 +383,43 @@ def test_a_key_release_can_still_be_delivered_during_a_hold():
             assert result == ["release shift (ok)"]
 
     asyncio.run(run())
+
+
+def test_open_runs_before_the_first_screen_frame():
+    from contextlib import asynccontextmanager
+
+    from test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
+    from freefall.config import Config
+    from freefall.server import Hub
+
+    @asynccontextmanager
+    async def bare_client():
+        hub = Hub(
+            Config(provider="fake", decider="fake", stt="fake:search"),
+            owner_token=APP_OWNER_TOKEN,
+        )
+        with socket_dir() as tmp:
+            async with ws_connection(hub.websocket, tmp + "/ws") as ws:
+                await send(
+                    ws,
+                    "session.create",
+                    mode="background",
+                    modes=["dry-run", "background", "drive"],
+                    **owner_fields(APP_OWNER_TOKEN),
+                )
+                await until(ws, "session.created", brain="freefall/0.2")
+                await until(ws, "computer.label.updated", label="Listening")
+                s = next(iter(hub.sessions))
+                yield ws, s
+
+    async def run():
+        async with bare_client() as (ws, s):
+            assert s.ring.newest() is None
+            commands, result = await finish(ws, asyncio.create_task(s.brain().raw(['open "Safari"'])))
+            assert [c["line"] for c in commands] == ['open "Safari"']
+            assert result == ['open "Safari" (ok)']
+            commands, result = await finish(ws, asyncio.create_task(s.live_act(['open "Safari"'])))
+            assert [c["line"] for c in commands] == ['open "Safari"']
+            assert result == ['open "Safari" (ok)']
+
+    asyncio.run(run())

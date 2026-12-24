@@ -626,7 +626,7 @@ def test_spanish_request_drives_a_dry_run_session_through_the_scripted_model(off
     assert offline == []
 
 
-def test_live_mode_is_refused_while_voice_stays_on_the_mac():
+def test_cloud_live_is_refused_while_voice_stays_on_the_mac():
     from freefall.server.session import Session
 
     class WS:
@@ -673,9 +673,35 @@ def test_live_refusal_names_the_speech_model_in_use():
     assert "Voice stays on this Mac" not in last["data"]["error"]
 
 
-def test_instant_commands_never_open_live_while_voice_stays_local():
-    """Instant commands (no model) run next to the Live refusal: they take
-    their own path, never create a live agent, and a live.start on the wire
+def test_local_live_starts_while_voice_stays_on_the_mac():
+    """Local Live keeps the microphone on this Mac, so it may start."""
+    from freefall.server.session import Session
+
+    class WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, msg):
+            self.sent.append(json.loads(msg))
+
+    async def run():
+        ws = WS()
+        s = Session(Config(provider="fake", stt="fake:hello there", live_provider="local:", decider="local"), ws=ws)
+        # fake STT does not keep voice local; force the local path with whisper-local
+        # and a fake planner so connect does not need a downloaded model.
+        s.cfg = Config(provider="fake", stt="whisper-local", live_provider="local:", decider="local")
+        await s.live_start("local:")
+        assert s.live is not None
+        await s.live_stop()
+        return ws.sent
+
+    sent = asyncio.run(run())
+    assert any(e["type"] == "live.state" and e["data"].get("on") for e in sent)
+
+
+def test_instant_commands_never_open_cloud_live_while_voice_stays_local():
+    """Instant commands (no model) run next to the cloud Live refusal: they take
+    their own path, never create a live agent, and a cloud live.start on the wire
     after one is still refused."""
     from freefall.server.session import Session
 

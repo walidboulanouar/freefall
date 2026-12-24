@@ -52,6 +52,7 @@ LANGUAGES = {
     "ja": "Japanese",
     "ko": "Korean",
     "ru": "Russian",
+    "ur": "Urdu",
     "it": "Italian",
     "nl": "Dutch",
     "pl": "Polish",
@@ -423,8 +424,8 @@ class FakeSTT:
 
 def voice_stays_local(config: Config) -> bool:
     """True when speech-to-text is the loopback Whisper server or a speech
-    model the brain runs itself ("Voice stays on this Mac"). Live mode, which
-    streams the mic to its model, is refused then."""
+    model the brain runs itself ("Voice stays on this Mac"). Cloud Live, which
+    streams the mic to its model, is refused then; local Live is allowed."""
     return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
 
 

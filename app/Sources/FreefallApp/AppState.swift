@@ -1,9 +1,11 @@
 import AppKit
 import AVFoundation
 import Combine
+import CoreGraphics
 import FreefallClient
 import FreefallCore
 import Security
+import Speech
 
 /// One executed line and its six clocks (ms), for the popover and History.
 struct Step: Identifiable, Codable, Equatable {
@@ -253,6 +255,15 @@ final class AppState: ObservableObject {
     var showDisclosure: () -> Void = {}
 
     @Published var autoStartBrain: Bool { didSet { defaults.set(autoStartBrain, forKey: "autoStartBrain") } }
+    /// Keep the brain, phone page, and Mac control running as a user service.
+    @Published var systemService: Bool {
+        didSet {
+            defaults.set(systemService, forKey: "systemService")
+            brain.useSystemService = systemService
+            if !systemService { BrainSystemService.stop() }
+            brainSettingsChanged()
+        }
+    }
     /// Settings > Startup: check GitHub for a signed newer release once a day.
     /// Off by default: until it is on, or the user clicks "Check for Updates...",
     /// Freefall makes no update request. It only tells; it never downloads by itself.
@@ -361,11 +372,26 @@ final class AppState: ObservableObject {
         didSet {
             guard speechModel != oldValue else { return }
             defaults.set(speechModel, forKey: "speechModel")
-            if !speechModel.isEmpty && live { endLive(notify: true) }
             brainSettingsChanged()
         }
     }
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+    /// Phone page on this Wi-Fi: URL, pairing code, whether a voice is enrolled.
+    @Published var phoneURL: String = ""
+    @Published var phonePIN: String = ""
+    @Published var phoneEnrolled = false
+    /// Models Ollama currently has pulled on this Mac.
+    @Published var ollamaModels: [String] = []
+    /// Local planners from every running server: Ollama, LM Studio, vLLM.
+    @Published var localChoices: [LocalModelChoice] = []
+    /// Which local server the Local provider talks to.
+    @Published var localVendor: String {
+        didSet { defaults.set(localVendor, forKey: "localVendor") }
+    }
+    /// Speech models whose files are fully on this Mac.
+    @Published var installedSpeech: [String] = []
+    /// Plain note when no local server is running or the picked model is missing.
+    @Published var ollamaNote: String?
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
@@ -408,6 +434,10 @@ final class AppState: ObservableObject {
     /// Models Ollama has pulled on this Mac (loopback only, no proxy); replaced in tests.
     lazy var listOllamaModels: (@escaping ([String]) -> Void) -> Void = { [unowned self] done in
         AppState.pulledOllamaModels(baseURL: self.localBaseURL, done: done)
+    }
+    /// Running local servers and installed speech models; replaced in tests.
+    lazy var listLocalModels: (@escaping ([LocalModelChoice], [String]) -> Void) -> Void = { done in
+        AppState.listedLocalModels(done: done)
     }
     /// `codex login status` into `chatgptSignIn`; replaced in tests (no process runs).
     lazy var checkCodexSignIn: (@escaping () -> Void) -> Void = { [unowned self] done in
@@ -469,6 +499,7 @@ final class AppState: ObservableObject {
         self.microphones = microphones
         self.mic = mic
         let d = store
+        brain.useSystemService = d.object(forKey: "systemService") as? Bool ?? true
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
         // self-test settings keep the plain default.
@@ -527,8 +558,10 @@ final class AppState: ObservableObject {
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
+        localVendor = d.string(forKey: "localVendor") ?? "ollama"
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
+        systemService = d.object(forKey: "systemService") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
@@ -564,13 +597,23 @@ final class AppState: ObservableObject {
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
     }
 
-    var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
+    var providerSpec: String {
+        if provider == "Local" {
+            let vendor = ["ollama", "lmstudio", "vllm"].contains(localVendor) ? localVendor : "ollama"
+            let name = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallback = BrainLaunch.provider(named: "Local").defaultModel
+            return "\(vendor):\(name.isEmpty ? fallback : name)"
+        }
+        return BrainLaunch.spec(provider: provider, model: model)
+    }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
-    /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
+    /// model downloaded in Settings > Voice. Live then uses the local backend.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments + ["--phone"]
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -591,13 +634,15 @@ final class AppState: ObservableObject {
     /// company from the recipients. The setting alone never counts.
     var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) }
 
-    /// "Voice stays on this Mac" turned on or off: Live streams the microphone
-    /// to its model, so turning it on ends Live; then restart our brain.
+    /// "Voice stays on this Mac" turned on or off. Local Live keeps working;
+    /// cloud Live is restarted onto the local backend when the voice stays here.
     func setVoiceLocal(_ on: Bool) {
         voiceLocal = on
-        if on && live { endLive(notify: true) }
         brainSettingsChanged()
     }
+
+    /// Live backend for this session: local speech always uses local Live.
+    var liveSpec: String { LiveProviders.forSession(voiceLocal: voiceKeptLocal || voiceStaysLocal, spec: liveProvider) }
 
     // MARK: - What leaves the Mac
 
@@ -605,7 +650,7 @@ final class AppState: ObservableObject {
     /// Live is on), OpenAI when its key is saved (speech-to-text and the
     /// safety check), and whoever the connected brain reported it uses.
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? liveSpec : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
                               brainSpecs: brainReportsSpecs,
@@ -716,7 +761,7 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: liveSpec)
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -1038,11 +1083,9 @@ final class AppState: ObservableObject {
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
             }
-            // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
-                s.startLive(provider: LiveProviders.forApp(self.liveProvider))
-            } else if self.live {
-                self.endLive(notify: false)
+            // A reconnect keeps Live on. Local speech uses the local Live backend.
+            if self.live {
+                s.startLive(provider: self.liveSpec)
             }
         }
         s.events.disconnected = { [weak self, weak s] why in
@@ -1361,15 +1404,8 @@ final class AppState: ObservableObject {
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
-        // Live streams the mic to its model: refused while the voice stays on
-        // this Mac (the brain refuses it too), before asking for any consent.
-        if voiceKeptLocal || voiceStaysLocal {
-            wantsLive = false
-            notify(.liveRefused(model: LocalSpeechModel.named(speechModel), whisperServer: voiceLocal), state: .error)
-            return
-        }
-        // The Live model's company must be in what the user accepted; if it
-        // is new, ask first (accepting turns Live on). No audio or frame before.
+        // Local speech uses local Live, so the mic never leaves this Mac.
+        // Cloud Live still asks for consent when its company is new.
         guard consent.covers(recipients(includeLive: true)) else {
             wantsLive = true
             needsDisclosure = true
@@ -1377,16 +1413,23 @@ final class AppState: ObservableObject {
             return
         }
         if listening { stopListening() }
+        // A denied microphone records silence: say so instead of showing Listening.
+        if let problem = checkReadiness(for: .spoken) {
+            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            return
+        }
         mic.deviceID = chosenMicrophone
+        live = true
+        liveDetail = "Starting"
         beginAudioCapture(requiresLive: true)
         do { try mic.start() } catch {
+            live = false
+            liveDetail = nil
             endAudioCapture()
             overlay.model.showError("Microphone unavailable")
             return
         }
-        live = true
-        liveDetail = "Starting"
-        if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
+        if let session, status == .connected { session.startLive(provider: liveSpec) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
 
@@ -1579,6 +1622,57 @@ final class AppState: ObservableObject {
         tasks[i].steps[j].check = c.fb
         HistoryStore.save(tasks, session: brainSession)
     }
+
+    /// Ask every local server which models it has, then connect the one a
+    /// person would pick: keep a working choice, else a loaded vision model,
+    /// else an installed vision model.
+    func refreshLocalModels(connectIfNeeded: Bool = false) {
+        listLocalModels { [weak self] choices, speech in
+            guard let self else { return }
+            self.localChoices = choices
+            self.ollamaModels = choices.filter { $0.vendor == "ollama" }.map(\.model)
+            self.installedSpeech = speech
+            if choices.isEmpty {
+                self.ollamaNote = "No local model server answered. Start Ollama, LM Studio, or vLLM, then refresh."
+            } else {
+                self.ollamaNote = nil
+            }
+            if connectIfNeeded {
+                self.connectInstalledSpeechIfNeeded()
+            }
+            guard connectIfNeeded, self.provider == "Local", !choices.isEmpty else { return }
+            if choices.contains(where: { $0.vendor == self.localVendor && $0.model == self.model }) { return }
+            if let pick = LocalModelChoice.humanPick(choices) {
+                self.localVendor = pick.vendor
+                self.model = pick.model
+                self.brainSettingsChanged()
+            }
+        }
+    }
+
+    /// If the speech model in use is missing, connect one that is fully installed.
+    func connectInstalledSpeechIfNeeded() {
+        if !speechModel.isEmpty, installedSpeech.contains(speechModel) { return }
+        if speechModel.isEmpty, provider != "Local" { return }
+        let next = installedSpeech.contains("whisper:turbo") ? "whisper:turbo" : installedSpeech.first
+        guard let next, next != speechModel else { return }
+        speechModel = next
+    }
+
+    /// Reads the phone page address and pairing code the brain writes.
+    func refreshPhoneStatus() {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".freefall/phone.json")
+        guard let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            phoneURL = ""
+            phonePIN = ""
+            phoneEnrolled = false
+            return
+        }
+        phoneURL = obj["url"] as? String ?? ""
+        phonePIN = obj["pin"] as? String ?? ""
+        phoneEnrolled = obj["enrolled"] as? Bool ?? false
+    }
 }
 
 extension Step {
@@ -1734,6 +1828,21 @@ final class PermissionsModel: ObservableObject {
     static var allGranted: Bool {
         AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
             && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    }
+    /// Ask macOS for every grant Freefall uses, so the prompts appear as soon
+    /// as the app opens and Freefall is listed in System Settings.
+    static func askMissing() {
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { _ in }
+        }
+        if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
+            SFSpeechRecognizer.requestAuthorization { _ in }
+        }
+        if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+        if !CGPreflightListenEventAccess() { _ = CGRequestListenEventAccess() }
+        if !AXIsProcessTrusted() {
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        }
     }
     static func open(_ pane: String) {
         // macOS lists an app under a privacy setting only after the app has asked for it.

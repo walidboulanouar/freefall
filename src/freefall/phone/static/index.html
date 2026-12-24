@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>Freefall</title>
+  <style>
+    :root { color-scheme: dark; --bg:#070807; --ink:#f4f1e8; --muted:#9b978c; --go:#c8f06a; --hot:#ff8a7a; --panel:#141714; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+    html, body { height: 100%; margin: 0; }
+    body { font: 16px/1.4 -apple-system, BlinkMacSystemFont, sans-serif; background: var(--bg); color: var(--ink); overflow: hidden; }
+    input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+    #app { height: 100%; display: flex; flex-direction: column; max-width: 28rem; margin: 0 auto; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+    header { display: flex; align-items: center; gap: .5rem; padding: .8rem 1rem .2rem; }
+    header h1 { font-size: 1rem; margin: 0; flex: 1; letter-spacing: .02em; }
+    header button, #typeBtn, #handsBtn { width: auto; padding: .4rem .7rem; background: #1c211c; color: var(--ink); font-weight: 600; border-radius: 999px; }
+    #stage { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 1rem; gap: 1rem; min-height: 0; }
+    #orbWrap { position: relative; width: min(68vw, 240px); height: min(68vw, 240px); }
+    #orb { width: 100%; height: 100%; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #e8ffb0, #7fbf3a 42%, #1d3a12 78%); box-shadow: 0 0 0 0 rgba(200,240,106,.35); transition: transform .08s linear, box-shadow .12s linear; }
+    #orb.hot { background: radial-gradient(circle at 35% 30%, #ffd2cb, #ff8a7a 46%, #4a1612 80%); }
+    #orb.busy { background: radial-gradient(circle at 35% 30%, #fff4c8, #d4b24a 46%, #3a3010 80%); }
+    #wave { position: absolute; inset: 18%; display: flex; align-items: center; justify-content: center; gap: 5px; }
+    #wave i { display: block; width: 6px; height: 18%; border-radius: 99px; background: rgba(7,8,7,.55); transition: height .06s linear; }
+    #status { color: var(--muted); font-size: 1.05rem; min-height: 1.4em; text-align: center; }
+    #heard, #reply { width: 100%; text-align: center; padding: 0 1rem; }
+    #heard { color: var(--ink); min-height: 1.4em; }
+    #reply { color: var(--go); min-height: 1.4em; }
+    #holdBtn { width: min(78vw, 280px); height: 74px; border-radius: 999px; font-size: 1.15rem; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; display: flex; align-items: center; justify-content: center; background: var(--go); color: #14200a; font-weight: 700; }
+    #holdBtn.hot { background: var(--hot); color: #2a0d0a; }
+    #row { display: flex; gap: .5rem; }
+    #debug { display: none; max-height: 22%; overflow: auto; border-top: 1px solid #222; background: #0c0e0c; padding: .5rem 1rem; font: 11px/1.35 ui-monospace, Menlo, monospace; color: #c9d4b8; }
+    #debug.on { display: block; }
+    #composer { display: none; gap: .45rem; padding: .7rem; }
+    #composer.on { display: flex; }
+    #text { flex: 1; background: #171a18; color: var(--ink); border: 0; border-radius: 18px; padding: .8rem 1rem; }
+    button { font: inherit; border: 0; border-radius: 18px; padding: .8rem 1rem; background: var(--go); color: #14200a; font-weight: 700; }
+    #gate { position: fixed; inset: 0; background: rgba(8,10,8,.94); display: flex; align-items: center; justify-content: center; padding: 1.2rem; }
+    #gate[hidden] { display: none; }
+    .card { width: min(24rem, 100%); background: var(--panel); border-radius: 18px; padding: 1.1rem; }
+    .card p { color: var(--muted); }
+    .card input { width: 100%; font: inherit; border: 0; border-radius: 12px; padding: .85rem 1rem; background: #0d100c; color: var(--ink); margin: .5rem 0 .8rem; }
+    .card button { width: 100%; }
+    .bad { color: var(--hot); }
+  </style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>Freefall</h1>
+    <button id="debugBtn" type="button">Debug</button>
+  </header>
+  <div id="stage">
+    <div id="orbWrap">
+      <div id="orb"></div>
+      <div id="wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    </div>
+    <div id="status">Connecting</div>
+    <div id="heard"></div>
+    <div id="reply"></div>
+    <div id="holdBtn" role="button" tabindex="0">Hold to talk</div>
+    <div id="row">
+      <button id="handsBtn" type="button">Hands free</button>
+      <button id="typeBtn" type="button">Type</button>
+    </div>
+  </div>
+  <div id="debug"></div>
+  <form id="composer">
+    <input id="text" autocomplete="off" placeholder="Type a command">
+    <button type="submit">Send</button>
+  </form>
+</div>
+<div id="gate">
+  <div class="card">
+    <strong>Pair this phone</strong>
+    <p>Enter the 6 digit code from Freefall Settings, Voice, Phone. Same Wi-Fi. Use https, and continue if the browser warns about the certificate.</p>
+    <input id="pin" inputmode="numeric" maxlength="6" placeholder="6 digit code" autocomplete="one-time-code">
+    <button id="pairBtn" type="button">Pair</button>
+    <p id="err" class="bad"></p>
+  </div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+let token = localStorage.getItem("freefallPhoneToken") || "";
+let ws, audioCtx, proc, stream;
+let holding = false, handsFree = false, sending = false, recording = false, holdGen = 0;
+let playAt = 0, muteUntil = 0, lastLevel = 0;
+const bars = [...$("wave").children];
+
+function err(text) { $("err").textContent = text || ""; }
+function status(text) { $("status").textContent = text; }
+function debug(text) {
+  const d = document.createElement("div");
+  d.textContent = new Date().toLocaleTimeString() + "  " + text;
+  $("debug").append(d);
+  $("debug").scrollTop = $("debug").scrollHeight;
+}
+function setOrb(mode, level) {
+  const orb = $("orb");
+  orb.classList.toggle("hot", mode === "listen");
+  orb.classList.toggle("busy", mode === "busy");
+  const scale = 1 + Math.min(0.18, (level || 0) * 1.4);
+  orb.style.transform = "scale(" + scale.toFixed(3) + ")";
+  bars.forEach((bar, i) => {
+    const wobble = 0.35 + 0.65 * Math.abs(Math.sin((Date.now() / 90) + i));
+    const h = 16 + Math.min(78, (level || 0) * 220 * wobble);
+    bar.style.height = h + "%";
+  });
+}
+
+async function pair() {
+  err("");
+  const pin = $("pin").value.trim();
+  const r = await fetch("/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin }) });
+  const data = await r.json();
+  if (!r.ok) { err(data.error || "Pairing failed"); return; }
+  token = data.token;
+  localStorage.setItem("freefallPhoneToken", token);
+  $("gate").hidden = true;
+  await connect();
+  try { await mic(); status("Hold to talk"); }
+  catch (e) { $("reply").textContent = "Allow the microphone, then hold again."; }
+}
+
+async function refresh() {
+  if (!token) return;
+  const r = await fetch("/status?token=" + encodeURIComponent(token));
+  if (!r.ok) { token = ""; localStorage.removeItem("freefallPhoneToken"); return; }
+  $("gate").hidden = true;
+  await connect();
+}
+
+function playPcm(buf) {
+  if (!audioCtx || !buf || !buf.byteLength) return;
+  const view = new DataView(buf);
+  const n = Math.floor(buf.byteLength / 2);
+  const audio = audioCtx.createBuffer(1, n, 24000);
+  const ch = audio.getChannelData(0);
+  for (let i = 0; i < n; i++) ch[i] = view.getInt16(i * 2, true) / 32768;
+  const src = audioCtx.createBufferSource();
+  src.buffer = audio;
+  src.connect(audioCtx.destination);
+  const start = Math.max(audioCtx.currentTime, playAt);
+  src.start(start);
+  playAt = start + audio.duration;
+  muteUntil = Date.now() + Math.ceil((playAt - audioCtx.currentTime) * 1000) + 450;
+  status("Speaking");
+  setOrb("busy", 0.08);
+}
+
+function downsample(float32, fromRate, toRate) {
+  if (fromRate === toRate) return float32;
+  const ratio = fromRate / toRate;
+  const n = Math.floor(float32.length / ratio);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = i * ratio;
+    const j = Math.floor(x);
+    const f = x - j;
+    const a = float32[j] || 0;
+    const b = float32[Math.min(j + 1, float32.length - 1)] || 0;
+    out[i] = a + (b - a) * f;
+  }
+  return out;
+}
+function levelOf(float32) {
+  let sum = 0;
+  for (let i = 0; i < float32.length; i++) sum += float32[i] * float32[i];
+  return Math.sqrt(sum / Math.max(1, float32.length));
+}
+function pcm16(float32) {
+  const buf = new ArrayBuffer(float32.length * 2);
+  const view = new DataView(buf);
+  for (let i = 0; i < float32.length; i++) {
+    const s = Math.max(-1, Math.min(1, float32[i]));
+    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return buf;
+}
+
+async function mic() {
+  if (stream) {
+    if (audioCtx && audioCtx.state === "suspended") await audioCtx.resume();
+    return;
+  }
+  stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+  audioCtx = new AudioContext();
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+  const src = audioCtx.createMediaStreamSource(stream);
+  proc = audioCtx.createScriptProcessor(2048, 1, 1);
+  proc.onaudioprocess = (ev) => {
+    const live = holding || handsFree;
+    if (!live || !ws || ws.readyState !== 1) return;
+    if (Date.now() < muteUntil) return;
+    const raw = ev.inputBuffer.getChannelData(0);
+    lastLevel = levelOf(raw);
+    setOrb("listen", lastLevel);
+    if (lastLevel > 0.012) status(holding ? "Listening" : "Hearing you");
+    ws.send(pcm16(downsample(raw, audioCtx.sampleRate, 24000)));
+  };
+  src.connect(proc);
+  const mute = audioCtx.createGain();
+  mute.gain.value = 0;
+  proc.connect(mute);
+  mute.connect(audioCtx.destination);
+}
+
+function connect() {
+  if (ws && (ws.readyState === 0 || ws.readyState === 1)) {
+    if (ws.readyState === 1) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", () => reject(new Error("Could not connect")), { once: true });
+    });
+  }
+  const proto = location.protocol === "https:" ? "wss://" : "ws://";
+  ws = new WebSocket(proto + location.host + "/ws");
+  ws.binaryType = "arraybuffer";
+  ws.onmessage = (ev) => {
+    if (typeof ev.data !== "string") { playPcm(ev.data); return; }
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "ready") { status(handsFree ? "Hands free" : "Hold to talk"); debug("paired"); setOrb("idle", 0); }
+    if (msg.type === "heard") { $("heard").textContent = msg.text; debug("heard " + msg.text); }
+    if (msg.type === "reply") {
+      $("reply").textContent = msg.text;
+      sending = false;
+      if (!handsFree && !holding) { status("Hold to talk"); setOrb("idle", 0); }
+    }
+    if (msg.type === "reject") { $("reply").textContent = msg.reason; debug("reject " + msg.reason); sending = false; status(handsFree ? "Hands free" : "Hold to talk"); }
+    if (msg.type === "error") { $("reply").textContent = msg.reason; debug("error " + msg.reason); sending = false; status("Error"); }
+    if (msg.type === "debug") debug((msg.step || "") + (msg.detail ? "  " + msg.detail : ""));
+  };
+  ws.onclose = () => {
+    status("Disconnected");
+    holding = false;
+    recording = false;
+    sending = false;
+    handsFree = false;
+    $("holdBtn").classList.remove("hot");
+    $("holdBtn").textContent = "Hold to talk";
+  };
+  return new Promise((resolve, reject) => {
+    ws.onopen = () => { ws.send(JSON.stringify({ type: "hello", token })); resolve(); };
+    ws.onerror = () => reject(new Error("Could not connect"));
+  });
+}
+
+function armHold(ev) {
+  if (ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+  }
+  if (window.getSelection) {
+    const sel = window.getSelection();
+    if (sel && sel.removeAllRanges) sel.removeAllRanges();
+  }
+}
+
+function resetHold(message) {
+  holding = false;
+  recording = false;
+  sending = false;
+  $("holdBtn").classList.remove("hot");
+  $("holdBtn").textContent = "Hold to talk";
+  status(message || "Hold to talk");
+  setOrb("idle", 0);
+}
+
+async function startHold(ev) {
+  armHold(ev);
+  if (handsFree || holding) return;
+  const gen = ++holdGen;
+  sending = false;
+  holding = true;
+  recording = false;
+  $("holdBtn").classList.add("hot");
+  $("holdBtn").textContent = stream ? "Release to send" : "Allow microphone";
+  status(stream ? "Listening" : "Allow the microphone");
+  setOrb("listen", 0.04);
+  try {
+    await connect();
+    await mic();
+    if (gen !== holdGen || !holding) return;
+    recording = true;
+    $("holdBtn").textContent = "Release to send";
+    status("Listening");
+    ws.send(JSON.stringify({ type: "listen", on: true, call: false, hold: true }));
+    debug("hold start, sampleRate " + (audioCtx && audioCtx.sampleRate));
+  } catch (e) {
+    if (gen !== holdGen) return;
+    resetHold("Hold to talk");
+    $("reply").textContent = e.message || String(e);
+  }
+}
+
+function endHold(ev) {
+  armHold(ev);
+  if (!holding) return;
+  holdGen++;
+  const started = recording;
+  holding = false;
+  recording = false;
+  $("holdBtn").classList.remove("hot");
+  $("holdBtn").textContent = "Hold to talk";
+  if (!started) {
+    sending = false;
+    status(stream ? "Hold to talk" : "Allow the microphone, then hold again");
+    setOrb("idle", 0);
+    return;
+  }
+  sending = true;
+  status("Working");
+  setOrb("busy", 0.05);
+  if (ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ type: "utterance_end" }));
+    ws.send(JSON.stringify({ type: "listen", on: false, hold: true }));
+  }
+  debug("hold end, sent utterance");
+}
+
+async function toggleHands() {
+  await connect();
+  await mic();
+  handsFree = !handsFree;
+  $("handsBtn").textContent = handsFree ? "End call" : "Hands free";
+  if (handsFree) {
+    status("Hands free");
+    setOrb("listen", 0.03);
+    ws.send(JSON.stringify({ type: "listen", on: true, call: true, hold: false }));
+    debug("hands free on");
+  } else {
+    status("Hold to talk");
+    setOrb("idle", 0);
+    ws.send(JSON.stringify({ type: "listen", on: false, call: false }));
+    debug("hands free off");
+  }
+}
+
+async function sendText(text) {
+  const line = (text || "").trim();
+  if (!line) return;
+  await connect();
+  $("text").value = "";
+  $("heard").textContent = line;
+  status("Working");
+  sending = true;
+  ws.send(JSON.stringify({ type: "text", text: line }));
+}
+
+$("pairBtn").onclick = () => pair().catch((e) => err(String(e)));
+$("debugBtn").onclick = () => $("debug").classList.toggle("on");
+$("typeBtn").onclick = () => $("composer").classList.toggle("on");
+$("handsBtn").onclick = () => toggleHands().catch((e) => { $("reply").textContent = e.message || String(e); });
+$("holdBtn").addEventListener("pointerdown", (e) => {
+  try { $("holdBtn").setPointerCapture(e.pointerId); } catch (_) {}
+  startHold(e);
+});
+$("holdBtn").addEventListener("pointerup", endHold);
+$("holdBtn").addEventListener("pointercancel", endHold);
+$("holdBtn").addEventListener("touchstart", armHold, { passive: false });
+$("holdBtn").addEventListener("touchend", endHold, { passive: false });
+$("holdBtn").addEventListener("contextmenu", armHold);
+$("holdBtn").addEventListener("selectstart", armHold);
+$("composer").onsubmit = (ev) => { ev.preventDefault(); sendText($("text").value).catch((e) => { $("reply").textContent = String(e); }); };
+refresh().catch(() => {});
+setInterval(() => { if (!holding && !handsFree) setOrb($("orb").classList.contains("busy") ? "busy" : "idle", 0.01); }, 120);
+</script>
+</body>
+</html>

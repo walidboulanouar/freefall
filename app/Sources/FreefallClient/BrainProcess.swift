@@ -37,6 +37,10 @@ public final class BrainProcess {
     /// program holds it (8766 to 8775 for the default 8765).
     public static let fallbackPorts = 10
     public var startTimeout: TimeInterval = 25
+    /// When true, the brain runs as the user LaunchAgent and stays up after
+    /// the app quits. Tests leave this off so they still spawn a child.
+    public var useSystemService = false
+    private var serviceOwned = false
     /// Overrides for tests; the app uses the defaults.
     public var install: BrainLaunch.Install? = BrainProcess.readInstall()
     public var bundlePath = Bundle.main.bundlePath
@@ -75,7 +79,7 @@ public final class BrainProcess {
 
     public init() {}
 
-    public var running: Bool { process?.isRunning == true }
+    public var running: Bool { process?.isRunning == true || serviceOwned }
 
     /// The owner token for a session to `brainURL`, only when that is the
     /// brain this object started and it still runs; never for a remote brain
@@ -152,6 +156,11 @@ public final class BrainProcess {
         }
         queue.async { [self] in
             var current: [String: String]?
+            if useSystemService {
+                let outcome = ensureService(host: ep.host, port: ep.port, providerSpec: providerSpec, arguments: arguments)
+                DispatchQueue.main.async { done(outcome) }
+                return
+            }
             if running {
                 let k = keys()
                 current = k
@@ -227,6 +236,32 @@ public final class BrainProcess {
         return lock.withLock { answer }
     }
 
+    func ensureService(host: String, port: Int, providerSpec: String, arguments: [String]) -> Outcome {
+        stopNow()  // a child brain would hold the port the service needs
+        let token = BrainSystemService.ensureToken()
+        BrainSystemService.writeConfig(providerSpec: providerSpec, arguments: arguments, port: port)
+        if Self.listening(host: host, port: port), BrainSystemService.installed, spec == providerSpec, args == arguments {
+            serviceOwned = true
+            setOwner((token, host, port, port))
+            return .started
+        }
+        guard BrainSystemService.install() else {
+            return .failed("Could not start the Freefall system service.")
+        }
+        let deadline = Date().addingTimeInterval(startTimeout)
+        while Date() < deadline {
+            if Self.listening(host: host, port: port) {
+                serviceOwned = true
+                setOwner((token, host, port, port))
+                spec = providerSpec
+                args = arguments
+                return .started
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return .failed("The Freefall system service did not start. See ~/Library/Logs/Freefall/service.log.")
+    }
+
     func start(host: String, port: Int, requested: Int? = nil, providerSpec: String, arguments: [String] = [],
                keys: [String: String]) -> Outcome {
         let cmd: BrainLaunch.Command
@@ -290,6 +325,7 @@ public final class BrainProcess {
     }
 
     func stopNow() {
+        serviceOwned = false
         guard let p = process else { return }
         if p.isRunning {
             p.terminate()

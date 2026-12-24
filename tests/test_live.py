@@ -64,6 +64,8 @@ def test_match_ax_targets_and_ordinals():
 
 def test_voiced_and_resample():
     assert voiced(tone(0.04)) and not voiced(silence(0.04))
+    # Speech after a quiet lead-in still counts: the phone can send >100 ms.
+    assert voiced(silence(0.12) + tone(0.04))
     out = resample_pcm16(tone(0.1), 24000, 16000)
     assert abs(len(out) // 2 - 1600) <= 1
 
@@ -892,6 +894,24 @@ def test_live_discarded_reply_never_runs_or_reaches_the_gate(monkeypatch, comple
     assert [entry["agent"] for entry in agent.trace if "agent" in entry] == ["Done."]
     assert not any("rm -rf" in json.dumps(entry) for entry in agent.trace)
     assert not any("rm -rf" in json.dumps(e) for e in events if e["type"] != "live.transcript")
+
+
+def test_finished_live_reply_stays_available_after_the_turn():
+    async def run():
+        s, _ = local_session()
+        s.ws = AsyncMock()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        try:
+            await agent._on_event(LiveEvent("transcript_out", text="Opened Safari.", final=True))
+            await agent._on_event(LiveEvent("turn_complete"))
+            return agent.agent_text, agent.last_reply, agent.turns_done
+        finally:
+            await s.close()
+
+    agent_text, last_reply, turns_done = asyncio.run(run())
+    assert agent_text == ""
+    assert last_reply == "Opened Safari."
+    assert turns_done == 1
 
 
 def test_scripted_models_need_dry_run_or_a_declared_target_app():
