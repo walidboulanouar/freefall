@@ -193,7 +193,7 @@ class Config:
     max_edge: int = 1280
     fps: float = 4.0
     jpeg_quality: int = 70
-    change_threshold: float = 1.5  # mean abs diff (0..255) on a small gray thumbnail
+    change_threshold: float = 1.5  # mean abs diff (0..255) on a small gray thumbnail; 4x this for one 4x4 cell
     heartbeat_s: float = 2.0  # keep a frame at least this often even if unchanged
     ring_size: int = 8
     display: int = 0  # 0 = display under the cursor, else CGDirectDisplayID index (1-based)

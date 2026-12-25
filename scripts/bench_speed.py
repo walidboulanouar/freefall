@@ -265,7 +265,8 @@ LOOP_SCENARIOS = {
 # --loop --scenario loop-split: the search task with the typing and the press
 # in two turns, so a check after the first turn sees the query typed but not
 # searched; a verifier that calls that done fails it.
-# Neither is one of the three fixed tasks, so --loop alone leaves them out.
+# None of these (nor loop-vary below) is one of the three fixed tasks, so
+# --loop alone leaves them out.
 LOOP_EXTRA = {
     "loop-fail": Scenario(
         "loop-fail",
@@ -279,6 +280,27 @@ LOOP_EXTRA = {
         "Type Jev into the search field, then press the Search button.",
         'type #1 "Jev"\n---\npress #2\n---\ndone "searched for Jev"\n',
         "search",
+        audio="search",
+    ),
+    # --loop --scenario loop-vary: loop-fail with other words typed each turn,
+    # so no two batches in a row are the same: it counts the failing batches
+    # that run when the same-batch check cannot catch them.
+    "loop-vary": Scenario(
+        "loop-vary",
+        "Open the Reports folder, then search for Jev in it.",
+        'type #1 "Jev"\nopen "Reports"\n---\ntype #1 " Reports"\nopen "Reports folder"\n---\n'
+        'type #1 " in Reports"\nopen "Documents"\n',
+        "never",
+        audio="search",
+    ),
+    # --loop --scenario loop-cycle: two presses on labels that do nothing,
+    # one per turn, in turn: no batch is the one before it and nothing fails,
+    # so it counts the turns that run with no change on screen.
+    "loop-cycle": Scenario(
+        "loop-cycle",
+        "Open the Reports folder, then search for Jev in it.",
+        "\n---\n".join(["press #3", "press #7"] * 4) + "\n",
+        "never",
         audio="search",
     ),
 }

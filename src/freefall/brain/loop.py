@@ -57,7 +57,7 @@ from ..providers.base import (
     unreadable_reply,
 )
 from ..redact import error_text
-from . import settle
+from . import first_press, settle
 from ..safety.gate import (
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
@@ -1105,6 +1105,12 @@ class Brain:
         if cmd.verb != "type" or limit is None:
             return None
         return type_refusal(len(cmd.args.get("text", "")), limit)
+
+    def _posted_nothing(self, cmd: Command, error: str) -> bool:
+        """The executor refused `cmd` with `error` before posting any input,
+        so the app surely did nothing with it. Without a client that says so
+        (this base brain), never: a failed line may have run in part."""
+        return False
 
     def _not_run(self, cmd: Command) -> None:
         """A line that did not run (refused, skipped, denied or failed) was
@@ -2155,10 +2161,13 @@ class Brain:
             self._held_at = hold_at if cmd.verb == "hold" else None
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
             self._held_at = None
-        if cmd.verb in MUTATING:
-            # The settle wait is for the last line sent, failed or not; the
-            # no-change check is for the last line that succeeded (#263): its
-            # post time, seq and change count always describe that one line.
+        if cmd.verb in MUTATING and (res.error is None or not self._posted_nothing(cmd, res.error)):
+            # The settle wait is for the last line sent, failed or not, unless
+            # the app surely did nothing with it (a refusal before any input):
+            # no screen change can follow that, so waiting for one only cost
+            # the full reaction window; the wait stays on the line before it.
+            # The no-change check is for the last line that succeeded (#263):
+            # its post time, seq and change count always describe that line.
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
@@ -2593,6 +2602,9 @@ class Brain:
 
         self._lines_after = lines_after
         assessments = []
+        # A task's first turn: its first press guessed from the table, and
+        # that line's risk question asked while the planner writes.
+        prefetched = turn == 1 and self._prefetch_first_press(frame, table)
         disp_task = asyncio.create_task(dispatcher())
         replan_task = None
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
@@ -2731,6 +2743,8 @@ class Brain:
             stop_task.cancel()
             if replan_task:
                 replan_task.cancel()
+            if prefetched:
+                self.gate.drop_prefetched()  # a guess no line of this reply used
             aclose = getattr(stream, "aclose", None)
             if stopped and aclose:
                 try:
@@ -2768,6 +2782,31 @@ class Brain:
         # fill in clocks, and the loop waits for the screen to react itself.
         # The dispatcher may have stopped after the provider's last chunk.
         return n_cmds, stopped or self.killswitch.stopped
+
+    def _prefetch_first_press(self, frame: Frame, table) -> bool:
+        """Guess the first press of this reply (first_press.py) and have the
+        gate ask its risk question now, as it would ask it for that line:
+        only for a line the gate would ask the decider about. True when it
+        asked."""
+        if table is None or self.cfg.guide or not hasattr(self.gate, "prefetch_risk"):
+            return False
+        n = first_press.guess(self.task, first_press.candidates(table))
+        if n is None:
+            return False
+        cmd = parse_line(f"press #{n}", width=frame.width, height=frame.height, elements=table)
+        held = frozenset(self._planned_held)
+        context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+        gate = self.gate
+        if (
+            not isinstance(cmd, Command)
+            or gate.rule_check(cmd, held) is not None
+            or gate.always_ask(cmd, "", (), context, list(table.elements.values()))
+            or not gate.needs_risk_check(cmd, held)
+            or gate.fast_allow(cmd, held) is not None
+        ):
+            return False
+        gate.prefetch_risk(cmd, frame, context)
+        return True
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,

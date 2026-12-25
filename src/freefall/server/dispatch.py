@@ -508,6 +508,29 @@ class SessionBrain(Brain):
     _recoveries = 0
     _refused_line = None  # the last action line, when the client refused it
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
+    # Planner turns of the last refused line and of the last line that ran:
+    # a turn whose last line was refused counts as refused even when a line
+    # before it ran, or the limit is never reached by a batch that ends in a
+    # refusal every turn (type, then open a folder that is not there).
+    _refused_turn_no = 0
+    _ran_turn_no: int | None = None
+
+    def _posted_nothing(self, cmd, error):
+        return posted_nothing(error, cmd, self.executor.s)
+
+    def _ended_unrefused(self):
+        """The refusals in a row start over once an earlier planner turn ran
+        a line and ended without a refusal after the last refused one."""
+        if self._ran_turn_no is not None and self._refused_turn_no < self._ran_turn_no < self._turn_no:
+            self._recoveries = 0
+
+    def _count_refusal(self):
+        """A refused line. Instant commands and routine steps (no planner
+        turn) count as before. Returns the refusals in a row before this one."""
+        if self._turn_no >= 1:
+            self._ended_unrefused()
+            self._refused_turn_no = self._turn_no
+        return self._recoveries
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -690,24 +713,32 @@ class SessionBrain(Brain):
             elif error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif (why := covered(error, cmd, s)) and self._recoveries < MAX_RECOVERIES:
+            elif (why := covered(error, cmd, s)) and self._count_refusal() < MAX_RECOVERIES:
                 self._recoveries += 1
                 self.feedback.append(why)
                 self._refused_may_have_run = in_parts(cmd)
                 seen = s.ring.newest()
                 if in_parts(cmd) and not await s.ring.wait_for(lambda f: f.seq > seen.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
+            elif (hint := recoverable(error, s.mode)) and self._count_refusal() < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+            elif self._repeat_blocked and (why or hint):
+                # The repeat guard already skipped a line of this turn, a third
+                # copy of the last two: the turn ends as stuck with its reason.
+                pass
             else:
                 self.killswitch.trigger(timing.extra.get("stop_reason") or "command failed or denied")
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
-            self._recoveries = 0
+            if self._turn_no >= 1:
+                self._ended_unrefused()
+                self._ran_turn_no = self._turn_no  # starts the count over once its turn ends unrefused
+            else:
+                self._recoveries = 0
             self._refused_line = None
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None

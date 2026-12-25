@@ -190,7 +190,7 @@ def churn_areas(frames: Sequence[Frame], since: float, client_t: float | None = 
 def real_changes(view: View) -> list[Frame]:
     """Changed frames after `since` that move the screen: not a caret, not an
     area that was already changing before the step. A frame without a
-    reported area always counts (the CLI's change gate reports none), and so
+    reported area always counts (a client that reports none), and so
     does one whose area the client reported as empty while its pixels differ
     (a heartbeat that already shows the action's result)."""
     churn = view.churn_areas()
