@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import FreefallClient
 import Testing
 @testable import FreefallCore
@@ -10,10 +12,14 @@ struct LiveProviderTests {
         let state = onboardingState()
         state.provider = ChatGPTPlan.providerName
         state.model = "default"
+        state.brainIsRunning = { true }
+        state.brainReportsDecider = "local"
+        state.consent = Disclosure.Consent(accepted: ["OpenAI"])
         let accepted = state.consent.stored
         var applied = 0
         state.applyBrainSettings = { applied += 1 }
         #expect(state.liveChoice == .gemini)
+        #expect(state.liveProvider == "gemini-live:gemini-live-1")
         #expect(state.keyAccountsForBrain == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
         state.liveChoice = .openAI
         #expect(state.liveProvider == "openai-realtime:gpt-realtime-2.1")
@@ -32,11 +38,54 @@ struct LiveProviderTests {
         #expect(!state.consent.covers(state.recipients(includeLive: true)))
     }
 
+    @Test func openingSettingsPreservesSavedDuplex() throws {
+        _ = NSApplication.shared
+        let suite = "ai.freefall.tests.live.\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let saved = "gemini-duplex:gemini-live-duplex-1"
+        store.set(saved, forKey: "liveProvider")
+        store.set(ChatGPTPlan.providerName, forKey: "provider")
+        let state = AppState(store: store)
+        state.chatgptSignIn = .chatgpt
+        state.agentAccounts = [.codex: .signedIn, .claude: .missing, .antigravity: .missing]
+        var queried: Set<String> = []
+        state.keyIsSaved = { account in
+            queried.insert(account)
+            return false
+        }
+        state.brainIsRunning = { true }
+        state.applyBrainSettings = { Issue.record("Opening the picker must not restart the brain") }
+
+        let host = NSHostingView(rootView: SettingsView(state: state, pane: .models))
+        host.setFrameSize(host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        #expect(queried.contains("GEMINI_API_KEY"), "Models should show the key status for the saved Live provider")
+        #expect(state.liveProvider == saved)
+        #expect(store.string(forKey: "liveProvider") == saved)
+        #expect(state.keyAccountsForBrain == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
+        #expect(!state.live && !state.wantsLive)
+    }
+
+    @Test func duplexIsDistinctAndDoesNotRestartForTheSameKey() {
+        let state = onboardingState()
+        state.brainIsRunning = { true }
+        state.applyBrainSettings = { Issue.record("Both Gemini choices use the same key") }
+        state.liveChoice = .duplex
+        let loaded = AppState(store: state.defaults)
+        #expect(loaded.liveChoice == .duplex)
+        loaded.liveChoice = .duplex
+        #expect(loaded.liveProvider == "gemini-duplex:gemini-live-duplex-1")
+        state.liveChoice = .gemini
+        #expect(state.liveProvider == "gemini-live:gemini-live-1")
+    }
+
     @Test func liveProviderKeepsExistingModelOverridesAndAvoidsUnneededRestarts() {
         let state = onboardingState()
         state.defaults.set("realtime:custom", forKey: "liveProvider")
         let loaded = AppState(store: state.defaults)
         var applied = 0
+        loaded.brainIsRunning = { true }
         loaded.applyBrainSettings = { applied += 1 }
         #expect(loaded.liveChoice == .openAI)
         loaded.liveChoice = .openAI
@@ -61,6 +110,18 @@ struct LiveProviderTests {
         state.status = .connecting
         state.liveChoice = .openAI
         state.status = .connected
+        state.needsDisclosure = true
+        state.liveChoice = .openAI
+        state.needsDisclosure = false
+        state.demo = .running
+        state.liveChoice = .openAI
+        state.demo = .idle
+        state.firstLook = true
+        state.liveChoice = .openAI
+        state.firstLook = false
+        state.label = .thinking
+        state.liveChoice = .openAI
+        state.label = .idle
         state.brainSession = "current"
         state.tasks = [TaskRecord(id: "1", run: "current/1", title: "Busy", state: "queued", started: Date(), mode: "background")]
         state.liveChoice = .openAI
@@ -90,16 +151,19 @@ struct LiveProviderTests {
         let state = onboardingState()
         state.applyBrainSettings = { Issue.record("An external brain manages its own keys") }
         state.brainURL = "wss://brain.example.com/v1/session"
+        state.brainIsRunning = { true }  // the previous local process is still exiting
         #expect(!state.liveUsesKeychain)
         state.liveChoice = .openAI
         #expect(state.liveChoice == .openAI && state.session == nil)
 
+        state.brainIsRunning = { false }
         state.brainURL = Freefall.defaultBrainURL
         state.autoStartBrain = false
         #expect(!state.liveUsesKeychain)
         state.autoStartBrain = true
         #expect(state.liveUsesKeychain)
         let session = ClientSession(config: SessionConfig())
+        state.brainIsRunning = { true }  // another local process is still exiting
         state.session = session  // a local server the app did not start
         state.status = .connected
         #expect(!state.liveUsesKeychain)
@@ -107,41 +171,25 @@ struct LiveProviderTests {
         #expect(state.liveChoice == .gemini && state.session === session)
     }
 
-    @Test func liveFailureShowsGuidanceWithoutEchoingTheBackendError() {
+    @Test func savingALocalKeyCannotFixAnExternalLiveServer() {
         let state = onboardingState()
-        let session = ClientSession(config: SessionConfig())
-        state.session = session
-        state.wire(session)
-        state.applyBrainSettings = { Issue.record("An external brain manages its own keys") }
-        state.live = true
-        state.liveDetail = "Starting"
-        session.events.liveState(LiveState(on: false, error: "ProviderError: no Gemini API key (set GEMINI_API_KEY)"))
-        #expect(!state.live && state.liveDetail == nil)
-        #expect(state.liveProblem == "Gemini key missing · Settings → Models")
-        state.liveChoice = .openAI
-        #expect(state.liveProblem == nil)
-        state.live = true
-        session.events.liveState(LiveState(on: false, error: "ProviderError: no openai API key"))
-        #expect(state.liveProblem == "OpenAI key missing · Settings → Models")
-        state.live = true
-        session.events.liveState(LiveState(on: false, error: "Unexpected error with secret text"))
-        #expect(state.liveProblem == "Live failed · Check Settings → Models")
-        state.live = true
-        session.events.liveState(LiveState(on: true, provider: state.liveProvider, fps: 1))
-        #expect(state.live && state.liveProblem == nil)
-        state.endLive(notify: false)
-        session.events.liveState(LiveState(on: false, error: "late error"))
-        #expect(state.liveProblem == nil)
+        state.brainURL = "wss://brain.example.com/v1/session"
+        state.liveError = "Live needs a Gemini API key"
+        state.keySaved(account: "GEMINI_API_KEY")
+        #expect(state.liveError == "Live needs a Gemini API key")
     }
 
-    @Test func onlyTheMatchingKeyClearsMissingKeyGuidance() {
+    @Test func aProviderChangeClearsOnlyThePreviousLiveError() {
         let state = onboardingState()
-        state.provider = ChatGPTPlan.providerName
-        state.liveProblem = "Gemini key missing · Settings → Models"
+        state.liveError = "Live needs a Gemini API key"
         state.keySaved(account: "OPENAI_API_KEY")
-        #expect(state.liveProblem != nil)
+        #expect(state.liveError != nil)
         state.keySaved(account: "GEMINI_API_KEY")
-        #expect(state.liveProblem == nil)
-        #expect(state.provider == ChatGPTPlan.providerName && !state.live && state.session == nil)
+        #expect(state.liveError == nil)
+        state.liveError = "live session closed"
+        state.keySaved(account: "GEMINI_API_KEY")
+        #expect(state.liveError != nil)
+        state.liveChoice = .openAI
+        #expect(state.liveError == nil && !state.live)
     }
 }

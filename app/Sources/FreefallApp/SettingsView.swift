@@ -24,6 +24,7 @@ struct SettingsView: View {
     @ViewState var pane: Pane? = .general
     @StateObject var mic = MicrophonePermission()
     @StateObject var appNotes = AppNotesModel()
+    @ViewState var reportNote: String?
     @ViewState var noteApp = ""
     @ViewState var noteText = ""
     /// The app whose notes Remove is about to delete (asks first).
@@ -59,8 +60,7 @@ struct SettingsView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 6)
-                    .background(.bar)
+                    .padding(.horizontal, 20).padding(.top, 14)
             }
         }
         .tint(P.canopy)
@@ -126,7 +126,7 @@ struct SettingsView: View {
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Ask before sending, deleting, paying or entering a password")
-                    Text("Everything else runs without asking. Off: Freefall never asks.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Off: Freefall asks only before quitting an app or closing a window or tab.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Stepper(value: $state.countdown, in: 1...10) {
@@ -158,7 +158,7 @@ struct SettingsView: View {
                 HStack(spacing: 8) {
                     statusDot
                     TextField("", text: $state.brainURL).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
-                    if case .unreachable = state.status { Button("Retry") { state.connect() } }
+                    if state.offersRetry { Button("Retry") { state.connect() } }
                 }
             }
             if let note = state.brainNote {
@@ -175,15 +175,16 @@ struct SettingsView: View {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
                         state.provider = name
-                        state.model = BrainLaunch.provider(named: name).defaultModel
+                        state.model = ModelChoice.preselectedModel(provider: name)
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 135)
+                    }.labelsHidden().frame(width: 110)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }
                 }
             }
+            ModelPicksNote(provider: state.provider, model: state.model)
             ChatGPTPlanRow(state: state)
         }
     }
@@ -213,7 +214,7 @@ struct SettingsView: View {
                     Text(choice.name).tag(choice)
                 }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
             .disabled(!state.canChangeLiveProvider)
             .onChange(of: state.liveChoice) { _, choice in
                 if keyDraft.value.isEmpty && !keyDraft.replacing { keyAccount = choice.keyAccount }
@@ -221,10 +222,10 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(state.liveChoice == .openAI
                      ? "Live sends your voice and shared screen content to OpenAI. API usage is billed separately from your ChatGPT plan."
-                     : "Live sends your voice and shared screen content to Google when you turn it on.")
+                     : "Live sends your voice and shared screen content to Google. Google API charges may apply.")
                 let account = state.liveChoice.keyAccount
                 if !state.liveUsesKeychain {
-                    Text("Set \(account) in the brain’s environment.")
+                    Text("Set \(account) in the brain’s environment. Its configuration must also allow this Live provider.")
                 } else if state.keyIsSaved(account) {
                     Label("\(account) saved in Keychain", systemImage: "checkmark.circle")
                 } else {
@@ -267,7 +268,7 @@ struct SettingsView: View {
                     }
                 }
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall passes the planner and Live keys, plus the OpenAI key for speech and safety checks, to the brain it starts on this Mac. Changing keys restarts that brain. A brain you start yourself or a remote one uses its own environment.")
+                Text("Keys stay in your login Keychain. Freefall passes the planner and Live keys, plus the OpenAI key for speech and safety checks, to the brain it starts on this Mac. A brain you start yourself or a remote one uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
@@ -305,15 +306,25 @@ struct SettingsView: View {
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
+                Toggle("Hide password managers", isOn: $state.hidePasswordManagers)
+                Text("On: the visible part of 1Password, Bitwarden, KeePassXC, Dashlane, LastPass, Proton Pass, Keychain Access, Passwords and password prompt windows is black in every frame. Browser extension popups are not covered.")
+                    .font(T.callout).foregroundStyle(P.ink2)
             }
             memorySection
             appNotesSection
             Section(header: FormHeader("Permissions")) {
-                permissionRow("Screen Recording", CGPreflightScreenCaptureAccess()) {
+                let granted = state.currentPermissions()
+                permissionRow("Screen Recording", granted.screenRecordingWorks) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
-                permissionRow("Accessibility", AXIsProcessTrusted()) {
+                permissionRow(ControlPermission.name(), granted.accessibility) {
                     PermissionsModel.open("Privacy_Accessibility")
+                }
+                if let note = ControlPermission.note() {
+                    Text(note).font(T.callout).foregroundStyle(P.ink2)
+                }
+                if let stale = InputReadiness.staleGrantNote(granted) {
+                    Text(stale).font(T.callout).foregroundStyle(P.ink2)
                 }
                 permissionRow("Microphone", mic.status == .authorized,
                               button: mic.status == .notDetermined ? "Allow" : "Open") {
@@ -401,6 +412,11 @@ struct SettingsView: View {
                         Text("Voice stays on this Mac")
                         Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model. Set up the server once: the README section Voice that stays on your Mac.")
                             .font(T.callout).foregroundStyle(P.ink2)
+                        if let m = LocalSpeechModel.named(state.speechModel) {
+                            // The model wins over this switch, so off here does not mean Live can start.
+                            Text("\(m.name) is picked below, in Speech recognition. Live mode stays off while it is, even with this switch off.")
+                                .font(T.callout).foregroundStyle(P.ink2)
+                        }
                     }
                 }
                 Picker("Language", selection: Binding(get: { state.voiceLanguage }, set: { code in
@@ -544,11 +560,16 @@ struct SettingsView: View {
             }
             Picker("App", selection: $noteApp) {
                 Text("Choose a running app").tag("")
-                ForEach(appNotes.choices, id: \.self) { Text($0).tag($0) }
+                ForEach(AppNotesModel.noteChoices(running: appNotes.choices,
+                                                  saved: appNotes.answer.appNames,
+                                                  selected: noteApp), id: \.self) { Text($0).tag($0) }
             }
             TextField("Note", text: $noteText, prompt: Text("One line, up to 200 characters"))
             Button("Add note") {
-                appNotes.add(app: noteApp, note: noteText) { ok in if ok { noteText = "" } }
+                let app = noteApp, note = noteText
+                appNotes.add(app: app, note: note) { ok in
+                    if ok, noteApp == app, noteText == note { noteText = "" }
+                }
             }
             .disabled(appNotes.working || noteApp.isEmpty || noteText.trimmingCharacters(in: .whitespaces).isEmpty)
             if let why = appNotes.error { Text(why).font(T.callout).foregroundStyle(.red) }
@@ -582,6 +603,13 @@ struct SettingsView: View {
                         Text("Version \(Freefall.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
+            }
+            Section(header: FormHeader("Something not working?")) {
+                HStack {
+                    Button("Copy a report") { reportNote = state.pasteboard.write(state.diagnosticReport()) ? "Copied" : "Could not copy" }
+                    if let reportNote { Text(reportNote).font(T.caption).foregroundStyle(P.ink2) }
+                }
+                Text(DiagnosticReport.contents).font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }

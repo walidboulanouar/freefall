@@ -10,7 +10,7 @@ from PIL import Image
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from brain_host import as_brain_host
-from ws_test_server import socket_dir, ws_connection
+from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
 from freefall.config import Config
 from freefall.mcp import build
@@ -50,7 +50,16 @@ async def until(ws, kind, **fields):
 
 @asynccontextmanager
 async def client(mode="dry-run", **create):
-    hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
+    """A session from the app that started the brain (it proves the owner
+    token); owner_token=None: any client of a brain started by hand (no
+    owner token), which serves every local client."""
+    token = create.pop("owner_token", APP_OWNER_TOKEN)
+    hub = Hub(
+        Config(provider="fake", decider="fake", stt="fake:search"),
+        owner_token=None if token is None else APP_OWNER_TOKEN,
+    )
+    if token is not None:
+        create.update(owner_fields(token))
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
             await send(
@@ -591,9 +600,39 @@ def test_missing_speech_key_names_the_configured_vendor(monkeypatch, stt, label)
             await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 40)
             await send(ws, "input.audio.end")
             message = (await until(ws, "error", code="audio"))["message"]
-            assert message.startswith(f"No key for {label} speech to text.") and message.endswith("You can still type.")
+            assert label in message and message.endswith("See Settings.") and len(message) <= 40
 
     asyncio.run(run())
+
+
+def test_failed_transcription_is_logged_with_keys_scrubbed(monkeypatch, capsys):
+    """The app shows a short line (it fits the overlay); the full reason must
+    reach brain.log (the brain's stderr), without the key."""
+    from freefall.audio import stt as stt_mod
+
+    secret = "sk-test-" + "9" * 24
+
+    class Failing:
+        name = "openai:gpt-4o-mini-transcribe"
+
+        async def transcribe(self, pcm, rate):
+            raise RuntimeError(f"STT HTTP 500: upstream echoed {secret}")
+
+    monkeypatch.setattr(stt_mod, "make_stt", lambda *_a, **_k: Failing())
+    monkeypatch.setattr("freefall.server.session.make_stt", lambda *_a, **_k: Failing())
+    monkeypatch.setenv("OPENAI_API_KEY", secret)
+
+    async def run():
+        async with client() as (ws, s):
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 40)
+            await send(ws, "input.audio.end")
+            message = (await until(ws, "error", code="audio"))["message"]
+            assert message == "Transcription failed (HTTP 500)." and secret not in message
+
+    asyncio.run(run())
+    err = capsys.readouterr().err
+    assert "push to talk: Transcription failed (HTTP 500). RuntimeError: STT HTTP 500" in err
+    assert secret not in err
 
 
 def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
@@ -616,10 +655,7 @@ def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
                 await ws.send(HEADER.pack(2, i * 1000, i + 1) + chunk)
             await send(ws, "input.audio.end")
             message = (await until(ws, "error", code="audio"))["message"]
-            assert message == (
-                "That push to talk ran past 120 s, the most Freefall transcribes at a time. "
-                "Nothing was sent. Say it in shorter parts, or type it."
-            )
+            assert message == "Over 120 s. Say it in parts."  # the detail is in brain.log
             # The next push to talk works again.
             assert not s.audio_overflow and not s.audio
 
@@ -638,3 +674,57 @@ def test_session_create_rejects_malformed_displays(display):
             await session.close()
 
     asyncio.run(run())
+
+
+def test_serve_says_listening_only_after_the_bind(monkeypatch):
+    """#1048: the listening word comes after the port and the control channel are up."""
+    from pathlib import Path
+
+    from freefall import server
+
+    async def run(directory):
+        monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "t.sock")
+        said = []
+        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config(), on_listening=lambda: said.append(True)))
+        try:
+            for _ in range(100):
+                if said:
+                    break
+                await asyncio.sleep(0.05)
+            assert said == [True]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    with socket_dir() as directory:
+        asyncio.run(run(directory))
+
+
+def test_live_without_a_key_keeps_the_socket_and_says_which_key(monkeypatch):
+    # Public #119: live.start without a Gemini key closed the WebSocket and
+    # the app saw only a disconnect. The app now gets live.state with a reason
+    # it can show, no error event, and the same socket starts Live on retry.
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "live.start", provider="gemini-live:gemini-4-live")
+            async with asyncio.timeout(3):
+                while True:
+                    event = json.loads(await ws.recv())
+                    assert event["type"] != "error", event
+                    if event["type"] == "live.state":
+                        off = event["data"]
+                        break
+            await send(ws, "live.start", provider="fake:demo")
+            on = await until(ws, "live.state")
+            await send(ws, "live.stop")
+            return off, on
+
+    off, on = asyncio.run(run())
+    assert off["on"] is False
+    assert off["error"] == (
+        "Live needs a Gemini API key: add one in Settings > Models (GEMINI_API_KEY), then turn Live on again"
+    )
+    assert on["on"] is True
