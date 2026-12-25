@@ -37,6 +37,7 @@ written inside it never run.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Union
 
@@ -44,6 +45,13 @@ from . import draw
 from .act.keys import MODIFIERS, normalize_key, parse_combo
 from .open_links import link_error
 from .typed_text import remember as remember_typed
+
+# Characters that type as Return: line feed and carriage return, Enter
+# (U+0003), the other line breaks Python splits lines on (vertical tab, form
+# feed, file/group/record separators, next line) and the Unicode line and
+# paragraph separators. Shared with the safety gate and the Rust parser.
+LINE_BREAKS = frozenset("\n\r\x03\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+LINE_BREAK_REASON = "line break in command; write one command per line"
 
 # Every drawing verb (draw.py); the `ink ` prefix takes any of them.
 INK_VERBS = draw.DRAW_VERBS
@@ -192,11 +200,35 @@ def element_text(cmd: "Command") -> str:
     return element_describe(el) if el else ""
 
 
+def visible_controls(text: str) -> str:
+    """Render control and format characters visibly for prompts and logs, so a
+    carriage return or line separator cannot rewrite what the user reads."""
+    out: list[str] = []
+    for ch in text:
+        if ch not in LINE_BREAKS and unicodedata.category(ch) not in ("Cc", "Cf"):
+            out.append(ch)
+            continue
+        code = ord(ch)
+        if ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif code <= 0xFF:
+            out.append(f"\\x{code:02x}")
+        elif code <= 0xFFFF:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(f"\\U{code:08x}")
+    return "".join(out)
+
+
 def describe_command(cmd: "Command") -> str:
     """The line plus what an element id stands for, for the confirmation pill
-    and logs: `press #12 (button "Send")`."""
+    and logs: `press #12 (button "Send")`. Control characters are visible."""
     what = element_text(cmd)
-    return f"{cmd.raw} ({what})" if what else cmd.raw
+    return visible_controls(f"{cmd.raw} ({what})" if what else cmd.raw)
 
 
 @dataclass
@@ -362,6 +394,25 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     return Command(kind, args, line, index, source=raw if raw != line else None)
 
 
+def _unquoted_line_break(text: str) -> bool:
+    """Return whether a line break occurs outside a quoted argument."""
+    quote = ""
+    escaped = False
+    for ch in text:
+        if quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch in LINE_BREAKS:
+            return True
+    return False
+
+
 def parse_line(
     line: str, *, width: int | None = None, height: int | None = None, index: int = 0, elements=None
 ) -> Parsed | None:
@@ -374,6 +425,9 @@ def parse_line(
     s = _clean(line)
     if not s or s.startswith("#") or s.startswith("//"):
         return None
+    if _unquoted_line_break(s):
+        return Rejected(raw=s, reason=LINE_BREAK_REASON, index=index)
+    # Keep the single-line match so direct callers also drop quoted LF.
     m = re.match(r"([A-Za-z_]+)\b(.*)$", s)
     if not m:
         return None
@@ -446,6 +500,9 @@ def parse_line(
             remember_typed(text)  # written down only as its length (typed_text.py)
         return Command(verb, {"text": text}, raw, index)
 
+    # A quoted suffix cannot hide a break in a command that takes no text.
+    if verb != "task" and any(ch in LINE_BREAKS for ch in rest):
+        return bad(LINE_BREAK_REASON)
     tokens = [t for t in re.split(r"[\s,]+", rest) if t]
 
     if verb in {"move", "double"}:

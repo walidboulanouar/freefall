@@ -23,6 +23,7 @@ from ..commands import (
     Command,
     describe_command,
     parse_line,
+    visible_controls,
 )
 from ..elements import _clean_text
 from ..platforms import resolve_platform
@@ -194,13 +195,15 @@ class WireGate(SafetyGate):
         # asks even with confirmations off.
         if verdict.force and verdict.reason != target:
             what += f" ({verdict.reason})"
+        if self.held:
+            what += " (held: " + ", ".join(sorted(self.held)) + ")"
         approved = await s.request(
             key,
             "confirm.request",
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+            summary=visible_controls(what),
             countdown_s=60,
         )
         await s.label("Working")
