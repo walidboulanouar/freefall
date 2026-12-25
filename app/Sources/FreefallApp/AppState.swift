@@ -1020,7 +1020,23 @@ final class AppState: ObservableObject {
             // or a safety checker set outside the config file the app reads):
             // close before anything is sent, and ask with that company named.
             // Queued requests wait for the answer.
-            guard self.disclosureAccepted else {
+            // The first look runs before the disclosure only while the brain
+            // reports that nothing leaves this Mac.
+            if self.firstLook {
+                let nonEmpty: (String?) -> Bool = {
+                    !($0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                }
+                let allReported = nonEmpty(created.provider) && nonEmpty(created.decider)
+                    && (created.voice_local == true || nonEmpty(created.stt))
+                let remote = self.brainReportsSpecs.compactMap {
+                    Disclosure.recipient(spec: $0, baseURL: { self.brainBaseURL(vendor: $0) })
+                }
+                guard allReported, remote.isEmpty else {
+                    if self.live { self.endLive(notify: false) }
+                    self.failPending("The first look stopped: this brain would send data off this Mac.")
+                    return
+                }
+            } else if !self.disclosureAccepted {
                 s.close()
                 self.session = nil
                 self.status = .off
@@ -1039,7 +1055,7 @@ final class AppState: ObservableObject {
                 self.notify(.reconnected, state: .done)
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
+            if !self.firstLook && self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
                 s.startLive(provider: LiveProviders.forApp(self.liveProvider))
             } else if self.live {
                 self.endLive(notify: false)
@@ -1206,6 +1222,9 @@ final class AppState: ObservableObject {
         session?.close()
         session = nil
         status = .off
+        brainReportsVoiceLocal = nil
+        brainReportsSpecs = []
+        brainReportsDecider = nil
         // No Demo brain stays behind before the consent; after it, the next
         // connect restarts the brain with the chosen model anyway.
         if !disclosureAccepted && brainIsRunning() { stopOwnBrain {} }
@@ -1242,6 +1261,8 @@ final class AppState: ObservableObject {
     /// Ends a first look that did not finish (Stop, a mode change).
     func cancelFirstLook(_ why: String) {
         guard firstLook else { return }
+        connectionAttempt = UUID()
+        brainNote = nil
         firstLookState = .failed(why)
         endFirstLook()
     }
