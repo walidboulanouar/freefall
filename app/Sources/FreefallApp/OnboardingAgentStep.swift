@@ -90,6 +90,7 @@ extension OnboardingView {
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
                                       localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
+        if simplifiedChinese { return r.isEmpty ? "数据仅在本机处理" : "数据将发送给 " + r.joined(separator: "、") }
         return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
     }
 
@@ -124,7 +125,7 @@ extension OnboardingView {
     @ViewBuilder var firstLookSection: some View {
         if state.firstLookAvailable || state.firstLookState != .idle {
             HStack(spacing: 10) {
-                Button(state.firstLookState == .idle ? "See it work first: try \u{201C}\(AppState.instantDemoText)\u{201D}"
+                Button(simplifiedChinese ? (state.firstLookState == .idle ? "先试一下「向下滚动」" : "再试一次「向下滚动」") : state.firstLookState == .idle ? "See it work first: try \u{201C}\(AppState.instantDemoText)\u{201D}"
                                                      : "Try \u{201C}\(AppState.instantDemoText)\u{201D} again") {
                     state.runFirstLook()
                 }
@@ -147,7 +148,7 @@ extension OnboardingView {
             if state.provider == "Demo" {
                 HStack(spacing: 10) {
                     OBStatusTag(on: true, onText: "Demo model")
-                    Text(Self.demoLine).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                    Text(uiText(Self.demoLine)).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                 }
             } else {
                 Button("Just looking? Use the Demo model") { pick("Demo") }
@@ -230,7 +231,7 @@ extension OnboardingView {
                     Text(cli.accountName).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
                     Text("Signed in on this Mac").font(.callout).foregroundStyle(OB.ink2)
                 }
-                Text(cli.cardLine).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                Text(uiText(cli.cardLine)).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                 if case .provider(let name) = cli.route {
                     Text(dataLine(name)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
                 }
@@ -242,7 +243,7 @@ extension OnboardingView {
                     .font(.system(.callout, weight: .semibold)).foregroundStyle(OB.accentText).labelStyle(.titleAndIcon)
                     .obLabel("\(cli.accountName): selected")
             } else {
-                Button(cli.buttonTitle) { use(cli) }
+                Button(uiText(cli.buttonTitle)) { use(cli) }
                     .buttonStyle(OBSecondaryButton())
                     .obControl(cli.buttonTitle, hint: cli.cardLine)
             }
@@ -314,7 +315,7 @@ extension OnboardingView {
                         }
                     }
                     .obControl("\(chosen.name) API key", hint: "Checked with \(chosen.name), then saved to the login Keychain, never to a file. Return does this.")
-                    Button(keyForm.checking ? "Checking" : "Check and save", action: checkAndSaveKey)
+                    Button(uiText(keyForm.checking ? "Checking" : "Check and save"), action: checkAndSaveKey)
                         .buttonStyle(OBSecondaryButton())
                         .disabled(!keyForm.draft.canSave || keyForm.checking)
                         .obControl("Check and save key", hint: "Asks \(chosen.name) whether the key works (a free request, no screenshot), then saves it to the login Keychain")
