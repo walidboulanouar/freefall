@@ -23,8 +23,8 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "say.stream"],
-  "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "secure_field"],
+  "x-capabilities": ["ax.query", "ax.visible", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "say.stream"],
+  "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "secure_field", "loading_controls", "window_raised"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
     "description": "Drawing on the user's screen: shapes, ink and the written answer card, sent as ordinary computer.commands lines (acknowledged with observed.via overlay, never posting input) in every mode, Guide included. The brain sends the lines below only to clients whose session.create capabilities include draw; without it only point and the four v1 lines (circle X Y R, arrow X1 Y1 X2 Y2, highlight X Y W H, clear) go out. draw.visible: the client lets its drawing layer into the frames it sends, so the model sees its own marks. Coordinates are frame pixels; #N is an element of the named table (WireCommand.element) and the drawing follows that element. The macOS client implements all of it.",
@@ -86,7 +86,7 @@
       "allOf": [
         {"if": {"properties": {"type": {"const": "session.create"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SessionCreate"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
-        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AudioEnd"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
@@ -122,8 +122,21 @@
       "description": "The brain always fills id, session and ts.",
       "required": ["type", "id", "session", "ts", "data"]
     },
+    "AudioEnd": {
+      "x-events": ["input.audio.end"], "x-direction": "client-to-brain",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "pointer": {"$ref": "#/$defs/ClientState/properties/pointer"},
+        "answer_to": {"type": "string", "description": "Task id of the visible planner question answered by this voice turn."},
+        "retry_dictation": {"type": "string", "description": "Failed task id while its dictation retry prompt is open."},
+        "chrome_target": {"enum": ["current", "explicit"], "description": "Verified Background Chrome keyboard destination, current conversation or explicit Chrome requests only."},
+        "measure_voice": {"type": "boolean"},
+        "reminders_front": {"type": "boolean"}
+      },
+      "examples": [{}]
+    },
     "Empty": {
-      "x-events": ["input.audio.end", "live.stop"], "x-direction": "client-to-brain",
+      "x-events": ["live.stop"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
     },
@@ -174,6 +187,7 @@
       "type": "object", "required": ["text"], "additionalProperties": false,
       "properties": {
         "text": {"type": "string"},
+        "live": {"type": "boolean", "description": "Send only to the already active Live conversation. Never queue or replay."},
         "routine_only": {"type": "boolean", "description": "Explicit Run button. Reject if the named routine is absent. Never treat the name as a new planner prompt."},
         "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."},
         "spoken": {"type": "boolean", "description": "true: the app transcribed a push to talk on device after the brain answered error speech_fallback. Handled like the brain's own transcript: noise tags dropped, a stop word stops, the pointer from input.audio.end is kept. Never with replay or routine_only."}
@@ -494,6 +508,13 @@
         "state": {"enum": ["active", "queued", "done", "stopped"]},
         "title": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
+        "reply_colors": {"type": "object", "additionalProperties": false, "properties": {"text": {"type": "string"}, "background": {"type": "string"}, "reset": {"const": "yes"}}},
+        "new_editor": {"type": "string", "enum": ["Notes", "TextEdit"]},
+        "new_reminder": {"type": "boolean", "description": "Voice request to open a new blank editor in Apple Reminders."},
+        "chrome_tab": {"type": "boolean"},
+        "instant_open": {"type": "boolean"},
+        "dictation": {"type": "boolean", "description": "Literal spoken text for the currently focused editable field."},
+        "needs_input": {"type": "boolean", "description": "The planner asked the user a question."},
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},
         "origin": {"enum": ["user", "model"], "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."}
       },
@@ -545,7 +566,7 @@
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",
       "description": "Only sent to clients whose session.create capabilities include ax.query. The answer holds only the bound target app's elements, or the frontmost app's in a session without a target.",
       "type": "object", "required": ["query_id"], "additionalProperties": false,
-      "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}},
+      "properties": {"query_id": {"type": "string"}, "visible_controls": {"type": "boolean"}, "app": {"type": ["string", "null"]}},
       "examples": [{"query_id": "ax_1"}]
     }
   }

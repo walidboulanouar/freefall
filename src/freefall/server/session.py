@@ -416,6 +416,13 @@ class Session:
         # Tasks whose last run ended on a question to the user (public #1164):
         # MCP reports them as needing input, not completed.
         self.asked = set()
+        self.voice_question = None
+        self.dictation_id = None
+        self.chrome_tab_id = None
+        self.open_id = None
+        self.reminder_id = None
+        self.editor_name = None
+        self.reply_style = None
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
@@ -519,6 +526,8 @@ class Session:
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
     async def emit(self, kind, **data):
+        if kind == "say" or (kind == "live.transcript" and data.get("role") == "agent"):
+            data["text"] = redact(data["text"])
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -868,8 +877,32 @@ class Session:
         tags dropped, a stop word stops, anything else is the user's task)."""
         await self.listen(b"", transcript=text)
 
-    async def listen(self, pcm, early=None, transcript: str | None = None):
+    async def ask_dictation(self, text, question):
+        """No desktop input until a reply names this exact pending task."""
+        self.idle()
+        task = self.tasks.add(text, activate=True)
+        self.user_tasks.add(task.id)
+        self.dictation_id = task.id
+        self.asked.add(task.id)
+        self.tasks.note(question, task.id)
+        self.tasks.done(task.id)
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    async def listen(
+        self,
+        pcm,
+        early=None,
+        transcript: str | None = None,
+        *,
+        answer_to=None,
+        retry_dictation=None,
+        reminders_front=False,
+        chrome_target=None,
+        measure_voice=False,
+    ):
         try:
+            started = time.monotonic()
             failure = None
             text = transcript
             if text is None and early is not None:
@@ -887,6 +920,16 @@ class Session:
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
+            if measure_voice:
+                from ..audio.vad import rms_dbfs
+
+                wait = (time.monotonic() - started) * 1000
+                quiet = 0
+                for end in range(len(pcm), 1919, -1920):
+                    if rms_dbfs(pcm[end - 1920 : end]) > -48:
+                        break
+                    quiet += 40
+                log(f"voice timing: trailing_quiet_ms={quiet} transcription_wait_ms={wait:.0f}")
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
@@ -895,7 +938,91 @@ class Session:
                 await self.stop()
                 return
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                # Apple's local control recognizer can miss "retry" even when
+                # Whisper hears it. Only the open question can name a retry.
+                mac = resolve_platform(self.platform) == "macos"
+                reminder = instant.reminder(text) if mac and reminders_front and not self.private_capture else None
+                pending = None
+                if (
+                    mac
+                    and self.dictation_id is not None
+                    and retry_dictation == str(self.dictation_id)
+                    and self.dictation_id in self.asked
+                ):
+                    pending = self.tasks.get(self.dictation_id)
+                answer = text.lower().strip(" .!?")
+                if mac and (uncertain := instant.uncertain_acknowledgement(text)):
+                    await self.ask_dictation(text, f"Did you mean “got it” or “{uncertain}”? Say first or second.")
+                    return
+                chosen_text = None
+                if pending and (name := instant.uncertain_acknowledgement(pending.title)):
+                    if answer in ("first", "one", "1", "got it"):
+                        chosen_text = "got it"
+                    elif answer in ("second", "two", "2", name.lower()):
+                        chosen_text = name
+                if mac and not self.private_capture and not self.target_app and self.mode in ("drive", "background"):
+                    draft = instant.draft_request(text)
+                    if pending and (previous := instant.draft_request(pending.title)):
+                        choices, body = previous
+                        for index, app in enumerate(choices):
+                            if answer.replace(" ", "") == app.lower() or answer == ("first", "second")[index]:
+                                draft = ((app,), body)
+                                break
+                    if draft and not reminder:
+                        choices, body = draft
+                        if len(choices) > 1:
+                            await self.ask_dictation(text, f"Where should I put this text? Say {' or '.join(choices)}.")
+                            return
+                        reminder = instant.Intent("open_draft", text=body, editor=choices[0])
+                if retry_dictation is not None:
+                    words = text.casefold().strip(" .!?,")
+                    scoped = words in {"retry in reminders", "retry in the reminders app", "retry in reminders app"}
+                    reuse = reminder is not None and not reminder.text
+                    if reuse or scoped or words in {"retry", "re try", "try again", "try it again", "please retry"}:
+                        original = self.tasks.get(self.dictation_id) if self.dictation_id is not None else None
+                        if not original or str(original.id) != retry_dictation or original.id not in self.stopped:
+                            await self.emit("error", code="audio", message="Retry expired. Repeat the full dictation.")
+                            return
+                        if scoped and not reminders_front:
+                            await self.emit(
+                                "error", code="audio", message="Click a Reminders title and repeat the dictation."
+                            )
+                            return
+                        if reuse:
+                            pending = instant.dictation(original.title)
+                            if not pending:
+                                raise ValueError("missing reminder title")
+                            reminder = instant.Intent("reminder", text=pending.text)
+                        else:
+                            text = original.title
+                if (
+                    mac
+                    and self.mode == "background"
+                    and not self.target_app
+                    and instant.chrome_tab(text, chrome_target)
+                ):
+                    self.idle()
+                    self.validate_mode(self.mode)
+                    task = self.start_instant(text, instant.Intent("press", keys=("cmd", "t")), user=True)
+                    self.chrome_tab_id = task["task_id"]
+                elif reminder:
+                    self.idle()
+                    self.validate_mode(self.mode)
+                    task = self.start_instant(text, reminder, user=True)
+                    self.reminder_id = task["task_id"]
+                    self.editor_name = reminder.editor or "Reminders"
+                elif mac and (
+                    literal := instant.Intent("type", text=chosen_text) if chosen_text else instant.dictation(text)
+                ):
+                    self.idle()
+                    self.validate_mode(self.mode)
+                    task = self.start_instant(f"Type {chosen_text}" if chosen_text else text, literal, user=True)
+                    self.dictation_id = task["task_id"]
+                else:
+                    if answer_to and self.voice_question:
+                        await self.start(text, user=True, answer_to=answer_to)
+                    else:
+                        await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -1015,7 +1142,17 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                self.transcription = asyncio.create_task(
+                    self.listen(
+                        bytes(self.audio),
+                        early,
+                        answer_to=d.get("answer_to"),
+                        retry_dictation=d.get("retry_dictation"),
+                        chrome_target=d.get("chrome_target"),
+                        measure_voice=d.get("measure_voice") is True,
+                        reminders_front=d.get("reminders_front") is True,
+                    )
+                )
                 self.audio.clear()
             case "input.text.append":
                 replay = d.get("replay", False)
@@ -1029,6 +1166,25 @@ class Session:
                     required and (replay or spoken or not routines.match(self.routines, d["text"], exact=True))
                 ):
                     raise ValueError("unknown routine")
+                if d.get("live") is True:
+                    if spoken or required or replay or not d["text"].strip():
+                        raise ValueError("invalid Live message")
+                    if self.live is None or self.guard_tripped():
+                        await self.emit(
+                            "error", code="live", message="Live ended. Start Live again before sending this message."
+                        )
+                        return
+                    backend = self.live.backend
+                    if not getattr(backend, "text_turns", True):
+                        await self.emit(
+                            "error", code="live", message="This Live provider accepts voice only. Stop Live to type."
+                        )
+                        return
+                    try:
+                        await backend.send_text(d["text"])
+                    except Exception:
+                        await self.emit("error", code="live", message="Live text failed. Check the connection.")
+                    return
                 if spoken:
                     # The app's on-device transcript of the push to talk this
                     # brain could not transcribe (`speech_fallback`): handled
@@ -1194,6 +1350,21 @@ class Session:
                 if not routine and self._published_tasks.get(t.id) == version:
                     continue
                 data = self.describe(t)
+                if self.reply_style and t.id == self.reply_style[0] and data["state"] == "done":
+                    data["reply_colors"] = self.reply_style[1]
+                if t.id == self.reminder_id:
+                    if self.editor_name == "Reminders":
+                        data["new_reminder"] = True
+                    else:
+                        data["new_editor"] = self.editor_name
+                if t.id == self.chrome_tab_id:
+                    data["chrome_tab"] = True
+                if t.id == self.open_id:
+                    data["instant_open"] = True
+                if t.id == self.dictation_id:
+                    data["dictation"] = True
+                if t.id in self.asked and data["state"] == "done":
+                    data["needs_input"] = True
                 if routine and data["state"] == "done":
                     # Always sent, even when "done" already went out without it.
                     data["routine"] = candidate.payload()
@@ -1229,6 +1400,18 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sync_held(sink.held, self.state.get("held", []))
         guide = self.mode == "guide"
+        observe = (
+            planning
+            and not sink.scripted  # A fixed demo would restart at its first click on every new frame.
+            and not self.local
+            and model is None
+            and self.mode in ("background", "drive")
+            and resolve_platform(self.platform) == "macos"
+            and (
+                "ax.visible" in self.capabilities
+                or (self.target_app is not None and "ax.elements" in self.capabilities)
+            )
+        )
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
             decider=decision,
@@ -1246,7 +1429,8 @@ class Session:
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
-                max_turns=cfg.turns_for(self.mode),
+                # A transition now costs a turn. Keep explicit user limits.
+                max_turns=cfg.turns_for("drive" if observe else self.mode),
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
@@ -1256,6 +1440,7 @@ class Session:
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
+                observe_steps=observe,
                 background=self.mode == "background",
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it
@@ -1336,7 +1521,9 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, carry=None):
+    async def start(
+        self, text, mode=None, provider=None, decider=None, key=None, user=False, carry=None, *, answer_to=None
+    ):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not.
@@ -1367,6 +1554,15 @@ class Session:
         self.validate_mode(mode or self.mode)
         routine = None
         if user and key is None and provider is None:
+            if resolve_platform(self.platform) == "macos" and (colors := instant.reply_colors(text)):
+                t = self.tasks.add(text, activate=True)
+                self.user_tasks.add(t.id)
+                self.reply_style = (t.id, colors)
+                self.tasks.done(t.id)
+                await self.publish_tasks()
+                self.reply_style = None
+                await self.label("Listening")
+                return self.describe(t)
             routine = routines.match(self.routines, text)
             if routine and (
                 not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
@@ -1402,6 +1598,20 @@ class Session:
             raise
         if carry is not None:
             b.carry_sends(carry)
+        conversation = []
+        if user and answer_to and self.voice_question and not routine and not b.cfg.guide:
+            task_id, scope, context = self.voice_question
+            if task_id == answer_to and scope == (self.mode, self.target_app, self.private_capture, self.cfg.provider):
+                # This is an explicit answer to a still-visible question, even
+                # when general history is disabled. Never persist it in logs.
+                conversation = context
+                b.pending_goal = context[0][0]
+                hint = "Answer to the pending question. Check current progress before continuing. " + history_hint(
+                    context
+                )
+                b.hints.append(hint)
+                b.private_hints.append(hint)
+        self.voice_question = None
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -1412,7 +1622,7 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
+        self.job = asyncio.create_task(self.plan(b, t, routine, conversation=conversation))
         return self.describe(t)
 
     async def start_list(self, listed, mode=None, provider=None, decider=None, user=False):
@@ -1659,7 +1869,7 @@ class Session:
             await self.label("Listening")
             await self.publish_tasks()
 
-    async def plan(self, b, t, routine=None):
+    async def plan(self, b, t, routine=None, *, conversation=()):
         candidate = None
         try:
             await self.publish_tasks()
@@ -1709,6 +1919,14 @@ class Session:
                 self.tasks.note(result.summary or result.status, t.id)
                 if result.status == "asked":
                     self.asked.add(t.id)
+                    if t.id in self.user_tasks and not b.cfg.guide:
+                        scope = (self.mode, self.target_app, self.private_capture, self.cfg.provider)
+                        # Keep action kinds only. Never copy text arguments, URLs or paths.
+                        actions = [line.split(" ", 1)[0] for line in b.confirmed if line.endswith(" (ok)")]
+                        progress = ", ".join(actions[-8:]) or "none"
+                        detail = f"Acknowledged actions: {progress}. Pending question: {result.summary[:400]}"
+                        rows = [*conversation, (t.title[:500], detail, True)]
+                        self.voice_question = (str(t.id), scope, rows[-TASK_HISTORY:])
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
             else:
@@ -1789,6 +2007,7 @@ class Session:
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
+        self.voice_question = None
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
         if user:
@@ -1798,6 +2017,8 @@ class Session:
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
+        if user and intent.kind == "open":
+            self.open_id = t.id
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)
 
@@ -1807,6 +2028,40 @@ class Session:
         frame centre and a typed "click" asks the user to point and say it."""
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
+
+    async def draft_step(self, brain, lines):
+        # During app switches macOS may temporarily withhold capture while
+        # checking secure focus. Plan each new step on a post-hold frame.
+        # Never retry a command that may already have reached the client.
+        if (why := await brain._wait_frames()) is not None:
+            raise instant.InstantError(f"Draft paused before the next step. Screen unavailable ({why}).")
+        if brain.interrupted.is_set():
+            raise instant.InstantError("Interrupted before the next draft step.")
+        await brain.raw(lines)
+
+    async def wait_for_editor(self, brain, editor):
+        # Require a focus report from after Cmd+N, including the normal
+        # post-command settling delay. A list, search box or stale focus fails closed.
+        for _ in range(45):
+            if brain.interrupted.is_set():
+                raise instant.InstantError("Interrupted. Nothing was typed.")
+            bundle = await brain.front_bundle()
+            focus = brain.client_focus()
+            if (
+                (bundle or "").lower() == instant.DRAFT_BUNDLES[editor]
+                and focus
+                and focus["role"] in {"AXTextField", "AXTextArea"}
+            ):
+                # Start a separate turn as Brain._turn does. Cmd+N has
+                # completed and front_bundle validated this report against
+                # its exact command serial and the focus settling time.
+                brain._client_stale = False
+                brain._plan_app = bundle
+                return
+            await asyncio.sleep(0.1)
+        raise instant.InstantError(
+            f"{editor} did not confirm a blank editor. An item may already exist. Nothing was typed."
+        )
 
     async def run_instant(self, t, intent, decider=None):
         """The matched lines go through the same safety gate, mode checks and
@@ -1826,6 +2081,28 @@ class Session:
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
                 await b.raw(lines, untasked=False)
+                if intent.kind == "open_draft" and not b.cfg.dry_run and b.timings:
+                    opened = b.timings[-1].extra
+                    if not opened.get("error") and opened.get("verdict") in ("allow", "confirm"):
+                        if b.interrupted.is_set():
+                            raise instant.InstantError("Interrupted before creating a new item.")
+                        shortcut = instant.plan(instant.Intent("reminder"), frame.width, frame.height)
+                        lines.extend(shortcut)
+                        await self.draft_step(b, shortcut)
+                if intent.kind in ("reminder", "open_draft") and not b.cfg.dry_run and len(b.timings) == len(lines):
+                    result = b.timings[-1].extra
+                    if (
+                        (intent.kind == "reminder" or len(lines) == 2)
+                        and not result.get("error")
+                        and result.get("verdict") in ("allow", "confirm")
+                    ):
+                        await self.wait_for_editor(b, intent.editor or "Reminders")
+                        if intent.text:
+                            title = instant.plan(instant.Intent("type", text=intent.text), frame.width, frame.height)
+                            lines.extend(title)
+                            await self.draft_step(b, title)
+                        else:
+                            self.asked.add(t.id)
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
                 ran = not failed and len(b.timings) >= len(lines)
                 # A scroll the client accepted can still move nothing (the
@@ -1835,6 +2112,8 @@ class Session:
                 if ran and intent.kind in ("scroll", "repeat") and not b.cfg.dry_run:
                     moved = await b.screen_moved()
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
+            if t.id in self.asked:
+                self.tasks.note("What should the reminder say? Say “write that” followed by the title.", t.id)
             if ran and moved is not True:
                 self.stopped.add(t.id)
                 status = "no_change" if moved is False else "unchecked"
@@ -1883,6 +2162,16 @@ class Session:
         finally:
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
+        # Ordinary plans already record their outcome. Keep successful quick
+        # navigation in that same memory, never dictation, links or file paths.
+        if (
+            status == "done"
+            and self.mode in {"drive", "background"}
+            and t.id in self.user_tasks
+            and intent.kind in {"open", "press", "scroll", "click"}
+            and not any(c in intent.text for c in "/:~")
+        ):
+            self.remember(t, f"Completed {intent.kind} using the desktop client.")
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -2126,6 +2415,7 @@ class Session:
         return self.job
 
     async def stop(self, notify=True):
+        self.voice_question = None
         self.stopping = True
         try:
             cancelled = []

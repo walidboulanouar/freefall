@@ -292,11 +292,14 @@ Live mode is a preview. Results with real models are still being measured, and t
 Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
 
 ```bash
-make app                             # .venv brain + app/build/Freefall.app, ad-hoc signed
+make app                             # .venv brain + app/build/Freefall.app, stable signing
 make app-debug                       # same with a faster debug build
+make open                            # verify and launch the existing app
 ```
 
-Every ad-hoc build has a new signature, and macOS ties Screen Recording, Accessibility, Input Monitoring and Microphone to it, so after a rebuild those permissions quietly stop working (System Settings still shows them on, for the old build). If you rebuild often, use `make app-stable`: it creates a self-signed signing identity in its own keychain on the first run (`app/scripts/local-identity.sh`) and signs every later build with it, so the permissions you grant once are kept. The identity stays on your Mac and is not a Developer ID. Switching an existing install from ad-hoc to `make app-stable` needs one last round of granting.
+Both builds reuse a signing identity on this Mac. Keep that identity across rebuilds. Changing certificates or using `make app-adhoc` can invalidate existing grants even when System Settings still shows Freefall as enabled. `make open` leaves the signature unchanged.
+
+If the switches are on but access fails, check `~/Library/Application Support/Freefall/readiness.json` after launch. It gives the running app's resolved path, its permission checks and whether it received screen pixels. Speech Recognition is optional for typed requests. To replace a stale grant, quit Freefall, remove its entry in the affected Privacy & Security pane, add the exact bundle at `app_path`, then run `make open` again.
 
 When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`.
 
@@ -318,13 +321,44 @@ Restart the brain for the change to take effect (quit and reopen the app if it s
 
 The on-device Canary model uses this setting for English (`en`), French (`fr`), German (`de`) and Spanish (`es`). With `auto` or another language, Canary keeps its usual language preference. On-device Parakeet and Whisper still detect the language themselves.
 
+**Working in unfamiliar apps and websites on macOS.** In Background or Drive, describe the result you want. For example, “Look up telescope in Dictionary and show its definition.” In desktop capture, Freefall can supplement screenshots with visible button and link names, field placeholders, and control locations from the front window. These hints go to the selected planner with the screenshot. The hint excludes field values. Screen sharing can still show visible text. Private mode keeps its existing single-app scope.
+
+Freefall checks the screen again after interface changes. When the local checker cannot judge completion, a separate read-only request to your selected vision provider checks the result. These additional observations can take time and use provider quota. If a step needs you, answer the question under the Drop after completing it. Keep passwords and sign-in codes out of voice commands. A hidden result, unsupported control or blocked screen can prevent verification. Check the destination before repeating a write.
+
+To try a workflow without an integration, open [the local workshop demo](tests/fixtures/workshop.html) in a browser and say “On this workshop board choose pottery in the afternoon and leave the selection visible.” The choices change order and a dialog loads the times. The expected result is “Pottery · Afternoon · selections 1”. Reload to reset. The page makes no bookings or network requests.
+
+**Hands-free on macOS.** Click the Drop, use Start conversation in the menu bar, or press ⌃⇧F. If you enable Show Freefall in the Dock in Settings, right-click its Dock icon to start or stop. A configured shortcut takes priority over ⌃⇧F if the two conflict. Allow Microphone and Speech Recognition. When **Listening** appears, say “Open Google Chrome.” Wait for **Listening** again and say “Open a new tab.” You can follow up with another request, such as “Click the Chrome menu button.” Each completed turn and reply starts a fresh 12-second window. A request that starts within that window can finish after the deadline.
+
+Click the microphone to also enable local wake listening across launches. At **Mic ready**, say “Hey Freefall” by itself and wait for **Listening**. With wake listening enabled, a completed ⌃Space task opens the same conversation window. A normal timeout returns to wake listening if enabled. During a session the Drop, pause control, ⌃⇧F or double Escape stops the session and disables wake listening. Say “stop listening” when Listening to pause by voice. While **Working • Mic** is visible, say “cancel task” to stop. During an active voice conversation, review a confirmation and say “approve” followed by the four digits on the Drop before the confirmation expires. The normal buttons and double Escape still work. The control recognizer runs locally and does not authenticate the speaker. Pause hands-free in shared spaces.
+
+Switch between the command box, ⌃Space and hands-free turns. A typed request or push to talk can replace an in-progress task. Release ⌃Space before sending text. A text-only question does not start microphone capture. In Live, typed messages go to the active Live provider if it supports text.
+
+Questions stay below the Drop until answered, dismissed or cancelled. A voice answer to a planner question includes the pending request, recent action kinds and question as context for the selected planner, even with Memory off. Stop or dismiss the question to start fresh. In a voice session Freefall keeps listening for a reply beyond the usual 12 seconds. Say your answer, click × to dismiss, or say “stop listening.” A clarification never approves a pending action. If Freefall cannot identify the typing target, it declines that attempt. Click the intended editable field and say “retry” when prompted to run the safety checks again. Retrying restores the original dictated text.
+
+**Reading and following along.** In standard mode, type or say “Make your text yellow on a black background,” “Change your background to blue,” or “Reset your colors.” Freefall adjusts low-contrast pairs. These settings affect replies and questions. Settings → Pointer speed changes the Drop and eligible Drive pointer moves. Reduce Motion skips the glide. Speed controls time between desktop actions. Neither changes model billing. See the [conversation checks and limitations](VOICE-ACCEPTANCE.md).
+
+Separate ⌃Space turns can refer to a folder or Chrome opened in the previous 90 seconds. This does not turn on hands-free listening. Stop clears the context.
+
+**Voice dictation and new items.** Say “Type got it” or “Write that turn right at the next light” with the caret in an editable field. Freefall keeps the words after the instruction. A standalone “got it” is not a dictation command. Spoken “goddit” in a short acknowledgment becomes “got it.” For a possible name, answer the spelling question with “first” or “second.” If text is selected, move the caret to avoid replacing it. When you continue dictating within 90 seconds at the end of the same unchanged field, Freefall adds a space after sentence-ending punctuation before the next word.
+
+In Background or Drive with full desktop capture, say “Open Reminders and type XYZ,” “Open Notes and type XYZ,” or “Open TextEdit and type XYZ.” These commands bring the app forward, wait for its enabled New menu action, request one item and check for a freshly focused empty editor. If screen sharing pauses during launch, Freefall waits for fresh capture before the next step. They leave the result open for review. They do not save a document, send a message, or schedule an alert. If you name two destinations such as “Open Notes or Reminders and type XYZ,” answer with the app name. If a write cannot be verified, inspect the editor before repeating the request.
+
+**Apple Reminders.** Say “Open Reminders and write that my dentist appointment is on June 5 at 10 AM.” This explicit combined command brings Reminders forward even in Background mode so Freefall can verify a new blank title. It leaves the title for review without setting a notification. With a list in front in Background or Drive mode, say “Write a new reminder saying that I have a dentist appointment tomorrow.” Freefall waits for the list and invokes the enabled New Reminder menu item (⌘N) once. It checks that the title is blank before typing. If you say “Make a new reminder” without a title, wait for the prompt and say “Write that…” followed by the title. If “Write that…” encounters the list instead of an editor, leave the prompt open and say “new reminder” to reuse the sentence, or click a title and say “retry.” These shortcuts use the configured transcriber and the normal safety checks without a planning model. They enter title text and leave the draft for review. They do not set a due date or press Return.
+
+Say “Write that I have a dentist appointment tomorrow at 10 AM” to insert the transcript after “that” into the active field. Freefall also accepts “right that” at the start of a spoken request. Names and times keep the speech model's spelling and formatting. For “Open my Offers folder” followed by “Open Fidelity,” Freefall checks direct children of the last folder opened in this conversation, the current Finder window and the Desktop. If asked which folder, say its number.
+
+The listener uses Apple's on-device US English recognizer for wake and stop controls. Idle audio stays on this Mac. During a conversation Freefall buffers each utterance briefly in memory, then submits audio through the same transcription, safety and task path as ⌃Space. Check Settings → Voice for the selected speech model. A hosted transcriber can receive request audio. Local transcription keeps audio on this Mac, while the configured planner can receive the text. Live remains a separate streaming mode.
+
+The microphone can pick up nearby voices during an active conversation. Use push to talk alone in shared spaces. Background mode can open an app without bringing it forward. Dry-run simulates actions and Guide only explains.
+
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 
 | Permission | Why |
 |---|---|
 | Screen Recording | frames for the model |
 | Accessibility | pressing buttons, focusing fields and inserting text; posting input; noticing when you touch the mouse or keyboard |
-| Microphone | push to talk, open only while the talk shortcut (⌃Space by default) is held |
+| Microphone | push to talk while held, Live, or optional hands-free listening |
+| Speech Recognition | on-device hands-free English or push-to-talk fallback |
 | Input Monitoring | only if macOS refuses the listen-only input tap without it |
 
 If screen capture cannot start, the overlay says why. Check Screen Recording for Freefall under System Settings > Privacy & Security; after granting it, quit and reopen Freefall, since macOS applies the permission only to a new launch. In Private mode, select an app and keep its window visible on the current desktop, then reconnect. Private mode never falls back to sharing your whole display.

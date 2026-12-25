@@ -395,6 +395,8 @@ def spec_types(prop: dict) -> set[str] | None:
 def compatible(swift: str, types: set[str] | None) -> bool:
     if types is None:
         return True
+    if swift.startswith("[String:"):
+        return "object" in types
     if swift.startswith("["):
         return "array" in types
     js = SWIFT_JSON.get(swift, "object")

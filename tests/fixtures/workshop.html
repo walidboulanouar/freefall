@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Workshop board</title>
+<style>
+  body { font: 20px system-ui; color: #21243b; margin: 10vh auto; max-width: 38rem; padding: 2rem }
+  button { font: inherit; padding: .7rem 1rem; margin: .5rem; border: 1px solid #466; border-radius: .7rem; background: white }
+  button:hover { background: #d8f8ed }
+  dialog { padding: 2rem; border-radius: 1rem; border: 1px solid #ccc }
+  dialog::backdrop { background: #1236 }
+  output { display: block; margin: 1rem 0 }
+</style>
+<h1>Workshop board</h1>
+<p>Local preview only. Nothing is booked or sent.</p>
+<output id="selection" aria-live="polite">No workshop selected</output>
+<button id="choose">Browse workshops</button>
+<dialog aria-labelledby="heading">
+  <h2 id="heading"></h2>
+  <div id="choices"></div>
+  <button id="cancel">Cancel</button>
+</dialog>
+<script>
+  const picker = document.querySelector('dialog')
+  const heading = document.querySelector('#heading')
+  const choices = document.querySelector('#choices')
+  let count = 0
+  function options(labels, select) {
+    choices.replaceChildren()
+    if (Math.random() < .5) labels.reverse()
+    for (const label of labels) {
+      const button = document.createElement('button')
+      button.textContent = label
+      button.onclick = () => select(label)
+      choices.append(button)
+    }
+  }
+  document.querySelector('#cancel').onclick = () => picker.close()
+  document.querySelector('#choose').onclick = () => {
+    heading.textContent = 'Choose a workshop'
+    options(['Pottery', 'Drawing'], subject => {
+      choices.replaceChildren()
+      heading.textContent = 'Loading times…'
+      const timer = setTimeout(() => {
+        heading.textContent = subject + ' · Choose a time'
+        options(['Morning', 'Afternoon'], time => {
+          picker.close()
+          document.title = document.querySelector('#selection').textContent =
+            subject + ' · ' + time + ' · selections ' + ++count
+        })
+      }, 1200)
+      picker.addEventListener('close', () => clearTimeout(timer), {once: true})
+    })
+    picker.showModal()
+  }
+</script>
+</html>

@@ -284,6 +284,25 @@ def system_prompt(
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
     if app_client and not guide and platform == "macos":
+        prompt += """
+For an action request, do the whole workflow using the available controls. Switch apps, navigate,
+and focus the intended editor yourself. Preserve existing work. After a transition, inspect the new
+screen before acting. End this turn after navigation, clicking, scrolling or entering text. Use a sequence of
+ordinary keys for a known focused control when safe. Prefer the specific control or its key over
+a generic Return key. For example, a focused keypad can accept press = for its equals button.
+Check for stale input before typing.
+Check the effect on the next screen. Prefer a visible dialog over controls behind it. If a control moved,
+locate it again from the current view. Zoom with inspect for small or unfamiliar controls. Wait briefly for loading.
+Resolve routine dialogs only within the request. After a navigation, check the real heading or selection.
+A URL fragment or your own annotation does not prove that the page reached the requested section.
+If the wrong app obscures the destination, never use its controls to operate the intended app.
+Locate the target window, or ask for it to be brought forward if your mode cannot reveal it.
+Before repeating an edit, creation or export, check whether it already happened. Never overwrite
+without permission. For exports, check the destination for the finished file after progress ends.
+If a target is ambiguous or access needs the user, use say alone for one precise question or the
+necessary sign-in or permission, then stop. On an answer, recheck state and continue unfinished steps.
+Never claim success without evidence for the requested result.
+"""
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
         )

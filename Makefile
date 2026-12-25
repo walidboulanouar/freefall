@@ -49,6 +49,7 @@ brain-only:
 	scripts/install.sh --brain
 
 open:
+	codesign --verify --strict app/build/Freefall.app
 	open app/build/Freefall.app
 
 $(PY):

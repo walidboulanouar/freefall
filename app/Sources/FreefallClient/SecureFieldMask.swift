@@ -874,7 +874,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// memory and CPU while on, so the value is read first, set only when off,
     /// and set back afterwards (`restoreManualAccessibility`). Once per
     /// process, or again after `ManualLedger.retryAfter` when the set failed.
-    /// (AXEnhancedUserInterface is never set: it changes window behaviour.)
+    /// Browser control discovery has a separate task-scoped request below.
     /// `force`: whatever the app (its focused page showed no content).
     static func enableManualAccessibility(pid: pid_t, force: Bool = false) {
         manualLock.lock()
@@ -905,6 +905,58 @@ public final class SecureFieldMask: @unchecked Sendable {
         }
     }
 
+    // Chromium can reject AXManualAccessibility and expose only a scroll area.
+    // BrowserCrApplication handles this request before forwarding it to AppKit
+    // (which can return notImplemented), then debounces it for two seconds.
+    // Never infer readiness from the setter. Resolve the actual control on a
+    // fresh hit. Limit this to Chromium browsers during desktop interaction.
+    static let browserAttribute = "AXEnhancedUserInterface" as CFString
+    nonisolated(unsafe) private static var browserRequests: [ProcessIdentity: TimeInterval] = [:]
+
+    static func shouldRequestBrowserTree(bundle: String?, current: Bool?, pending: Bool) -> Bool {
+        guard let bundle, chromiumBrowsers.contains(bundle) else { return false }
+        return current == false && !pending
+    }
+
+    @discardableResult
+    static func requestBrowserTree(_ pid: pid_t) -> Bool {
+        guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+              chromiumBrowsers.contains(bundle), let id = ProcessIdentity.of(pid) else { return false }
+        manualLock.lock()
+        defer { manualLock.unlock() }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let start = browserRequests[id] { return now - start < 2.6 }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
+        var old: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, browserAttribute, &old) == .success,
+              shouldRequestBrowserTree(bundle: bundle, current: old as? Bool, pending: browserRequests[id] != nil) else { return false }
+        let result = AXUIElementSetAttributeValue(app, browserAttribute, kCFBooleanTrue)
+        guard result == .success || result == .notImplemented || result == .cannotComplete else { return false }
+        browserRequests[id] = now
+        if let file = manualStateFile {
+            saveFlipped(Array(browserRequests.keys), to: file.appendingPathExtension("browser"))
+        }
+        return true
+    }
+
+    private static func endBrowserRequest(_ pid: pid_t) {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
+        AXUIElementSetAttributeValue(app, browserAttribute, kCFBooleanFalse)
+    }
+
+    static func restoreBrowserTrees() {
+        manualLock.lock()
+        defer { manualLock.unlock() }
+        guard !browserRequests.isEmpty else { return }
+        for id in browserRequests.keys where ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)) {
+            endBrowserRequest(id.pid)
+        }
+        browserRequests.removeAll()
+        if let file = manualStateFile { saveFlipped([], to: file.appendingPathExtension("browser")) }
+    }
+
     /// Turn AXManualAccessibility back off in every process this app turned
     /// it on for, and forget them. Called when the session closes and when
     /// the app quits, never on a capture restart inside a session (a restart
@@ -913,6 +965,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// is left alone. After a crash or SIGKILL of Freefall the saved list is
     /// set back at the next launch (`restoreAfterCrash`).
     public static func restoreManualAccessibility() {
+        restoreBrowserTrees()
         manualLock.lock()
         for id in manual.flipped where ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)) {
             let app = AXUIElementCreateApplication(id.pid)
@@ -953,6 +1006,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// then forgotten.
     public static func restoreAfterCrash() {
         guard let file = manualStateFile else { return }
+        restoreAfterCrash(file: file.appendingPathExtension("browser"), current: { ProcessIdentity.of($0) }, setOff: endBrowserRequest)
         restoreAfterCrash(file: file, current: { ProcessIdentity.of($0) }, setOff: { pid in
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, messagingTimeout)

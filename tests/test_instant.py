@@ -611,6 +611,422 @@ def test_open_refusals_stay_instant_and_never_call_planner(
     assert net.calls == []
 
 
+@pytest.mark.parametrize("prefix", ["Write that", "Right that", "Please write that,", "Could you type that"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "I have a dentist appointment tomorrow.",
+        "I have a dentist appointment tomorrow at 10 AM.",
+        "Meet Zoë O’Neil on May 3 at 9:05.",
+    ],
+)
+def test_voice_dictation_is_literal(prefix, body):
+    intent = instant.dictation(f"{prefix} {body}")
+    assert intent == instant.Intent("type", text=body)
+    assert len(instant.plan(intent, 800, 600)) == 1
+
+
+def test_voice_prefix_is_narrow():
+    assert instant.dictation("Turn right at the intersection") is None
+    assert instant.dictation("Write a letter to Emma") is None
+    assert instant.dictation("Write that") is None
+
+
+@pytest.mark.parametrize("phrase", ["Open Fidelity", "Open Fidelity folder.", "Open the folder Fidelity"])
+def test_folder_follow_up(phrase):
+    assert instant.match(phrase) == instant.Intent("open", text="Fidelity")
+
+
+@pytest.mark.parametrize(
+    ("phrase", "flag"),
+    [
+        ("Right that I have a dentist appointment tomorrow.", "dictation"),
+        ("Write that I have a dentist appointment tomorrow at 10 AM.", "dictation"),
+        ("Open my Offers folder.", "instant_open"),
+        ("Open Fidelity.", "instant_open"),
+    ],
+)
+def test_spoken_mac_request_marks_active_task_before_action(monkeypatch, phrase, flag):
+    as_brain_host(monkeypatch, "macos")
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client() as (ws, session):
+            session.platform = "macos"
+            await send(ws, "input.text.append", text=phrase, spoken=True)
+            active = await until(ws, "task.updated", state="active")
+            assert active.get(flag) and active["origin"] == "user" and active["title"] == phrase
+
+    asyncio.run(run())
+
+
+def test_reminder_title_time_is_literal():
+    assert (
+        instant.dictation("Type Dentist Appointment Tomorrow at 10am.").text == "Dentist Appointment Tomorrow at 10am."
+    )
+    assert instant.dictation("Type a reply to Sam at 10am.") is None
+
+
+@pytest.mark.parametrize("reply", ["retry.", "Retry in the Reminders app."])
+def test_retry_reuses_only_failed_dictation(monkeypatch, reply):
+    as_brain_host(monkeypatch, "macos")
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client() as (ws, session):
+            original = session.tasks.add("Write that I have a dentist appointment tomorrow.")
+            session.tasks.done(original.id)
+            session.stopped.add(original.id)
+            session.dictation_id = original.id
+            await session.listen(b"", transcript=reply, retry_dictation="stale")
+            assert "expired" in (await until(ws, "error"))["message"]
+            if "Reminders" in reply:
+                await session.listen(b"", transcript=reply, retry_dictation=str(original.id))
+                assert "Reminders" in (await until(ws, "error"))["message"]
+            await session.listen(b"", transcript=reply, retry_dictation=str(original.id), reminders_front=True)
+            active = await until(ws, "task.updated", state="active")
+            assert active["dictation"] and active["title"] == original.title
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("pending", [True, False])
+def test_new_reminder_waits_for_title_and_types_once(monkeypatch, pending):
+    as_brain_host(monkeypatch, "macos")
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background", decider="fake") as (ws, session):
+            body = "I have a dentist appointment tomorrow."
+            phrase = "Write a new reminder saying that " + body
+            retry = None
+            if pending:
+                original = session.tasks.add("Right that " + body)
+                session.tasks.done(original.id)
+                session.stopped.add(original.id)
+                session.dictation_id = original.id
+                phrase = "New reminder."
+                retry = str(original.id)
+            await session.listen(b"", transcript=phrase, reminders_front=True, retry_dictation=retry)
+            assert (await until(ws, "task.updated", state="active"))["new_reminder"]
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == "press cmd+n"
+            await ack(ws, first)
+            await asyncio.sleep(1.4)
+            await send(
+                ws,
+                "client.state",
+                held=[],
+                frontmost_bundle="com.apple.reminders",
+                ax_focus={"role": "AXTextField", "title": "", "after_cmd": first["cmd_id"]},
+            )
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == f'type "{body}"'
+            await ack(ws, second)
+            await until(ws, "task.updated", state="done")
+            await asyncio.wait_for(session.job, 3)
+
+    asyncio.run(run())
+    assert net.calls == []
+
+
+def test_new_reminder_does_not_match_incidental_mentions():
+    assert instant.reminder("Make a new reminder.").text == ""
+    assert instant.reminder("Tell me about a new reminder.") is None
+    assert instant.reminder("Delete the new reminder.") is None
+
+
+def test_reminder_declined_shortcut_never_types(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background", decider="fake") as (ws, session):
+            await session.listen(b"", transcript="Write a new reminder saying call Sam.", reminders_front=True)
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, first, ok=False, error="reminders_not_front")
+            await until(ws, "task.updated", state="stopped")
+            assert session.serial == 1
+
+    asyncio.run(run())
+    assert net.calls == []
+
+
+def test_reply_colors_scope_and_reset():
+    assert instant.reply_colors("Make your text yellow on a black background.") == {
+        "text": "yellow",
+        "background": "black",
+    }
+    assert instant.reply_colors("Change the overlay background color to grey") == {"background": "gray"}
+    assert instant.reply_colors("Change the color of your text to blue") == {"text": "blue"}
+    assert instant.reply_colors("Restore your default colors") == {"reset": "yes"}
+    for text in ("Make the text blue", "Change your text to green in Notes", "Type make your text blue"):
+        assert instant.reply_colors(text) is None
+
+
+def test_user_colors_and_navigation_context(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background", decider="fake") as (ws, s):
+            for spoken in (True, False):
+                await send(ws, "input.text.append", text="Make your text blue", spoken=spoken)
+                done = await until(ws, "task.updated", state="done")
+                assert done["reply_colors"] == {"text": "blue"}
+            assert not s.history
+            s.memory = "enabled"
+            await send(ws, "input.text.append", text="Open Google Chrome")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+            await asyncio.wait_for(s.job, 2)
+            assert s.history == [("Open Google Chrome", "Completed open using the desktop client.", True)]
+            s.memory = ""
+            assert not s.history
+
+    asyncio.run(run())
+
+
+def test_live_text_stays_with_active_backend_and_filters_reply(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    NoNetwork(monkeypatch)
+    secret = "freefall-synthetic-secret"
+    monkeypatch.setenv("OPENAI_API_KEY", secret)
+
+    async def run():
+        async with client() as (ws, s):
+            backend = SimpleNamespace(send_text=AsyncMock())
+            s.live = SimpleNamespace(backend=backend)
+            try:
+                await send(ws, "input.text.append", text="Continue", live=True)
+                for _ in range(100):
+                    if backend.send_text.await_count:
+                        break
+                    await asyncio.sleep(0.01)
+                backend.send_text.assert_awaited_once_with("Continue")
+                await s.emit("live.transcript", role="agent", text=secret)
+                assert secret not in (await until(ws, "live.transcript"))["text"]
+            finally:
+                s.live = None
+            await send(ws, "input.text.append", text="Continue", live=True)
+            assert "Live ended" in (await until(ws, "error"))["message"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "target,request_text,matched",
+    [
+        ("current", "Open a new tab.", True),
+        ("explicit", "Open a new tab in Google Chrome.", True),
+        ("explicit", "Open a new tab", False),
+        ("current", "Open a new tab in Safari", False),
+        ("current", "Open a new tab and search for cats", False),
+        (None, "New tab", False),
+    ],
+)
+def test_chrome_target_scope(target, request_text, matched):
+    assert instant.chrome_tab(request_text, target) is matched
+
+
+def test_chrome_background_tab_uses_one_gated_press(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background", stt="fake:Open a new tab.", decider="fake") as (ws, session):
+            session.platform = "macos"
+            await send(ws, "client.state", frontmost_app="Finder", held=[])
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 24000)
+            await send(ws, "input.audio.end", chrome_target="current", measure_voice=True)
+            active = await until(ws, "task.updated", state="active")
+            assert active["chrome_tab"] and active["origin"] == "user"
+            assert (await until(ws, "computer.safety.finished"))["outcome"] == "allow"
+            cmds = (await until(ws, "computer.commands"))["cmds"]
+            assert [c["line"] for c in cmds] == ["press cmd+t"]
+            await ack(ws, cmds[0])
+            await until(ws, "task.updated", state="done")
+            await asyncio.wait_for(session.job, 1)
+            assert session.serial == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fail_at", ["open", "new", None])
+def test_open_reminders_compound_request(monkeypatch, fail_at):
+    as_brain_host(monkeypatch, "macos")
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background", decider="local") as (ws, session):
+            body = "I have a dentist appointment on June 5th at 10 a.m."
+            await session.listen(b"", transcript="Open reminders and write that " + body)
+            assert (await until(ws, "task.updated", state="active"))["new_reminder"]
+            for stage, line in (("open", 'open "Reminders"'), ("new", "press cmd+n")):
+                (command,) = (await until(ws, "computer.commands"))["cmds"]
+                assert command["line"] == line
+                if stage == fail_at:
+                    await ack(ws, command, ok=False, error="reminders_not_front")
+                    await asyncio.wait_for(session.job, 2)
+                    assert session.serial == (1 if stage == "open" else 2)
+                    return
+                await ack(ws, command)
+            await asyncio.sleep(1.4)
+            await send(
+                ws,
+                "client.state",
+                held=[],
+                frontmost_bundle="com.apple.reminders",
+                ax_focus={"role": "AXTextField", "title": "", "after_cmd": command["cmd_id"]},
+            )
+            (title,) = (await until(ws, "computer.commands"))["cmds"]
+            assert title["line"] == f'type "{body}"'
+            await ack(ws, title)
+            await until(ws, "task.updated", state="done")
+            await asyncio.wait_for(session.job, 2)
+            assert session.serial == 3
+
+    asyncio.run(run())
+
+
+def test_open_reminder_scope():
+    assert (
+        instant.open_reminder("Open Reminder and right that Call Maya on June 5 at 10 AM").text
+        == "Call Maya on June 5 at 10 AM"
+    )
+    assert instant.open_reminder("Open Reminders and write that Call Maya and then send a message") is None
+    assert instant.open_reminder("Open Reminders") is None
+
+
+@pytest.mark.parametrize(
+    ("phrase", "body"),
+    [
+        ("Type goddit", "got it"),
+        ("Write that I goddit.", "I got it."),
+        ("Type got it", "got it"),
+        ("Type turn right at the next light.", "turn right at the next light."),
+        ("Right that turn right at the next light.", "turn right at the next light."),
+        ("Write that Goddit called Zoë on June 5 at 10 AM.", "Goddit called Zoë on June 5 at 10 AM."),
+        ('Type "Goddit".', "Goddit"),
+        ("Type XYZ into the current field", "XYZ"),
+    ],
+)
+def test_dictated_payload_context(phrase, body):
+    assert instant.dictation(phrase).text == body
+
+
+def test_acknowledgement_alone_is_not_dictation():
+    assert instant.dictation("Got it.") is None
+    assert instant.dictation("Turn right at the next light.") is None
+    assert instant.match("Type goddit").text == "goddit"
+
+
+@pytest.mark.parametrize(
+    ("app", "bundle"),
+    [("Reminders", "com.apple.reminders"), ("Notes", "com.apple.Notes"), ("TextEdit", "com.apple.TextEdit")],
+)
+def test_draft_in_named_app(monkeypatch, app, bundle):
+    as_brain_host(monkeypatch, "macos")
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background", decider="local") as (ws, session):
+            await session.listen(b"", transcript=f"Open {app} and type XYZ.")
+            active = await until(ws, "task.updated", state="active")
+            assert active.get("new_reminder") if app == "Reminders" else active["new_editor"] == app
+            for line in (f'open "{app}"', "press cmd+n"):
+                (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+                assert cmd["line"] == line
+                await ack(ws, cmd)
+            await asyncio.sleep(1.4)
+            await send(
+                ws,
+                "client.state",
+                held=[],
+                frontmost_bundle=bundle,
+                ax_focus={"role": "AXTextArea", "title": "", "after_cmd": cmd["cmd_id"]},
+            )
+            (write,) = (await until(ws, "computer.commands"))["cmds"]
+            assert write["line"] == 'type "XYZ"'
+            await ack(ws, write)
+            await until(ws, "task.updated", state="done")
+            assert session.serial == 3
+
+    asyncio.run(run())
+
+
+def test_voice_draft_choice_waits_for_reply(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background", decider="local") as (ws, session):
+            await session.listen(b"", transcript="Open Notes or Reminders and type XYZ")
+            ask = await until(ws, "task.updated", state="done")
+            assert ask["needs_input"] and ask["dictation"] and session.serial == 0
+            await session.listen(b"", transcript="Notes.", retry_dictation=str(ask["task_id"]))
+            assert (await until(ws, "task.updated", state="active"))["new_editor"] == "Notes"
+            (cmd,) = (await until(ws, "computer.commands"))["cmds"]
+            assert cmd["line"] == 'open "Notes"'
+            await ack(ws, cmd, ok=False, error="cancelled")
+            await asyncio.wait_for(session.job, 2)
+            assert session.serial == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("phrase", "answer", "expected"),
+    [
+        ("Type GANET.", "First", "got it"),
+        ("Type GANNIT", "got it", "got it"),
+        ('Type "Ganit"', "second", "Ganit"),
+    ],
+)
+def test_uncertain_name_is_not_silently_changed(monkeypatch, phrase, answer, expected):
+    as_brain_host(monkeypatch, "macos")
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client() as (ws, s):
+            await s.listen(b"", transcript=phrase)
+            question = await until(ws, "task.updated", state="done")
+            assert question["needs_input"] and s.serial == 0
+            await s.listen(b"", transcript=answer, retry_dictation=str(question["task_id"]))
+            (write,) = (await until(ws, "computer.commands"))["cmds"]
+            assert write["line"] == f'type "{expected}"'
+            await ack(ws, write)
+            await until(ws, "task.updated", state="done")
+            assert s.serial == 1
+
+    asyncio.run(run())
+
+
+def test_cold_launch_hold_waits_for_recovery_before_one_new_item(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background", decider="local") as (ws, session):
+            await session.listen(b"", transcript="Open Reminders and type XYZ")
+            (opening,) = (await until(ws, "computer.commands"))["cmds"]
+            session.note_frames_held("focus not yet known")
+            await ack(ws, opening)
+            await asyncio.sleep(0.15)
+            assert session.serial == 1 and not session.job.done()
+            session.note_frames_held(None)
+            await ws.send(frame(18, ts=1.0))
+            (create,) = (await until(ws, "computer.commands"))["cmds"]
+            assert create["line"] == "press cmd+n"
+            await ack(ws, create, ok=False, error="unverified")
+            await asyncio.wait_for(session.job, 2)
+            assert session.serial == 2
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "request_text, expected_line, says",
     [

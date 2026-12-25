@@ -174,6 +174,27 @@ import Testing
         #expect(store.items.first { $0.id == named.id }?.place.rect.minX == 50)
     }
 
+    @Test func desktopControlsAreUnavailableInBoundCapture() {
+        var config = SessionConfig()
+        #expect(ClientSession(config: config).capabilities.contains("ax.visible"))
+        config.captureEnabled = false
+        #expect(!ClientSession(config: config).capabilities.contains("ax.visible"))
+        config.captureEnabled = true
+        config.targetApp = "FixtureApp"
+        #expect(!ClientSession(config: config).capabilities.contains("ax.visible"))
+        config.captureMode = .app
+        #expect(!ClientSession(config: config).capabilities.contains("ax.visible"))
+    }
+
+    @Test func desktopControlsOmitEditableContentsAndDialogText() {
+        let field = AXElementInfo(role: "AXTextField", title: "private", label: "private",
+                                  placeholder: "City", id: "tracking", value: "private",
+                                  x: 10, y: 20, w: 40, h: 30, dialog: "private")
+        let hint = AXSearch.controlHint(field, enabled: false)
+        #expect(hint.title == nil && hint.label == nil && hint.value == nil && hint.dialog == nil)
+        #expect(hint.placeholder == "City" && hint.id == nil && hint.enabled == false)
+    }
+
     @Test func capabilitiesSayWhatTheClientDraws() {
         var cfg = SessionConfig()
         #expect(ClientSession(config: cfg).capabilities.contains("draw") == false)  // no overlay (freefall-client)

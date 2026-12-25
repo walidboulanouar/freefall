@@ -215,3 +215,16 @@ def test_ollama_api_key_is_scrubbed_from_provider_errors(mock, monkeypatch):
     mock(lambda r: httpx.Response(401, json={"error": {"message": f"bad key {odd_ollama}"}}))
     err = fail_with(get_provider("ollama:llava", Config()))
     assert odd_ollama not in err and MARK in err
+
+
+def test_credentials_removed_before_reply_dispatch(monkeypatch):
+    from freefall.commands import parse_line
+    from freefall.server.dispatch import checked_reply
+
+    secret = "synthetic-output-credential"
+    monkeypatch.setenv("OPENAI_API_KEY", secret)
+    for verb in ("say", "done"):
+        cmd = checked_reply(parse_line(f'{verb} "{secret}"'))
+        assert cmd.verb == verb and secret not in cmd.raw
+    safe = parse_line('say "Your appointment is at 10 AM."')
+    assert checked_reply(safe) is safe

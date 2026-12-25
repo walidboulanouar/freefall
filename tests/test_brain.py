@@ -545,3 +545,70 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_acknowledged_write_is_not_replayed_on_unchanged_screen():
+    brain, provider, backend, _ = _live(
+        ['type "XYZ"\n', 'type "XYZ"\npress return\n', 'say "Is the title visible?"\n'],
+        early_done_threshold=None,
+    )
+    result = asyncio.run(brain.run("write XYZ"))
+    assert result.status == "asked"
+    assert "already acknowledged" in provider.calls[2]["messages"][1].content
+    assert [e.kind for e in backend.posted] == ["unicode"]
+
+
+def test_new_item_is_not_posted_twice_on_slow_window():
+    brain, provider, _, _ = _live(
+        ["press cmd+n\n", "press cmd+n\n", 'say "Did the window open?"\n'], early_done_threshold=None
+    )
+    result = asyncio.run(brain.run("create a document"))
+    assert result.status == "asked"
+    assert "already acknowledged" in provider.calls[2]["messages"][1].content
+
+
+def test_two_identical_actions_in_one_reply_only_post_once():
+    for action in ("press cmd+n", "press cmd+t"):
+        brain, provider, backend, _ = _live(
+            [action + "\n" + action + "\n", 'say "Is a sheet open?"\n'],
+            early_done_threshold=None,
+        )
+        result = asyncio.run(brain.run("create a document"))
+        assert result.status == "asked", (action, result)
+        assert "already acknowledged" in provider.calls[1]["messages"][1].content
+        assert sum(bool(t.extra.get("repeat_skipped")) for t in result.timings) == 1, result.timings
+
+
+def test_two_observe_clicks_in_one_reply_only_post_once():
+    brain, provider, backend, _ = _live(
+        ["click 42 51\nclick 42 52\n", 'say "Is a sheet open?"\n'],
+        observe_steps=True,
+        early_done_threshold=None,
+    )
+    result = asyncio.run(brain.run("create a document"))
+    assert result.status == "asked"
+    assert _clicks(backend) == 1
+    assert "click 42 51" in provider.calls[1]["messages"][1].content
+
+
+def test_observe_new_layout_before_using_next_coordinates():
+    brain, provider, backend, _ = _live(
+        ['click 150 150\nclick 700 700\ndone "premature"\n', "click 200 200\n", 'done "opened"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.95}),
+        observe_steps=True,
+    )
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("Open the filter and choose the first option"))
+    assert result.status == "done" and len(provider.calls) == 3 and _clicks(backend) == 2
+    assert all("700 700" not in line for line in brain.confirmed)
+
+
+def test_neutral_checker_requires_visual_evidence_and_cannot_post_commands():
+    for reply, status in [('done "verified"', "done"), ('done "unknown"', "unverified"), ("click 30 30", "unverified")]:
+        brain, provider, backend, _ = _live(
+            ['done "all set"\n', reply + "\n"],
+            decider=FakeDecider({"risk": 0, "step_done": 0.5}),
+            observe_steps=True,
+        )
+        result = asyncio.run(brain.run("Show the total"))
+        assert result.status == status and len(provider.calls) == 2 and not backend.posted

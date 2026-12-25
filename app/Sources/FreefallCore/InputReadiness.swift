@@ -66,9 +66,9 @@ public enum InputReadiness {
 
     public static func screenRecording() -> Problem {
         Problem(id: "screen-recording", short: "Allow Screen Recording for Freefall",
-                full: "Freefall cannot see the screen: Screen Recording is off for Freefall. Open \(settings) > "
+                full: "Freefall cannot see the screen: Screen Recording is off for Freefall or macOS has not recognized this copy. Open \(settings) > "
                     + "Screen & System Audio Recording, turn on Freefall (not your terminal), then quit and reopen Freefall. "
-                    + "If it is already on, remove Freefall with - and add this copy with +.")
+                    + "If it is already on, remove Freefall with - and add this copy with +: \(Bundle.main.bundlePath). Quit and reopen that exact app.")
     }
 
     /// Settings note for a switch that is on in System Settings but does not
@@ -96,7 +96,7 @@ public enum InputReadiness {
                 full: "Freefall cannot read or use other apps: \(controlName) is off for Freefall, so no screen is sent "
                     + "and nothing is clicked or typed. Open \(settings) > \(page), turn on Freefall "
                     + "(not your terminal). If it is already on, turn it off and on again, or remove Freefall with - "
-                    + "and add this copy with +.")
+                    + "and add this copy with +: \(Bundle.main.bundlePath). Quit and reopen that exact app.")
     }
 
     public static func microphone(_ state: Microphone) -> Problem? {
@@ -151,6 +151,8 @@ public enum InputReadiness {
         public var screenFramesSeen: Bool
         public var accessibility: Bool
         public var microphone: Microphone
+        /// Optional because typing and provider transcription do not require it.
+        public var speechRecognition: String?
         /// "saved", "missing" or "not-needed" for the selected model.
         public var modelKey: String
         public var provider: String
@@ -161,6 +163,7 @@ public enum InputReadiness {
         enum CodingKeys: String, CodingKey {
             case version, checkedAt = "checked_at", appPath = "app_path", screenRecording = "screen_recording"
             case screenFramesSeen = "screen_frames_seen", accessibility, microphone, modelKey = "model_key", provider
+            case speechRecognition = "speech_recognition"
             case talkShortcutProblem = "talk_shortcut_problem", problems
         }
 

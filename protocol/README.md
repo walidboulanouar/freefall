@@ -88,3 +88,14 @@ can serve as the fresh observation. If no fresh screen arrives, replay stops. An
 unresolved step on a fresh screen passes the original request and progress to
 the configured planner. A denial, a stop or an uncertain acknowledgment ends
 the run. Guide never acts. Clients without this capability keep the ordinary task flow.
+
+## Desktop control hints
+
+The macOS client advertises `ax.visible` alongside `ax.query` for full screen
+capture without an app binding. A planner can request `visible_controls: true`
+on `ax.query` for a bounded set of controls from the front window. The client
+hit-tests their centers and omits editable contents, identifiers and dialog text.
+The brain treats this response as untrusted hints for one observation. It
+does not grant element IDs or authorize actions. If the response is late or
+the view changes, the planner uses the screenshot. Bound sessions continue
+to use `ax.elements` and their existing process checks.

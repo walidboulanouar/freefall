@@ -175,6 +175,7 @@ class Intent:
     button: str = "left"
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
+    editor: str = ""
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
 
 
@@ -185,6 +186,183 @@ def _quoted(s: str) -> str | None:
     if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
         return s[1:-1]
     return None
+
+
+_REPLY_COLOR = r"(black|white|red|green|blue|yellow|orange|purple|pink|teal|gr[ae]y)"
+_REPLY_PREFIX = r"(?:make|set|change) (?:the )?(?:your |freefall(?:'s)? |overlay |reply |bubble )"
+
+
+def reply_colors(text: str) -> dict[str, str] | None:
+    """Require an overlay reference so editing a document still goes to the planner."""
+    words = _POLITE.sub("", " ".join(text.lower().replace("’", "'").split())).rstrip(".!?")
+    if re.fullmatch(r"(?:reset|restore) (?:your|freefall|overlay|reply) (?:default )?colou?rs", words):
+        return {"reset": "yes"}
+    words = re.sub(
+        r"^(change|set) (?:the )?colou?r of (your|the overlay) (text|background) to ", r"\1 \2 \3 to ", words
+    )
+    words = re.sub(r"^(change|set) the (text|background) of your replies to ", r"\1 your \2 to ", words)
+    if not re.match(_REPLY_PREFIX, words):
+        return None
+    words = re.sub(_REPLY_PREFIX, "", words, count=1)
+    colors = {}
+    for part in re.split(r" (?:and|on|with) (?:a |the |your )?", words):
+        match = re.fullmatch(r"(text|background)(?: colou?r)? (?:to )?" + _REPLY_COLOR, part)
+        if match:
+            key, value = match.groups()
+        elif match := re.fullmatch(_REPLY_COLOR + r" (text|background)", part):
+            value, key = match.groups()
+        else:
+            return None
+        if key in colors:
+            return None
+        colors[key] = value.replace("grey", "gray")
+    return colors
+
+
+DRAFT_BUNDLES = {"Reminders": "com.apple.reminders", "Notes": "com.apple.notes", "TextEdit": "com.apple.textedit"}
+_APP = r"(?:reminders?|notes|text ?edit)"
+_WRITE = r"(?:right that|(?:type|write)(?: that)?)[,:]? "
+
+
+def spoken_body(body: str) -> str:
+    """Disambiguate only in the literal part of a spoken writing command."""
+    body = body.strip()
+    quoted = _quoted(body.removesuffix("."))
+    if quoted is not None:
+        return quoted
+    # The recognition model often punctuates or separates spelled initials.
+    if re.fullmatch(r"[A-Z](?:[ .][A-Z]){2,7}\.?", body):
+        return body.replace(" ", "").replace(".", "")
+    if re.fullmatch(r"[A-Z]{3,8}\.", body):
+        return body[:-1]
+    # An acknowledgement or a verb after a subject, never an arbitrary name
+    # inside a sentence, an identifier, or a substring of another word.
+    ack = re.fullmatch(
+        r"((?:(?:ok(?:ay)?|yes|yeah|thanks)[, ]+)?(?:(?:I|we|you|they|he|she) )?)"
+        r"(goddit|gottit|gotit)([,.!? ]*(?:(?:thanks|thank you|now|this time)[.!?]?)?)",
+        body,
+        re.I,
+    )
+    if ack:
+        phrase = "Got it" if ack[2][0].isupper() else "got it"
+        return ack[1] + phrase + ack[3]
+    return body
+
+
+def uncertain_acknowledgement(text: str) -> str | None:
+    """A short phonetic match can also be a name. Ask before inserting either."""
+    request = _POLITE.sub("", text.strip())
+    m = re.fullmatch(rf'{_WRITE}["“]?(gann?[ei]t)["”]?\.?', request, re.I)
+    return m[1] if m else None
+
+
+def draft_request(text: str) -> tuple[tuple[str, ...], str] | None:
+    """The app name must be explicit. Never infer a destination from the title."""
+    request = _POLITE.sub("", text.strip())
+    m = re.fullmatch(
+        rf"open (?:the )?(?:apple )?({_APP})(?: app)?(?: or ({_APP}))?[,]? (?:and then |and |then )?"
+        rf"(?:(?:create|make) a new (?:item|note|document|reminder) and )?{_WRITE}(.+)",
+        request,
+        re.I,
+    )
+    if m:
+        names = [name for name in m.groups()[:2] if name]
+        raw = m[3]
+    else:
+        m = re.fullmatch(
+            r"(?:make|create|add|write) (?:a )?new (note|reminder|text ?edit document) "
+            rf"(?:and {_WRITE}|(?:saying|titled|called) (?:that )?)(.+)",
+            request,
+            re.I,
+        )
+        if not m:
+            return None
+        names = [m[1]]
+        raw = m[2]
+    if re.search(
+        r"\b(?:then|and (?:send|delete|open|click|press|set|share|schedule)|(?:in|into) (?:the |my )?(?:active|existing|current|selected) (?:field|note|document|title))\b",
+        raw,
+        re.I,
+    ):
+        return None
+    body = spoken_body(raw)
+    if not body or not body.isprintable() or len(body) > MAX_TYPE_CHARS:
+        return None
+
+    def canonical(name):
+        return (
+            "Reminders"
+            if name.lower().startswith("reminder")
+            else "Notes"
+            if name.lower().startswith("note")
+            else "TextEdit"
+        )
+
+    return tuple(dict.fromkeys(canonical(name) for name in names)), body
+
+
+def open_reminder(text: str) -> Intent | None:
+    parsed = draft_request(text)
+    if parsed and parsed[0] == ("Reminders",):
+        return Intent("open_draft", text=parsed[1], editor="Reminders")
+    return None
+
+
+def reminder(text: str) -> Intent | None:
+    """Only for explicit new reminders while Apple Reminders is in front."""
+    request = _POLITE.sub("", text.strip())
+    command = re.fullmatch(
+        r"(?:(?:make|create|add|write) (?:a )?)?new reminder(?: (?:saying|titled|called) (?:that )?(.+)|[.!]?)",
+        request,
+        re.I,
+    )
+    if not command:
+        return None
+    title = spoken_body(command[1] or "")
+    if len(title) > MAX_TYPE_CHARS or not title.isprintable() and title:
+        return None
+    return Intent("reminder", text=title)
+
+
+def chrome_tab(text: str, target: str | None) -> bool:
+    """Only a single blank tab at a verified Chrome keyboard destination."""
+    if target not in ("current", "explicit"):
+        return False
+    words = _POLITE.sub("", " ".join(text.casefold().split())).rstrip(".!")
+    match = re.fullmatch(r"(?:(?:open|create) )?(?:a )?new tab( in (?:google )?chrome)?", words)
+    return bool(match and (target == "current" or match[1]))
+
+
+def dictation(text: str) -> Intent | None:
+    """Only speech gets the write/right homophone correction. Keep the payload literal."""
+    request = _POLITE.sub("", text.strip())
+    if re.fullmatch(r"(?:write|right|type) that[.!]?", request, re.I):
+        return None
+    verb = re.fullmatch(r"(?:write|right|type)\s+that[,:]?\s+(.+)", request, re.I)
+    explicit = re.fullmatch(
+        r"(?:type|write) (.+?) (?:in|into) (?:the |my )?(?:current|active|focused) (?:text )?field[.!]?", request, re.I
+    )
+    if explicit:
+        body = re.sub(r"^that[,:]? ", "", explicit[1], flags=re.I)
+    elif verb:
+        body = verb[1]
+    else:
+        plain = re.fullmatch(r"(?:type|write)\s+(.+)", request, re.I)
+        if not plain:
+            return None
+        body = plain[1]
+        timed = re.sub(r"\s+at \d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?[.!]?$", "", body, flags=re.I)
+        if (
+            not re.fullmatch(r"(?:goddit|gottit|gotit|got it)[,.! ]+(?:thank you|thanks|now)?[.!]?", body, re.I)
+            and not _quoted(body.removesuffix("."))
+            and not re.match(r"turn right\b", body, re.I)
+            and (_TASKY.search(timed) or _ARTICLE.match(timed))
+        ):
+            return None
+    body = spoken_body(body)
+    if not body or not body.isprintable() or len(body) > MAX_TYPE_CHARS:
+        return None
+    return Intent("type", text=body)
 
 
 def match(
@@ -277,6 +455,7 @@ def match(
 
     if verb == "open" and rest:
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
+        name = re.sub(r"^folder (?:called |named )?", "", name, flags=re.I).strip()
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
         if (
@@ -393,6 +572,12 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return [f"scroll {x} {y} {intent.dx} {dy}"]
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
+    if k == "open_draft" and intent.editor in DRAFT_BUNDLES:
+        return ["open " + quote(intent.editor)]
+    if k == "reminder":
+        # A separate, freshly gated type command follows only once the new
+        # editor is visible. Never press Return or set a due date implicitly.
+        return ["press cmd+n"]
     if k == "press":
         return ["press " + "+".join(intent.keys)]
     if k == "type":

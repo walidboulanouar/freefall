@@ -258,6 +258,16 @@ struct PopoverView: View {
 
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
+            Button(action: state.toggleConversation) {
+                HStack {
+                    Label(state.conversationActive || state.live || state.listening || state.current != nil
+                          ? "Stop Freefall" : "Start conversation",
+                          systemImage: state.conversationActive ? "stop.circle.fill" : "waveform.circle.fill")
+                        .font(T.label).foregroundStyle(P.canopy)
+                    Spacer()
+                    Keycap(text: AppState.conversationKey.display)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
             liveToggle.padding(.bottom, 3)
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide

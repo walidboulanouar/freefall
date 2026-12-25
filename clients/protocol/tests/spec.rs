@@ -50,7 +50,9 @@ fn same(a: &Value, b: &Value) -> bool {
 
 fn resolve<'a>(spec: &'a Value, schema: &'a Value) -> &'a Value {
     match schema.get("$ref").and_then(Value::as_str) {
-        Some(r) => &spec["$defs"][r.trim_start_matches("#/$defs/")],
+        Some(r) => spec
+            .pointer(r.strip_prefix('#').unwrap())
+            .expect("local schema reference"),
         None => schema,
     }
 }
@@ -164,6 +166,7 @@ fn client_payloads_round_trip_with_every_field() {
     check::<SessionCreate>(&s, "SessionCreate");
     check::<Display>(&s, "Display");
     check::<InputTextAppend>(&s, "InputTextAppend");
+    check::<AudioEnd>(&s, "AudioEnd");
     check::<Empty>(&s, "Empty");
     check::<CommandResults>(&s, "CommandResults");
     check::<CommandResult>(&s, "CommandResult");
