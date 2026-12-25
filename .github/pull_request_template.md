@@ -4,8 +4,10 @@
 
 ## Related work
 
-<!-- Link any related issues or PRs, especially overlapping ones.
-     If another PR does part of this, say so here so it is not duplicated. -->
+<!-- Search open PRs by issue number if available, then try a title search
+     such as "in:title PipeWire first frame".
+     https://github.com/walidboulanouar/freefall/pulls?q=is%3Apr+is%3Aopen
+     Link related issues and PRs here and explain what your change adds. -->
 
 ## How it was tested
 
