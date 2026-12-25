@@ -120,3 +120,13 @@ def test_a_scroll_that_moves_nothing_is_capped_too():
     _each_action_takes(brain, 0.15)
     result = asyncio.run(brain.run("scroll to the end"))
     assert sum(e.kind == "scroll" for e in backend.posted) == SAME_LINE_LIMIT, result
+
+
+def test_waits_between_the_copies_do_not_keep_a_stuck_task_going():
+    """Seen with Qwen3-VL-4B: `click 57 312`, `wait 1000`, 38 times in one
+    reply. The wait after a skipped copy let the next copies run again."""
+    brain, provider, backend, _ = _live(["click 746 519\nwait 10\n" * 38], max_turns=6)
+    _each_action_takes(brain, 0.15)
+    result = asyncio.run(brain.run("open downloads"))
+    assert result.status == "stuck" and result.turns == 3, result
+    assert _clicks(backend) == 2 * SAME_LINE_LIMIT and len(provider.calls) == 3
