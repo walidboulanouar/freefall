@@ -133,7 +133,14 @@ fn leaves_field_then_types(line: &Line) -> bool {
     }
 }
 
-const KEEP_FRAMES: usize = 16;
+/// Frame mappings kept for commands that name an older frame. A client sends
+/// a frame every second while the brain's model plans, and a slow planner (a
+/// local model on a CPU) takes tens of seconds or more per turn, so its first
+/// line names a frame many captures back. A mapping is a few dozen bytes:
+/// keep enough to cover many minutes rather than fail `no_frame_mapping` on
+/// a line the user's own screen has not outrun (the brain's `stale_target`
+/// check decides whether the screen changed under it).
+const KEEP_FRAMES: usize = 1024;
 const KEEP_TABLES: usize = 8;
 
 const POINTER_REFUSAL_HINT: &str =

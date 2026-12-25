@@ -48,11 +48,17 @@ fn repo() -> PathBuf {
 }
 
 fn brain() -> Option<FakeBrain> {
-    brain_with_token(None)
+    brain_with(None, &[])
 }
 
 /// The fake brain, started with `token` as its owner token (as a launcher does).
 fn brain_with_token(token: Option<&str>) -> Option<FakeBrain> {
+    brain_with(token, &[])
+}
+
+/// The fake brain, with an optional owner token and extra env vars (such as
+/// `FREEFALL_FAKE_TTFT_MS` to simulate a slow model's first token).
+fn brain_with(token: Option<&str>, env: &[(&str, &str)]) -> Option<FakeBrain> {
     let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
         eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
         return None;
@@ -72,6 +78,7 @@ fn brain_with_token(token: Option<&str>) -> Option<FakeBrain> {
         // Only the token given here: never one from the test's environment.
         .env_remove("FREEFALL_OWNER_TOKEN")
         .envs(token.map(|t| ("FREEFALL_OWNER_TOKEN", t)))
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -129,6 +136,69 @@ fn dry_run_demo_with_the_real_brain_posts_nothing() {
     });
     assert!(click.is_some(), "the demo click was planned: {:?}", c.results);
     assert!(c.said.iter().any(|s| s.contains("dry run")), "{:?}", c.said);
+    assert!(h.posted.borrow().is_empty(), "dry-run posts nothing");
+}
+
+#[test]
+fn a_slow_first_turn_still_runs_its_commands() {
+    // Reproduce a slow local planner (~22 s first token via FakeProvider's
+    // existing FREEFALL_FAKE_TTFT_MS) while the client keeps sending a frame
+    // every second. The brain's first turn names frame 1, which is already
+    // >16 captures old when its commands arrive.
+    let Some(b) = brain_with(None, &[("FREEFALL_FAKE_TTFT_MS", "22000")]) else {
+        return;
+    };
+    let (backends, h) = fakes::backends(None);
+    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let mut c = Client::new(ClientConfig::new("freefall-test/0.1"), t, backends);
+    c.start(Duration::from_secs(5)).unwrap();
+
+    assert!(c.capture_once().unwrap());
+    c.send_text("show me a dry run").unwrap();
+
+    let start = Instant::now();
+    for i in 1..=20u64 {
+        let next = start + Duration::from_secs(i);
+        while Instant::now() < next {
+            c.pump(Duration::from_millis(100)).unwrap();
+        }
+        assert!(c.capture_once().unwrap());
+    }
+    assert!(
+        c.results.is_empty(),
+        "brain replied before 20 newer frames were sent: {:?}",
+        c.results
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut last = Instant::now();
+    let mut final_state = None;
+    while Instant::now() < deadline {
+        if let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::from_millis(100)).unwrap()
+            && matches!(t.state.as_str(), "done" | "failed" | "stopped")
+        {
+            final_state = Some(t.state);
+            break;
+        }
+        if last.elapsed() >= Duration::from_secs(1) {
+            c.capture_once().unwrap();
+            last = Instant::now();
+        }
+    }
+    assert!(
+        !c.results.iter().any(|r| r.error.as_deref() == Some("no_frame_mapping")),
+        "command lost its frame mapping: {:?}",
+        c.results
+    );
+    assert!(c.results.len() >= 4, "{:?}", c.results);
+    assert!(c.results.iter().all(|r| r.ok), "{:?}", c.results);
+    assert_eq!(
+        final_state.as_deref(),
+        Some("done"),
+        "task did not finish done: results {:?} log {:?}",
+        c.results,
+        c.log
+    );
     assert!(h.posted.borrow().is_empty(), "dry-run posts nothing");
 }
 

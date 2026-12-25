@@ -238,6 +238,36 @@ fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
 }
 
 #[test]
+fn a_slow_planner_can_still_act_on_the_frame_it_planned_from() {
+    // A local model on a CPU takes ~30 s per turn while the client sends a
+    // frame every second: the first line of a turn names a frame 30+
+    // captures back. It must still map (it used to fail `no_frame_mapping`
+    // once 16 newer frames had been sent).
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    for _ in 0..60 {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect(ev::FRAME_META);
+    }
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "press tab", "frame_seq": 1},
+            {"cmd_id": "c2", "line": "click 640 360", "frame_seq": 1},
+            {"cmd_id": "c3", "line": "click 640 360", "frame_seq": 61},
+        ]),
+    );
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+    assert_eq!(r[1]["observed"]["planned"][0], "mouse_move 640.5 360.5");
+    assert_eq!(
+        r[2]["error"], "no_frame_mapping",
+        "a frame never sent still has no mapping"
+    );
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
 fn full_screen_dry_run_plans_and_posts_nothing() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());
