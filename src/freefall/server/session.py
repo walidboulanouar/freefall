@@ -13,26 +13,11 @@ from contextlib import AsyncExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
 from io import BytesIO
 
-from PIL import Image
-
 from .. import draw, instant
-from ..act.events import sync_held
 from ..app_notes import AppNotes
 from ..audio import local_speech
-from ..audio.local_speech import LocalSpeechError, is_local
-from ..audio.early import EarlyTranscriber, early_enabled
-from ..audio.stt import (
-    AudioTooLong,
-    LocalURLError,
-    MissingSTTKey,
-    SpeechOff,
-    make_stt,
-    setting_detail,
-    voice_stays_local,
-)
+from ..audio.local_speech import LocalSpeechError, is_local, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
-from ..brain import BrainConfig
-from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
@@ -41,19 +26,87 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
-from ..providers import _http, get_provider
+from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
-from ..safety.gate import TypedLine
 from ..tasks import TaskStore, queue
-from ..tasks.routines import Recording
 from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
-from . import routines
+
+# The task path: the safety gate's rules, the planner loop, the speech and
+# model HTTP clients, image decoding. A session answers session.created
+# without them, so a brain the app just started is ready sooner, and the app
+# starts its screen capture (which waits for session.created) while they
+# load: Session.create loads them right after it answers, before the session
+# reads its next message (load_task_modules). Every name it binds is in
+# TASK_PATH.
+TASK_PATH = frozenset(
+    {
+        "Image",
+        "sync_held",
+        "EarlyTranscriber",
+        "early_enabled",
+        "AudioTooLong",
+        "LocalURLError",
+        "MissingSTTKey",
+        "SpeechOff",
+        "make_stt",
+        "setting_detail",
+        "BrainConfig",
+        "REFUSED_STUCK",
+        "_http",
+        "TypedLine",
+        "Recording",
+        "DryRunOnly",
+        "MissingKey",
+        "SessionBrain",
+        "WireGate",
+        "WireSink",
+        "scripted",
+        "routines",
+    }
+)
+_task_path_loaded = False
+
+
+def load_task_modules() -> None:
+    """Import the task path into this module, once; later calls cost a check.
+    A name set before the load (a bench's or a test's stand-in, such as
+    `session.make_stt = ...`) stays."""
+    global _task_path_loaded, Image, sync_held, EarlyTranscriber, early_enabled
+    global AudioTooLong, LocalURLError, MissingSTTKey, SpeechOff, make_stt, setting_detail
+    global BrainConfig, REFUSED_STUCK, _http, TypedLine, Recording
+    global DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted, routines
+    if _task_path_loaded:
+        return
+    kept = {name: value for name, value in globals().items() if name in TASK_PATH}
+    from PIL import Image
+
+    from ..act.events import sync_held
+    from ..audio.early import EarlyTranscriber, early_enabled
+    from ..audio.stt import AudioTooLong, LocalURLError, MissingSTTKey, SpeechOff, make_stt, setting_detail
+    from ..brain.loop import REFUSED_STUCK, BrainConfig
+    from ..providers import _http
+    from ..safety.gate import TypedLine
+    from ..tasks.routines import Recording
+    from . import routines
+    from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+
+    globals().update(kept)
+    _task_path_loaded = True
+
+
+def __getattr__(name):
+    """`session.WireGate` and `from .session import WireGate` from outside
+    work before the task path loaded: they load it."""
+    if name in TASK_PATH:
+        load_task_modules()
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -315,7 +368,11 @@ MAX_TALK_S = 120
 
 
 class Session:
-    def __init__(self, cfg, ws=None, task_ids=None):
+    def __init__(self, cfg, ws=None, task_ids=None, defer_task_path=False):
+        # defer_task_path: the brain's WebSocket sessions (Hub), whose create
+        # loads the task path once it answered. Any other session loads it now.
+        if not defer_task_path:
+            load_task_modules()
         self.ws = ws
         self.local = ws is None
         self.cfg = cfg
@@ -370,7 +427,8 @@ class Session:
         # MCP act and Live act gets a fresh gate, and a command typed in one
         # and run by a Return in the next is still checked (gate.TypedLine).
         # Unlike held, Paused and Listening keep it: the terminal keeps the line.
-        self.typed_line = TypedLine()
+        # Made on first use (typed_line), with the task path.
+        self._typed_line = None
         self.status = "Listening"
         self.fresh_after = None
         self.capture = None
@@ -558,10 +616,13 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
-        # The Windows Start menu checks this connection before prompting.
-        # Report the variable name from the running brain, never its value.
+        # The Windows Start menu checks this connection before prompting, and
+        # the Windows and Linux clients name the missing key before their
+        # consent question and first frame (public #2555). The Mac app has its
+        # own key screen. Report the variable name, never its value.
         startup = {}
-        if platform == "windows":
+        if platform in ("windows", "linux"):
+            load_task_modules()  # MissingKey
             try:
                 self.require_key(self.cfg.provider)
             except MissingKey as exc:
@@ -586,6 +647,9 @@ class Session:
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
+        # Answered: the app starts its screen capture now, and the task path
+        # loads meanwhile, before this session reads its next message.
+        load_task_modules()
         # Nothing warms here (start_warming). The app checks the companies
         # session.created names against the ones the user accepted, and closes
         # the session when one is new: a model server connection now would
@@ -1208,6 +1272,9 @@ class Session:
         # ax_focus (app text: a name and dialog text) is for the safety gate
         # only; the planner sees the app through the screenshot and the
         # element table. drive_consent is not the planner's business either.
+        if "say.stream" in self.capabilities and not self.local:
+            # A client that shows a say line's words as they stream (`say.partial`).
+            b.say_stream = sink
         state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent")}
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
@@ -2107,7 +2174,16 @@ class Session:
             await self.label("Paused")
             await self.publish_tasks()
 
+    @property
+    def typed_line(self):
+        """Text typed since the last Return, for the whole session (see __init__)."""
+        if self._typed_line is None:
+            load_task_modules()
+            self._typed_line = TypedLine()
+        return self._typed_line
+
     async def close(self):
+        load_task_modules()  # a session.create that failed did not load it
         # A client that is gone will never answer. Anything still waiting on it
         # (a command's acknowledgement, an element query, a confirmation) ends
         # now instead of sitting out its timeout: 30 s for a command, and the

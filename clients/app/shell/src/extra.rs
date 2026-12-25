@@ -128,9 +128,9 @@ pub fn accept_consent(app: State<'_, Arc<App>>) -> Result<SettingsView, String> 
         let mut gate = freefall_client_core::consent::Gate::new(
             freefall_client_core::consent::default_path(),
             true,
-            Box::new(|_| None),
+            Box::new(|_, _| None),
         );
-        gate.check(&recipients, &mut |_| {})?;
+        gate.check(&recipients, &mut |_| {}, &mut || {})?;
     }
     app.settings.update(|s| {
         s.consent_given = true;

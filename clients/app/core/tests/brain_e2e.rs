@@ -521,6 +521,10 @@ mod drive {
             let status = m.ensure(Some(std::path::Path::new(py)), || Ok(vec![]), &extra, START_WAIT);
             tries += 1;
             if status == BrainStatus::Started {
+                // The manager moves to the next port when this one looks taken: a
+                // brain spawned by a parallel test can hold a copy of the probe
+                // socket above until it execs.
+                let url = m.url().to_string();
                 return (m, url);
             }
             assert!(tries < 5 && status == BrainStatus::Connected, "{status:?}");
@@ -659,13 +663,18 @@ mod drive {
     #[test]
     fn a_brain_the_app_started_serves_only_the_app() {
         let Some(py) = python() else { return };
-        let (m, url) = owned_brain(&py);
+        let (mut m, url) = owned_brain(&py);
         // A session with no proof (another local program) gets no session at all.
         let b = bridge(&url, 10);
         let id = b.ask("show me a dry run", "dry-run", None).unwrap();
         let t = finished(&b, id);
         assert_eq!(t.state, TaskState::Failed, "{t:?}");
-        assert!(t.error.unwrap().contains("serves only the Freefall that started it"));
+        let error = t.error.unwrap();
+        assert!(
+            error.contains("serves only the Freefall that started it"),
+            "{error}; {:?}",
+            m.status()
+        );
         drop(m);
     }
 }

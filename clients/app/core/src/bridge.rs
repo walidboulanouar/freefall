@@ -351,8 +351,9 @@ impl Bridge {
 
     /// The consent question of a real run, shown on the confirm pill. Enter (a
     /// yes) comes back for Now, `n` for Cancel; no answer in two minutes, or a
-    /// Stop, is no answer at all (the run then sends no frame).
-    fn ask_consent(&self, question: &str) -> Option<String> {
+    /// Stop, is no answer at all (the run then sends no frame). `idle` reads the
+    /// brain socket, so the session outlives a slow answer (public #2555).
+    fn ask_consent(&self, question: &str, idle: &mut dyn FnMut()) -> Option<String> {
         let shown = question
             .split(" No screen is sent before you accept.")
             .next()
@@ -384,7 +385,8 @@ impl Bridge {
             if std::time::Instant::now() >= end {
                 break None;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            idle();
+            std::thread::sleep(Duration::from_millis(50));
         };
         self.shared.lock().unwrap().overlay.apply(&UiEvent::ConfirmClosed {
             confirm_id: CONSENT_ID.into(),
@@ -441,7 +443,7 @@ impl Bridge {
             prepared.hooks.consent = Some(consent::Gate::new(
                 consent::default_path(),
                 false,
-                Box::new(move |question: &str| me.ask_consent(question)),
+                Box::new(move |question: &str, idle: &mut dyn FnMut()| me.ask_consent(question, idle)),
             ));
         }
         let args = Args {
@@ -628,6 +630,21 @@ mod tests {
                 .all(|e| matches!(e.kind, UserEventKind::KeyDown { escape: true }))
         );
         assert!(m().is_empty(), "only once");
+    }
+
+    #[test]
+    fn the_consent_question_keeps_the_brain_connection_alive_until_the_answer() {
+        let (b, _) = bridge("ws://127.0.0.1:1/ws");
+        let mut idles = 0;
+        let answerer = b.clone();
+        let answer = b.ask_consent("Send your screen?", &mut || {
+            idles += 1;
+            if idles == 4 {
+                answerer.answer_confirm(CONSENT_ID, true);
+            }
+        });
+        assert_eq!(answer.as_deref(), Some("\n"));
+        assert_eq!(idles, 4, "idle runs between looks for an answer");
     }
 
     #[test]

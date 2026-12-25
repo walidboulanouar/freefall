@@ -420,15 +420,7 @@ pub fn run_with_ui(
     // hint, nothing else, and like any bare launch it sends no frame.
     if windows_probe {
         if let Some(env) = created.missing_key_env.as_deref() {
-            let name =
-                if !env.is_empty() && env.len() <= 128 && env.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                    env
-                } else {
-                    "the model API key"
-                };
-            output(format!(
-                "Missing model key. Set {name} in your user environment variables, then restart the brain and Freefall."
-            ));
+            output(missing_key_fix(env, c.cfg.platform.as_deref()));
         }
         return Ok(());
     }
@@ -447,12 +439,23 @@ pub fn run_with_ui(
         output(NO_SCREEN_SENT.into());
         return Ok(());
     }
+    // The brain has no key for its model: say how to fix it first, before the
+    // consent question and the first capture (public #2555), instead of only
+    // after both. The run goes on: instant commands ("scroll down", "type
+    // hi") need no model, and the brain runs them without a key; any other
+    // request ends with the brain's missing_key error, as before.
+    if let Some(env) = created.missing_key_env.as_deref() {
+        output(missing_key_fix(env, c.cfg.platform.as_deref()));
+    }
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
         // A brain on another machine receives the screen itself.
         let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
         recipients.extend(disclosure::brain_recipient(&a.brain));
-        gate.check(&recipients, &mut output)?;
+        // Keep reading the socket while the user reads the question: the
+        // brain's keepalive closed a session left unread for about 40 s
+        // (public #2555). Nothing read here is acted on before the yes.
+        gate.check(&recipients, &mut output, &mut || c.keep_alive(KEEP_ALIVE_READ))?;
     }
     // Stdin lines: the end of a push to talk or of Live, and confirmation
     // answers. Read only after consent, which may read stdin itself.
@@ -722,6 +725,25 @@ fn live<T: Transport>(
         output("live: off".into());
     }
     Ok(())
+}
+
+/// How long one keepalive read waits while the consent question is open.
+const KEEP_ALIVE_READ: Duration = Duration::from_millis(100);
+
+/// How to set the model key the brain is missing. Only a plain variable name
+/// is printed; anything else the brain reports becomes a generic name.
+fn missing_key_fix(env: &str, platform: Option<&str>) -> String {
+    let plain = !env.is_empty() && env.len() <= 128 && env.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let name = if plain { env } else { "the model API key" };
+    if platform == Some("windows") || !plain {
+        format!(
+            "Missing model key. Set {name} in your user environment variables, then restart the brain and Freefall."
+        )
+    } else {
+        format!(
+            "Missing model key. Run export {name}=<your key>, then restart the brain and Freefall from that terminal."
+        )
+    }
 }
 
 /// Session log lines for the terminal, each with `prefix`. A run whose
@@ -1117,7 +1139,7 @@ mod tests {
         let gate = consent::Gate::new(
             Some(path.to_path_buf()),
             false,
-            Box::new(move |q: &str| {
+            Box::new(move |q: &str, _idle: &mut dyn FnMut()| {
                 log.borrow_mut().push(q.to_string());
                 answers.pop().flatten()
             }),
@@ -1197,6 +1219,268 @@ mod tests {
         assert_eq!(brain.join().unwrap().frames, 0);
         assert!(asked.borrow()[0].contains("OpenAI is new"), "{:?}", asked.borrow());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// What [`ping_brain`] saw.
+    struct Pinged {
+        frames: usize,
+        pings: usize,
+        pongs: usize,
+        /// A ping went unanswered past the brain's timeout, and it closed.
+        timed_out: bool,
+    }
+
+    /// How often [`ping_brain`] pings, and how long it waits for each pong.
+    const PING_EVERY: Duration = Duration::from_millis(200);
+    const PONG_WITHIN: Duration = Duration::from_secs(1);
+
+    /// A brain that, like the Python brain's websockets keepalive (a ping
+    /// every 20 s, closed when no pong comes within 20 s), pings every
+    /// PING_EVERY once the session exists and closes the session with 1011
+    /// when a pong takes longer than PONG_WITHIN. It answers like
+    /// [`stub_brain`].
+    fn ping_brain(created: serde_json::Value) -> (String, std::thread::JoinHandle<Pinged>) {
+        use crate::protocol::{encode, ev};
+        use tungstenite::Message;
+        use tungstenite::protocol::CloseFrame;
+        use tungstenite::protocol::frame::coding::CloseCode;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            // Non-blocking, never a read timeout (see transport.rs on Windows).
+            ws.get_mut().set_nonblocking(true).unwrap();
+            let mut got = Pinged {
+                frames: 0,
+                pings: 0,
+                pongs: 0,
+                timed_out: false,
+            };
+            let mut live = false;
+            let mut outstanding: Option<Instant> = None;
+            let mut last_ping: Option<Instant> = None;
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end {
+                match ws.read() {
+                    Ok(Message::Binary(_)) => got.frames += 1,
+                    Ok(Message::Pong(_)) => {
+                        got.pongs += 1;
+                        outstanding = None;
+                    }
+                    Ok(Message::Text(text)) => {
+                        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        let reply = match v["type"].as_str().unwrap_or_default() {
+                            ev::SESSION_CREATE => {
+                                live = true;
+                                Some(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+                            }
+                            ev::INPUT_TEXT_APPEND => {
+                                let task = serde_json::json!({"task_id": 1, "state": "done", "title": "t"});
+                                Some(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, 2, &task))
+                            }
+                            _ => None,
+                        };
+                        if let Some(reply) = reply {
+                            let _ = ws.send(Message::text(reply));
+                        }
+                    }
+                    Ok(Message::Close(_)) => break,
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        // Nothing left to read right now: only here can a
+                        // ping count as unanswered (a pong already waiting
+                        // on the socket is read first, however slow this
+                        // thread was scheduled).
+                        if live && outstanding.is_some_and(|sent| sent.elapsed() > PONG_WITHIN) {
+                            got.timed_out = true;
+                            let _ = ws.close(Some(CloseFrame {
+                                code: CloseCode::Error,
+                                reason: "keepalive ping timeout".into(),
+                            }));
+                            let _ = ws.flush();
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+                if !live {
+                    continue;
+                }
+                if outstanding.is_none() && last_ping.is_none_or(|t| t.elapsed() >= PING_EVERY) {
+                    let _ = ws.send(Message::Ping(Vec::new().into()));
+                    got.pings += 1;
+                    outstanding = Some(Instant::now());
+                    last_ping = outstanding;
+                }
+            }
+            got
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn pings_during_a_long_consent_question_keep_the_session_open() {
+        // public #2555: on Windows and Linux the session dropped with a
+        // keepalive timeout while the consent question waited on stdin
+        // (about 40 s, the brain's 20 s ping plus 20 s timeout). Here the
+        // user takes 4 s, four times the stub brain's 1 s timeout.
+        let path = consent_file("keepalive");
+        let (url, brain) = ping_brain(anthropic_brain());
+        let a = parse_args(&s(&["--brain", &url, "--text", "hi", "--seconds", "5"])).unwrap();
+        let gate = consent::Gate::new(
+            Some(path.clone()),
+            false,
+            Box::new(|_q: &str, idle: &mut dyn FnMut()| {
+                let until = Instant::now() + 4 * PONG_WITHIN;
+                while Instant::now() < until {
+                    idle();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Some("\n".into())
+            }),
+        );
+        let hooks = RunHooks {
+            consent: Some(gate),
+            ..RunHooks::fake()
+        };
+        let mut out = Vec::new();
+        let result = run_with_output("freefall-windows/0.2", &a, fakes::backends(None).0, hooks, |l| {
+            out.push(l)
+        });
+        let got = brain.join().unwrap();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(result, Ok(()), "{out:?}");
+        assert!(!got.timed_out, "a ping went unanswered during the question: {out:?}");
+        assert!(got.pings >= 5, "the brain pinged {} times", got.pings);
+        assert!(
+            got.pongs + 1 >= got.pings,
+            "{} pongs for {} pings",
+            got.pongs,
+            got.pings
+        );
+        assert!(got.frames >= 1, "the run went on after the yes: {out:?}");
+        assert!(out.contains(&"consent: accepted for Anthropic".to_string()), "{out:?}");
+    }
+
+    #[test]
+    fn nothing_read_during_the_consent_question_is_acted_on_before_the_yes() {
+        // The keepalive reads only hold what arrives: a command sent while
+        // the question is open must not run (nor any element table go out)
+        // when the user says no.
+        use crate::protocol::{encode, ev};
+        use crate::transport::{Incoming, mem_pair};
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, h) = fakes::backends(Some(FAKE_TARGET));
+        let mut cfg = ClientConfig::new("freefall-windows/0.2");
+        cfg.mode = Mode::Background;
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: FAKE_TARGET,
+            name: "Fixture".into(),
+        };
+        let mut c = Client::new(cfg, transport, backends);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        let click = json!({"cmds": [{"cmd_id": "c_1", "line": "click 10 10", "mode": "background"}]});
+        brain
+            .send_text(encode(ev::COMMANDS, Some("s_1"), 0.0, 2, &click))
+            .unwrap();
+        brain
+            .send_text(encode(ev::AX_QUERY, Some("s_1"), 0.0, 3, &json!({"query_id": "q_1"})))
+            .unwrap();
+        let path = consent_file("held");
+        let mut gate = consent::Gate::new(
+            Some(path.clone()),
+            false,
+            Box::new(|_q: &str, idle: &mut dyn FnMut()| {
+                for _ in 0..5 {
+                    idle();
+                }
+                Some("n\n".into())
+            }),
+        );
+        let err = gate
+            .check(&[], &mut |_| {}, &mut || c.keep_alive(Duration::from_millis(20)))
+            .unwrap_err();
+        assert_eq!(err, "no screen sent: you did not accept");
+        assert!(h.posted.borrow().is_empty(), "no input was posted");
+        assert!(h.ax_reads.borrow().is_empty(), "no element table was read");
+        assert_eq!(*h.grabs.borrow(), 0);
+        let sent: Vec<_> = std::iter::from_fn(|| brain.recv(Duration::from_millis(20)).ok().flatten())
+            .filter(|m| !matches!(m, Incoming::Closed))
+            .take(10)
+            .collect();
+        assert_eq!(sent.len(), 1, "only session.create went out: {sent:?}");
+        // What was held is handed to the session loop in order, after a yes.
+        assert!(matches!(c.pump(Duration::ZERO), Ok(Some(BrainEvent::Commands(_)))));
+        assert!(matches!(c.pump(Duration::ZERO), Ok(Some(BrainEvent::AxQuery(_)))));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_missing_model_key_is_named_before_the_consent_question_and_the_run_goes_on() {
+        // public #2555: with no key set, a run asked for consent and captured
+        // the screen, and only then said the key was missing. The fix line
+        // now comes first; the run goes on, since instant commands need no
+        // key (found in review: an early exit broke them).
+        for (client, fix) in [
+            (
+                "freefall-windows/0.2",
+                "Missing model key. Set OPENROUTER_API_KEY in your user environment variables",
+            ),
+            (
+                "freefall-linux/0.2",
+                "Missing model key. Run export OPENROUTER_API_KEY=<your key>",
+            ),
+        ] {
+            let mut created = anthropic_brain();
+            created["missing_key_env"] = "OPENROUTER_API_KEY".into();
+            let (url, brain) = stub_brain(created);
+            let a = parse_args(&s(&["--brain", &url, "--text", "hi", "--seconds", "5"])).unwrap();
+            let path = consent_file("missing-key");
+            // One log for what is printed and when the question is asked.
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+            let asked = seen.clone();
+            let gate = consent::Gate::new(
+                Some(path.clone()),
+                false,
+                Box::new(move |_q: &str, _idle: &mut dyn FnMut()| {
+                    asked.borrow_mut().push("QUESTION".into());
+                    Some("\n".into())
+                }),
+            );
+            let hooks = RunHooks {
+                consent: Some(gate),
+                ..RunHooks::fake()
+            };
+            let (backends, h) = fakes::backends(None);
+            let printed = seen.clone();
+            run_with_output(client, &a, backends, hooks, |l| printed.borrow_mut().push(l)).unwrap();
+            let got = brain.join().unwrap();
+            let seen = seen.borrow();
+            let at = |want: &str| seen.iter().position(|l| l.starts_with(want));
+            let fixed = at(fix).unwrap_or_else(|| panic!("{client}: no key fix in {seen:?}"));
+            assert!(
+                fixed < at("QUESTION").unwrap(),
+                "{client}: before the question: {seen:?}"
+            );
+            assert_eq!(seen.iter().filter(|l| l.starts_with("Missing model key")).count(), 1);
+            // The run went on: the frame and the request reached the brain.
+            assert!(*h.grabs.borrow() >= 1 && got.frames >= 1, "{client}");
+            assert!(got.kinds.iter().any(|k| k == crate::protocol::ev::INPUT_TEXT_APPEND));
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+        // A reported name that is not a plain variable name is never printed.
+        assert!(!missing_key_fix("A B; rm", Some("linux")).contains("rm"));
+        assert!(missing_key_fix("", Some("windows")).contains("the model API key"));
     }
 
     #[test]
