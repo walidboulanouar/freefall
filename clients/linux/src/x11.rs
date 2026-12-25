@@ -46,6 +46,7 @@ struct Atoms {
     wm_pid: u32,
     wm_state: u32,
     wm_state_hidden: u32,
+    net_wm_name: u32,
 }
 
 /// One X connection with what every backend needs from it.
@@ -69,6 +70,7 @@ impl X11 {
             wm_pid: atom(b"_NET_WM_PID")?,
             wm_state: atom(b"_NET_WM_STATE")?,
             wm_state_hidden: atom(b"_NET_WM_STATE_HIDDEN")?,
+            net_wm_name: atom(b"_NET_WM_NAME")?,
         };
         Ok(X11 {
             conn,
@@ -313,14 +315,26 @@ impl X11 {
         names
     }
 
-    /// WM_NAME, the title most toolkits also set (any type, read as text).
+    fn prop_bytes(&self, w: Window, prop: impl Into<u32>, max: u32) -> Option<Vec<u8>> {
+        let r = self
+            .conn
+            .get_property(false, w, prop.into(), AtomEnum::ANY, 0, max)
+            .ok()?
+            .reply()
+            .ok()?;
+        (r.format == 8 && !r.value.is_empty()).then_some(r.value)
+    }
+
+    /// `_NET_WM_NAME` (EWMH UTF-8 title), falling back to legacy `WM_NAME`.
     fn title(&self, id: Window) -> String {
-        self.conn
-            .get_property(false, id, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 256)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .map(|r| String::from_utf8_lossy(&r.value).into_owned())
-            .unwrap_or_default()
+        if let Some(net) = self.prop_bytes(id, self.atoms.net_wm_name, 256) {
+            let picked = windows::pick_title(Some(&net), None);
+            if !picked.is_empty() {
+                return picked;
+            }
+        }
+        let legacy = self.prop_bytes(id, AtomEnum::WM_NAME, 256);
+        windows::pick_title(None, legacy.as_deref())
     }
 
     /// The visible parts of password manager windows
@@ -328,10 +342,11 @@ impl X11 {
     /// when the window manager manages it (not a popup or an overlay) and
     /// its depth is not 32 bits (a 32-bit window may be translucent).
     pub fn password_manager_windows(&self) -> Vec<[f64; 4]> {
-        let managed: HashSet<Window> = self
-            .prop32(self.root, self.atoms.client_list_stacking, AtomEnum::WINDOW, 4096)
-            .into_iter()
-            .collect();
+        let mut ids = self.prop32(self.root, self.atoms.client_list_stacking, AtomEnum::WINDOW, 4096);
+        if ids.is_empty() {
+            ids = self.prop32(self.root, self.atoms.client_list, AtomEnum::WINDOW, 4096);
+        }
+        let managed: HashSet<Window> = ids.into_iter().collect();
         let covers = |w: &X11Window| {
             let depth = self
                 .conn
