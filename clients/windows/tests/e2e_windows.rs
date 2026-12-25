@@ -292,7 +292,9 @@ fn private_background_session_types_and_presses_through_ui_automation() {
         .map(|r| r.observed.as_ref().map(|o| o["via"].to_string()).unwrap_or_default())
         .collect();
     assert!(c.results.iter().all(|r| r.ok), "{:?}", c.results);
-    assert!(via.iter().any(|v| v.contains("ax-value")), "{via:?}");
+    // The Name field is a classic Edit: in Background mode its text goes in
+    // as messages to the field's own window (ax-insert), not SetValue.
+    assert!(via.iter().any(|v| v.contains("ax-insert")), "{via:?}");
     assert!(via.iter().any(|v| v.contains("ax-press")), "{via:?}");
     let pressed = fx
         .out
@@ -311,6 +313,85 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     );
     assert!(reads.borrow().iter().all(|r| *r == target));
     assert!(frames.borrow().iter().all(|(o, _, _)| *o == Some(target)));
+}
+
+/// The bug in #747 for a text field: another window is in front while the agent
+/// types into the fixture's Name field (a classic Edit) by element number in
+/// Background mode. The text must arrive, and the window in front must stay in
+/// front. ValuePattern.SetValue brings the fixture to the front.
+#[test]
+fn typing_by_element_in_background_leaves_the_front_window_in_front() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_MENU,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+    win::init().unwrap();
+    let fx = fixture();
+    let target = fixture_target(&fx);
+    // A second fixture stands in for the app the user works in.
+    let other = fixture();
+    let front = TargetBinding {
+        pid: other.pid,
+        start_time: win::probe::start_time(other.pid).unwrap(),
+    };
+    let (front_hwnd, _) = fixture_window(front);
+    let in_front = || {
+        // SAFETY: a plain query.
+        unsafe { GetForegroundWindow() }.0 as isize
+    };
+    // Windows lets the process that sent the last input set the foreground.
+    let alt = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_MENU,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: freefall_windows::keys::EXTRA_INFO,
+            },
+        },
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while in_front() != front_hwnd {
+        assert!(Instant::now() < deadline, "the second window never came to the front");
+        // SAFETY: two initialized keyboard records; a window of our own fixture.
+        unsafe {
+            SendInput(
+                &[alt(KEYBD_EVENT_FLAGS(0)), alt(KEYEVENTF_KEYUP)],
+                size_of::<INPUT>() as i32,
+            );
+            let _ = SetForegroundWindow(win::probe::hwnd(front_hwnd));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    let mut b = win::backends(Some(target), true).unwrap();
+    let region = b.capture.display_bounds(1).unwrap();
+    let frame = [region[2] as u32, region[3] as u32];
+    // Twice: the second text goes in after the first, as SetValue would do.
+    for text in ["hello ", "from freefall"] {
+        let tree = b.ax.tree(target, region, frame).unwrap();
+        let (table, _) = privacy::element_table(&tree, target, frame);
+        let field = table.iter().find(|e| e.role == "field").expect("the Name field");
+        let via = b.ax.act(target, field, &AxAction::Insert(text.into())).unwrap();
+        // The app may come to the front a moment later: watch for a while.
+        let watch = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < watch {
+            assert_eq!(
+                in_front(),
+                front_hwnd,
+                "typing into the background app ({via}) took the foreground"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let mut seen = Vec::new();
+    values(&b.ax.tree(target, region, frame).unwrap(), &mut seen);
+    assert!(seen.iter().any(|v| v == "hello from freefall"), "{seen:?}");
 }
 
 #[test]
