@@ -187,6 +187,14 @@ def _quoted(s: str) -> str | None:
     return None
 
 
+def strip_polite(text: str) -> str:
+    """`text` without a leading "please" or "Freefall," and a closing "please"."""
+    request = _POLITE.sub("", text.strip())
+    if please := _PLEASE_SUFFIX.search(request):
+        request = request[: please.start()].rstrip().removesuffix(",")
+    return request
+
+
 def match(
     text: str,
     *,
@@ -208,9 +216,7 @@ def match(
         return None
     # Do this before stripping sentence punctuation: a final dot or ! may
     # belong to the address. Keep multi-part requests on the planner path.
-    request = _POLITE.sub("", text.strip())
-    if please := _PLEASE_SUFFIX.search(request):
-        request = request[: please.start()].rstrip().removesuffix(",")
+    request = strip_polite(text)
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)

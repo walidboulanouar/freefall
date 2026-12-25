@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .app_notes import FILE_NAME as NOTES_FILE
+from .phrases import FILE_NAME as PHRASES_FILE
+from .phrases import PhraseError, Phrases
 
 TASKS_FILE = "tasks.sqlite"
 CATALOG_DIR = "catalog"
@@ -113,6 +115,14 @@ def _notes_problem(path: Path) -> str:
     return ""
 
 
+def _phrases_problem(path: Path) -> str:
+    try:
+        Phrases(path).all()
+    except PhraseError:
+        return "cannot be read (fix or delete it, or run: freefall phrases clear)"
+    return ""
+
+
 def _tasks_problem(path: Path) -> str:
     if not path.exists():
         return ""
@@ -150,6 +160,9 @@ def stores(data_dir: str | Path) -> list[Store]:
     notes = folder / NOTES_FILE
     if notes.exists():
         out.append(Store(NOTES_FILE, "per-app notes", _tree_size(notes), _notes_problem(notes)))
+    phrases = folder / PHRASES_FILE
+    if phrases.exists():
+        out.append(Store(PHRASES_FILE, "your own phrases", _tree_size(phrases), _phrases_problem(phrases)))
     tasks = folder / TASKS_FILE
     if tasks.exists():
         out.append(Store(TASKS_FILE, "tasks, notes and history", _tree_size(tasks), _tasks_problem(tasks)))

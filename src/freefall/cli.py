@@ -1766,6 +1766,22 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("app")
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
+
+    phrases = sub.add_parser("phrases", help="your own instant commands: say a phrase, run one command, no model")
+    phrases.add_argument("--config", help="TOML config path")
+    psub = phrases.add_subparsers(dest="phrases_cmd")
+    psub.add_parser("list", help="show your phrases (the default)")
+    pa = psub.add_parser(
+        "add", help='add or change a phrase: freefall phrases add "neue notiz" "press cmd+n" --app Notes'
+    )
+    pa.add_argument("say", help="what you will say or type")
+    pa.add_argument("do", help='the instant command to run, e.g. "press cmd+n" or "open Notes"')
+    pa.add_argument("--app", default="", help="only while this app is in front (default: any app)")
+    pr = psub.add_parser("remove", help="forget a phrase")
+    pr.add_argument("say")
+    pr.add_argument("--app", default="", help="the app it was added for")
+    psub.add_parser("clear", help="forget all phrases")
+    phrases.set_defaults(func=cmd_phrases)
     return p
 
 
@@ -1835,6 +1851,45 @@ def cmd_notes(args) -> int:
                 )
                 if not cfg.app_notes:
                     print("note: app_notes is off in the config, so these are not sent to the model")
+    except AppNotesError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_phrases(args) -> int:
+    from .app_notes import AppNotesError, shown_name_hint
+    from .phrases import Phrases
+
+    def where(app: str) -> str:
+        return f" (in {app})" if app else ""
+
+    store = Phrases.in_data_dir(_config_from_args(args).data_dir)
+    try:
+        match args.phrases_cmd or "list":
+            case "add":
+                p, replaced = store.add(args.say, args.do, args.app)
+                print(f'{"changed" if replaced else "added"}: "{p.say}" runs {p.do}{where(p.app)}')
+                if p.app and (shown := shown_name_hint(p.app, _running_apps())):
+                    print(
+                        f'note: macOS shows this app as "{shown}" here, and phrases are matched by that name. '
+                        f'Use --app "{shown}" instead.',
+                        file=sys.stderr,
+                    )
+            case "remove":
+                if not store.remove(args.say, args.app):
+                    print(f'no phrase "{args.say}"{where(args.app)}')
+                    return 1
+                print(f'removed "{args.say}"{where(args.app)}')
+            case "clear":
+                store.clear()
+                print("removed all phrases")
+            case _:
+                phrases = store.all()
+                if not phrases:
+                    print('no phrases yet: freefall phrases add "neue notiz" "press cmd+n" --app Notes')
+                for p in phrases:
+                    print(f'"{p.say}" runs {p.do}{where(p.app)}')
     except AppNotesError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
