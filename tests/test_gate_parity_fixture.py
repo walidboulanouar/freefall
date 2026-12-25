@@ -185,6 +185,8 @@ def test_the_rust_gate_compiles_the_python_patterns():
     assert _rust_raw("WIN_SPLIT_VAR") == g._WIN_SPLIT_VAR.pattern
     assert _rust_raw("PS_BUILT_CALL") == g._PS_BUILT_CALL.pattern
     assert _rust_raw("PS_STRING") == g._PS_STRING
+    assert _rust_raw("PS_BUILT_CALL_V1") == g._PS_BUILT_CALL_V1.pattern
+    assert _rust_raw("PS_STRING_V1") == g._PS_STRING_V1
     assert _rust_raw("WIN_COMMAND_WORD") == g.WIN_COMMAND_WORD.pattern
     assert _rust_raw("WIN_SHELL_WORD") == g.WIN_SHELL_WORD.pattern
     # The agent patterns (agent.rs) are exported as escaped string literals.

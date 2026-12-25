@@ -208,10 +208,17 @@ pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:c
 pub const WIN_SPLIT_VAR: &str = r#"(?<=[A-Za-z])%[A-Za-z_][\w#$@.{}()-]*+(?::[^%\r\n]*+)?%|%[A-Za-z_][\w#$@.{}()-]*+(?::[^%\r\n]*+)?%(?=[A-Za-z])|(?<=[A-Za-z])![A-Za-z_][\w#$@.{}()-]*+(?::[^!\r\n]*+)?!|![A-Za-z_][\w#$@.{}()-]*+(?::[^!\r\n]*+)?!(?=[A-Za-z])"#;
 
 /// `freefall.safety.gate._PS_BUILT_CALL`: & or . on a command name built from strings.
-pub const PS_BUILT_CALL: &str = r#"[&.]\s*+\(\s*+((?:'([\w./-]*+)'|"([\w./-]*+)")(?:\s*+\+\s*+(?:'([\w./-]*+)'|"([\w./-]*+)"))++)\s*+\)"#;
+pub const PS_BUILT_CALL: &str = r#"[&.]\s*+\(\s*+((?:'((?:[\w./-]|'')*)'|"((?:[\w./-]|`.)*)")(?:\s*+\+\s*+(?:'((?:[\w./-]|'')*)'|"((?:[\w./-]|`.)*)"))++)\s*+\)"#;
 
 /// `freefall.safety.gate._PS_STRING`: one quoted piece of that name.
-pub const PS_STRING: &str = r#"(?:'([\w./-]*+)'|"([\w./-]*+)")"#;
+pub const PS_STRING: &str = r#"(?:'((?:[\w./-]|'')*)'|"((?:[\w./-]|`.)*)")"#;
+
+/// `freefall.safety.gate._PS_BUILT_CALL_V1`: the same, with the piece pattern
+/// as it was, so main's reading stays one of the texts.
+pub const PS_BUILT_CALL_V1: &str = r#"[&.]\s*+\(\s*+((?:'([\w./-]*+)'|"([\w./-]*+)")(?:\s*+\+\s*+(?:'([\w./-]*+)'|"([\w./-]*+)"))++)\s*+\)"#;
+
+/// `freefall.safety.gate._PS_STRING_V1`: one quoted piece, as it was.
+pub const PS_STRING_V1: &str = r#"(?:'([\w./-]*+)'|"([\w./-]*+)")"#;
 
 /// `freefall.safety.gate.WIN_COMMAND_WORD` (re.I): a command word or an
 /// encoded-command switch, without which neither WINDOWS_DENY_COMMAND nor

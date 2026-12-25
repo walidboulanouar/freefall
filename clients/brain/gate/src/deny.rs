@@ -266,25 +266,76 @@ fn ps_built_call_re() -> &'static Fancy {
     plain_re(pypatterns::PS_BUILT_CALL, &RE)
 }
 
+fn ps_built_call_v1_re() -> &'static Fancy {
+    static RE: OnceLock<Fancy> = OnceLock::new();
+    plain_re(pypatterns::PS_BUILT_CALL_V1, &RE)
+}
+
 fn ps_string_re() -> &'static Fancy {
     static RE: OnceLock<Fancy> = OnceLock::new();
     plain_re(pypatterns::PS_STRING, &RE)
 }
 
+fn ps_string_v1_re() -> &'static Fancy {
+    static RE: OnceLock<Fancy> = OnceLock::new();
+    plain_re(pypatterns::PS_STRING_V1, &RE)
+}
+
 /// Python `_PS_BUILT_CALL.sub(_ps_built_name, text)`: `& ('Remove'+'-Item')`
-/// becomes `& Remove-Item`.
-fn join_built_calls(text: &str) -> Result<String, fancy_regex::Error> {
+/// becomes `& Remove-Item`; with `spaced`, `& Remove-Item `, as Python's
+/// `_ps_built_name_spaced` does.
+fn join_built_calls(text: &str, spaced: bool) -> Result<String, fancy_regex::Error> {
+    join_built_calls_with(text, ps_built_call_re(), ps_string_re(), spaced, false)
+}
+
+/// Python `_PS_BUILT_CALL_V1.sub(_ps_built_name_v1, text)`: main's join, with
+/// the v1 piece pattern and no space after the name.
+fn join_built_calls_v1(text: &str) -> Result<String, fancy_regex::Error> {
+    join_built_calls_with(text, ps_built_call_v1_re(), ps_string_v1_re(), false, true)
+}
+
+fn join_built_calls_with(
+    text: &str,
+    call_re: &'static Fancy,
+    piece_re: &'static Fancy,
+    spaced: bool,
+    v1: bool,
+) -> Result<String, fancy_regex::Error> {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for caps in ps_built_call_re().captures_iter(text) {
+    for caps in call_re.captures_iter(text) {
         let caps = caps?;
         let whole = caps.get(0).expect("group 0");
         out.push_str(&text[last..whole.start()]);
         out.push_str("& ");
         let inner = caps.get(1).map_or("", |m| m.as_str());
-        for piece in ps_string_re().captures_iter(inner) {
+        for piece in piece_re.captures_iter(inner) {
             let piece = piece?;
-            out.push_str(piece.get(1).or_else(|| piece.get(2)).map_or("", |m| m.as_str()));
+            if v1 {
+                // Main's join reads the two groups of the v1 pattern.
+                if let Some(name) = piece.get(1).or_else(|| piece.get(2)) {
+                    out.push_str(name.as_str());
+                }
+            } else if let Some(single) = piece.get(1) {
+                // A doubled quote inside a single-quoted piece is one quote.
+                out.push_str(&single.as_str().replace("''", "'"));
+            } else if let Some(double) = piece.get(2) {
+                // A backtick escapes the next character in double quotes.
+                let mut chars = double.as_str().chars();
+                while let Some(c) = chars.next() {
+                    if c == '`' {
+                        if let Some(next) = chars.next() {
+                            out.push(next);
+                        }
+                    } else {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+        // A space keeps the token boundary an invisible mark may have carried.
+        if spaced {
+            out.push(' ');
         }
         last = whole.end();
     }
@@ -312,17 +363,30 @@ fn drop_escapes(text: &str) -> String {
     out
 }
 
-/// `normalize_windows_for_deny(text, expand)`: undo cmd caret and PowerShell
-/// backtick escapes and quote splitting for the Windows checks; with
-/// `expand`, also join a command name built from strings and drop cmd
-/// variables inside a word. An engine error (the backtrack limit) is
-/// returned, and the caller denies.
-pub fn normalize_windows_for_deny(text: &str, expand: bool) -> Result<String, fancy_regex::Error> {
+/// `normalize_windows_for_deny(text, expand, spaced)`: undo cmd caret and
+/// PowerShell backtick escapes and quote splitting for the Windows checks;
+/// with `expand`, also join a command name built from strings and drop cmd
+/// variables inside a word, and with `spaced` too, put a space after that
+/// name (Python's `_ps_built_name_spaced`). An engine error (the backtrack
+/// limit) is returned, and the caller denies.
+pub fn normalize_windows_for_deny(text: &str, expand: bool, spaced: bool) -> Result<String, fancy_regex::Error> {
+    normalize_with(text, expand, spaced, false)
+}
+
+/// Python `normalize_windows_for_deny(text, expand=True, legacy=True)`:
+/// main's own reading, kept as one more text.
+fn normalize_windows_for_deny_v1(text: &str) -> Result<String, fancy_regex::Error> {
+    normalize_with(text, true, false, true)
+}
+
+fn normalize_with(text: &str, expand: bool, spaced: bool, legacy: bool) -> Result<String, fancy_regex::Error> {
     let n = normalizer();
     let out = n.caret_line.replace_all(text, "");
     let out = n.backtick_line.replace_all(&out, " ");
-    let out = if expand {
-        join_built_calls(&out)?
+    let out = if expand && legacy {
+        join_built_calls_v1(&out)?
+    } else if expand {
+        join_built_calls(&out, spaced)?
     } else {
         out.into_owned()
     };
@@ -341,10 +405,34 @@ pub fn normalize_windows_for_deny(text: &str, expand: bool) -> Result<String, fa
 /// `windows_deny_texts(text)`: raw, normalized and expanded, each once (a
 /// text equal to an earlier one gives the same answer).
 fn windows_deny_texts(text: &str) -> Result<Vec<String>, fancy_regex::Error> {
-    let normalized = normalize_windows_for_deny(text, false)?;
-    let expanded = normalize_windows_for_deny(text, true)?;
+    let normalized = normalize_windows_for_deny(text, false, false)?;
+    let expanded = normalize_windows_for_deny(text, true, false)?;
+    let spaced = normalize_windows_for_deny(text, true, true)?;
+    // Main's reading, where a %var% touching a built name drops out of the
+    // widened one: it stays a text of its own, so no deny main made is lost.
+    let main = normalize_windows_for_deny_v1(text)?;
+    // A call operator can hide behind a mark (&<ZWSP>('Remove'+'-Item')):
+    // join the name on the text without marks too, and read that as one
+    // more text.
+    let stripped = marks_re()
+        .is_match(text)
+        .then(|| marks_re().replace_all(text, "").into_owned());
     let mut out = vec![text.to_string()];
-    for t in [normalized, expanded] {
+    let mut extra = None;
+    let mut extra_spaced = None;
+    if let Some(s) = stripped.as_deref() {
+        if s != text && ps_built_call_re().is_match(s)? {
+            extra = Some(normalize_windows_for_deny(s, true, false)?);
+            extra_spaced = Some(normalize_windows_for_deny(s, true, true)?);
+        }
+    }
+    for t in std::iter::once(normalized)
+        .chain(std::iter::once(expanded))
+        .chain(std::iter::once(spaced))
+        .chain(std::iter::once(main))
+        .chain(extra)
+        .chain(extra_spaced)
+    {
         if !out.contains(&t) {
             out.push(t);
         }
@@ -1452,6 +1540,29 @@ mod tests {
             "Start-Process powershell -WindowStyle Hidden -ArgumentList '-ec SQBFAFgA'",
             "start powershell -e SQBFAFgA",
             "saps pwsh '-EncodedCommand','SQBFAFgA'",
+            "& ('Remove'+'-Item') C:\\x",
+            "& ('Remove' + '-Item') C:\\x",
+            "&('Stop'+'-Process') x",
+            "& (\"invoke-express\"+\"ion\") x",
+            // The dot operator, and a name only denied with its arguments.
+            ". ('Remove'+'-Item') C:\\x",
+            "& ('vss'+'admin') delete shadows",
+            // A name that touches a suffix denies on its own reading too
+            // (& ('vss'+'admin').exe): the spaced reading is an extra check,
+            // so it never takes that deny away.
+            "& ('vss'+'admin').exe delete shadows",
+            "& ('s'+'c').exe delete shadows",
+            "& ('r'+'eg').exe delete shadows",
+            "& ('vss'+'admin').exe delete shadows /all",
+            ". ('vss'+'admin').exe delete shadows",
+            "& ('cmd'+'').exe /c del x",
+            "& ('power'+'shell').exe -ec SQBFAFgA",
+            // A %var% touching a widened piece: the widened join drops the
+            // %COMSPEC% and with it main's reading, so main's join is a text.
+            "& ('a''b'+'c')%COMSPEC% /c d%x%el C:\\x",
+            // A backtick escape in a double-quoted piece, and invisible marks around the call.
+            "& ('Remove'+\"-Ite`m\") C:\\x",
+            "&\u{200b}('Remove'+'-Item')\u{200b}C:\\x",
             "Start-Process cmd -ArgumentList '/c del /s /q C:\\x'",
             "Start-Process cmd '/c rd /s /q C:\\x'",
             "Start-Process cmd.exe \"/c del C:\\x\"",
@@ -1502,6 +1613,13 @@ mod tests {
             "Select-String '^rd ' notes.txt",
             "echo ^& hi",
             "x^ y",
+            "echo ('Remove'+'-Item')",
+            "& ('Get-ChildItem')",
+            "& ('notepad'+'.exe')",
+            // 'Rem''ove' is Rem'ove, one quote, so the name is not Remove-Item.
+            "& ('Rem''ove'+'-Item') C:\\x",
+            // A backtick before a line break leaves the piece open in neither gate.
+            "& ('Remove'+\"-Ite`\nm\") C:\\x",
         ] {
             assert!(!windows_deny_text(t), "{t}");
         }
