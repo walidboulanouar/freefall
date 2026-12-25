@@ -14,6 +14,7 @@
 //! linear DMA-BUFs never open it (`pw.rs`).
 
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::time::Instant;
 
 use crate::frames::{DmaBufPlane, GpuReadback, RawFrame};
 use crate::pixels::PixelFormat;
@@ -458,6 +459,8 @@ impl GpuReadback for Gpu {
                 // glReadPixels(GL_RGBA, GL_UNSIGNED_BYTE): bytes R, G, B, A.
                 format: PixelFormat::RGBX,
                 data: out,
+                // Replaced by the PipeWire callback time when the buffer arrives (#1733).
+                captured: Instant::now(),
             }),
             (GL_FRAMEBUFFER_COMPLETE, err) => Err(format!("glReadPixels failed (0x{err:x})")),
             (status, _) => Err(format!(

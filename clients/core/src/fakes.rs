@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Instant;
 
 use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
 use crate::plan::{Held, PlannedEvent};
@@ -84,6 +85,7 @@ impl Capture for FakeCapture {
         self.password_manager_windows()
     }
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        let captured = Instant::now();
         *self.grabs.borrow_mut() += 1;
         self.plans.borrow_mut().push(plan.clone());
         let opened: Vec<[f64; 4]> = self.opens_during_grab.borrow_mut().drain(..).collect();
@@ -98,6 +100,7 @@ impl Capture for FakeCapture {
             width: FIXTURE_SIZE[0],
             height: FIXTURE_SIZE[1],
             owner,
+            captured,
         })
     }
 }

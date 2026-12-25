@@ -27,6 +27,11 @@ pub struct RawFrame {
     pub stride: usize,
     pub format: PixelFormat,
     pub data: Vec<u8>,
+    /// When PipeWire's process callback received this buffer, not when `grab`
+    /// read it (#1733). Only buffering after the callback is covered: a frame
+    /// the compositor produced before a click but delivered to the callback
+    /// after it still carries the later callback time.
+    pub captured: Instant,
 }
 
 /// Why a buffer from the compositor did not become a frame.
@@ -280,9 +285,15 @@ impl FrameSlot {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
 
     use super::*;
+
+    /// One fixed timestamp so frames with the same pixels compare equal.
+    fn at() -> Instant {
+        static AT: OnceLock<Instant> = OnceLock::new();
+        *AT.get_or_init(Instant::now)
+    }
 
     fn sample_frame(w: u32, h: u32) -> RawFrame {
         RawFrame {
@@ -291,6 +302,7 @@ mod tests {
             stride: w as usize * 4,
             format: PixelFormat::BGRX,
             data: [1, 2, 3, 0].repeat((w * h) as usize),
+            captured: at(),
         }
     }
 
@@ -338,6 +350,7 @@ mod tests {
                 stride: w * 4,
                 format: PixelFormat::RGBX,
                 data: rows,
+                captured: at(),
             })
         }
     }
@@ -436,6 +449,7 @@ mod tests {
                     stride: 16,
                     format: PixelFormat::RGBX,
                     data: vec![1; 64],
+                    captured: at(),
                 })
             }
         }

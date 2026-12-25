@@ -558,6 +558,7 @@ mod tests {
                     stride: 750 * 4,
                     format: PixelFormat::BGRX,
                     data: vec![0x80; 750 * 444 * 4],
+                    captured: std::time::Instant::now(),
                 });
             });
             let first = slot.wait_frame(FIRST_FRAME_TIMEOUT).unwrap();

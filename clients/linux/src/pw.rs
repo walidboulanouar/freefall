@@ -23,6 +23,15 @@
 //! chunk via `pread` after validating the file bounds, avoiding both read-flag
 //! faults and `SIGBUS` on truncation.
 //!
+//! Capture time is the moment the process callback receives a buffer
+//! (#1733). That covers buffering after the callback: the newest frame waits
+//! here until `grab` copies it, so a frame the callback received before a
+//! click keeps that earlier time. It does not cover a frame the compositor
+//! produced before a click and PipeWire delivered to the callback after it;
+//! that frame carries the callback's later time. PipeWire's buffer timestamp
+//! is not read: it may be unset, and its clock domain need not match the
+//! process clock.
+//!
 //! Building this feature requires libpipewire-0.3 and clang.
 
 use std::cell::{Cell, RefCell};
@@ -30,7 +39,7 @@ use std::os::fd::{BorrowedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -633,6 +642,10 @@ impl PipeWireFrames {
                     })
                     .process(move |stream, n| {
                         // Always dequeue first: leaving a buffer queued can stall the stream.
+                        // When the callback received the buffer, not when the
+                        // compositor produced it: frames buffered before this
+                        // callback are not covered (#1733).
+                        let captured = Instant::now();
                         let Some(mut buffer) = stream.dequeue_buffer() else {
                             return;
                         };
@@ -686,7 +699,11 @@ impl PipeWireFrames {
                             let mut state = proc_gpu.borrow_mut();
                             let reader = state.get().map(|g| g as &mut dyn GpuReadback);
                             match gpu_frame(&plane, reader) {
-                                Ok(frame) => proc_slot.put(frame),
+                                Ok(mut frame) => {
+                                    // The buffer arrived with this callback, not when the GPU read ends.
+                                    frame.captured = captured;
+                                    proc_slot.put(frame);
+                                }
                                 Err(why) => proc_slot.skip(why),
                             }
                             return;
@@ -706,6 +723,7 @@ impl PipeWireFrames {
                                 stride,
                                 format,
                                 data,
+                                captured,
                             }),
                             Err(why) => proc_slot.skip(why),
                         }
