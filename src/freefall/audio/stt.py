@@ -48,6 +48,7 @@ LANGUAGES = {
     "de": "German",
     "pt": "Portuguese",
     "ar": "Arabic",
+    "fa": "Persian",
     "hi": "Hindi",
     "zh": "Chinese",
     "ja": "Japanese",
