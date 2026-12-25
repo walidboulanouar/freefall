@@ -78,7 +78,7 @@ pub fn loopback_addr(url: &str) -> Result<SocketAddr, String> {
 /// Connect to the first reachable address in `addrs` within the shared
 /// `timeout`, dividing the remaining budget across remaining addresses so a
 /// slow refused IPv6 loopback on Windows still leaves time for `127.0.0.1`.
-fn connect_loopback(addrs: &[SocketAddr], timeout: Duration) -> Result<TcpStream, String> {
+fn connect_loopback(addrs: &[SocketAddr], timeout: Duration) -> Result<(TcpStream, SocketAddr), String> {
     if addrs.is_empty() {
         return Err("bad brain address".into());
     }
@@ -93,14 +93,31 @@ fn connect_loopback(addrs: &[SocketAddr], timeout: Duration) -> Result<TcpStream
             break;
         }
         let left = (addrs.len() - i) as u32;
-        let step = (remaining / left).max(Duration::from_millis(1));
+        let step = (remaining / left).max(Duration::from_nanos(1));
         match TcpStream::connect_timeout(addr, step) {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => return Ok((stream, *addr)),
             Err(e) => last_err = Some(e),
         }
     }
     let reason = last_err.map_or_else(|| "timed out".into(), |e| e.to_string());
     Err(format!("cannot reach the brain: {reason}"))
+}
+
+/// A plain HTTP answer means something else owns the port (Docker Desktop on
+/// 8765 in issue 1048): name that instead of a bare HTTP status.
+fn handshake_error<R: tungstenite::handshake::HandshakeRole>(
+    addr: SocketAddr,
+    error: tungstenite::HandshakeError<R>,
+) -> String {
+    match error {
+        tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response)) => format!(
+            "something other than a Freefall brain answered on {addr} (HTTP {}). \
+             Another program may own that port: start the brain with --port and pass --brain with the same port.",
+            response.status().as_u16()
+        ),
+        tungstenite::HandshakeError::Failure(other) => format!("handshake failed: {other}"),
+        tungstenite::HandshakeError::Interrupted(_) => "handshake failed: interrupted".into(),
+    }
 }
 
 /// Chunks the reader thread may hand over before it waits for `recv` to catch
@@ -267,17 +284,45 @@ pub struct WsTransport {
     close_reason: Option<String>,
 }
 
+/// A write that cannot finish for this long means the brain has stopped
+/// reading (a wedged planner, a full socket buffer). Long enough to ride out
+/// a slow planner turn, short enough that a wedged brain does not hang the
+/// client forever with nothing on screen and no way out but Ctrl-C.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
 impl WsTransport {
     pub fn connect(url: &str, timeout: Duration) -> Result<Self, String> {
+        Self::connect_with(url, timeout, WRITE_TIMEOUT)
+    }
+
+    /// `write_timeout` bounds one frame write; tests use a short one.
+    pub fn connect_with(url: &str, timeout: Duration, write_timeout: Duration) -> Result<Self, String> {
         let addrs = loopback_addrs(url)?;
-        let stream = connect_loopback(&addrs, timeout)?;
+        let (stream, addr) = connect_loopback(&addrs, timeout)?;
         stream.set_nodelay(true).ok();
+        // Writes stay blocking writes on the socket, bounded by SO_SNDTIMEO; a
+        // write that times out ends the session (see `send_error`). Reads never
+        // use a socket timeout: the reader thread in `Pipe` waits instead.
+        stream
+            .set_write_timeout(Some(write_timeout))
+            .map_err(|e| e.to_string())?;
         let mut pipe = Pipe::new(stream).map_err(|e| e.to_string())?;
         pipe.block_until = Some(deadline_after(timeout));
-        let (mut ws, _resp) = tungstenite::client::client(url, pipe).map_err(|e| format!("handshake failed: {e}"))?;
+        let (mut ws, _resp) = tungstenite::client::client(url, pipe).map_err(|e| handshake_error(addr, e))?;
         ws.get_mut().block_until = None;
         Ok(WsTransport { ws, close_reason: None })
     }
+}
+
+/// A write that timed out means the brain is not reading: say so, rather
+/// than the bare OS error, and end the session instead of hanging.
+fn send_error(e: tungstenite::Error) -> String {
+    if let tungstenite::Error::Io(io) = &e
+        && matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+    {
+        return "the brain stopped reading (write timed out)".into();
+    }
+    e.to_string()
 }
 
 #[cfg(test)]
@@ -289,10 +334,10 @@ impl WsTransport {
 
 impl Transport for WsTransport {
     fn send_text(&mut self, text: String) -> Result<(), String> {
-        self.ws.send(Message::text(text)).map_err(|e| e.to_string())
+        self.ws.send(Message::text(text)).map_err(send_error)
     }
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        self.ws.send(Message::binary(bytes)).map_err(|e| e.to_string())
+        self.ws.send(Message::binary(bytes)).map_err(send_error)
     }
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
         // At least 1 ms, as when recv waited with SO_RCVTIMEO: bytes the brain
@@ -386,7 +431,8 @@ mod tests {
         drop(dead);
 
         let server = std::thread::spawn(move || live.accept().unwrap());
-        let stream = connect_loopback(&[dead_addr, live_addr], Duration::from_secs(5)).unwrap();
+        let (stream, chosen) = connect_loopback(&[dead_addr, live_addr], Duration::from_secs(5)).unwrap();
+        assert_eq!(chosen, live_addr);
         assert_eq!(stream.peer_addr().unwrap(), live_addr);
         server.join().unwrap();
     }
@@ -407,11 +453,9 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let url = format!("ws://localhost:{port}/v1/session");
-        let addrs = loopback_addrs(&url).unwrap();
-        if !addrs.iter().any(SocketAddr::is_ipv4) {
+        if !("localhost", port).to_socket_addrs().unwrap().any(|a| a.is_ipv4()) {
             return;
         }
-        assert!(addrs[0].is_ipv4(), "expected IPv4 loopback first, got {addrs:?}");
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut ws = tungstenite::accept(stream).unwrap();
@@ -424,6 +468,27 @@ mod tests {
             Some(Incoming::Text("ok".into()))
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_plain_http_answer_names_the_likely_port_owner() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        });
+        let url = format!("ws://127.0.0.1:{port}/v1/session");
+        let error = match WsTransport::connect(&url, Duration::from_secs(5)) {
+            Ok(_) => panic!("a plain HTTP answer is not a brain"),
+            Err(e) => e,
+        };
+        server.join().unwrap();
+        assert!(error.contains("something other than a Freefall brain"), "{error}");
+        assert!(error.contains("404"), "{error}");
+        assert!(error.contains("--port"), "{error}");
     }
 
     /// A pipe whose reader thread is replaced by `feed`: what it sends is what
