@@ -196,26 +196,23 @@ impl Portal {
             add_restore(&mut o, remote, restore::Step::SelectDevices, restore_token);
             self.request(RD, "SelectDevices", &token, &(&handle, o))?;
         }
-        let sources = |token: &str, cursor: bool| {
-            let mut o = Options::new();
-            o.insert("handle_token", Value::from(token.to_string()));
-            o.insert("types", Value::from(portal::source_type(private)));
-            o.insert("multiple", Value::from(false));
-            if cursor {
-                o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
-            }
-            add_restore(&mut o, remote, restore::Step::SelectSources, restore_token);
-            o
-        };
+        // SelectSources is allowed only once per session. An unsupported
+        // cursor mode closes it, so check first and let older portals default.
+        let modes = self
+            .conn
+            .call_method(
+                Some(DESTINATION),
+                OBJECT,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(SC, "AvailableCursorModes"),
+            )
+            .ok()
+            .and_then(|reply| reply.body().deserialize::<OwnedValue>().ok())
+            .and_then(|value| u32::try_from(value).ok());
         let token = self.token();
-        if self
-            .request(SC, "SelectSources", &token, &(&handle, sources(&token, true)))
-            .is_err()
-        {
-            // Some backends do not offer an embedded cursor: ask without it.
-            let token = self.token();
-            self.request(SC, "SelectSources", &token, &(&handle, sources(&token, false)))?;
-        }
+        let o = source_options(&token, private, modes, remote, restore_token);
+        self.request(SC, "SelectSources", &token, &(&handle, o))?;
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
@@ -244,6 +241,24 @@ impl Portal {
             .map_err(e)?;
         Ok((stream, fd, new_token))
     }
+}
+
+fn source_options<'a>(
+    token: &'a str,
+    private: bool,
+    cursor_modes: Option<u32>,
+    remote: bool,
+    restore_token: Option<&str>,
+) -> Options<'a> {
+    let mut o = Options::new();
+    o.insert("handle_token", Value::from(token));
+    o.insert("types", Value::from(portal::source_type(private)));
+    o.insert("multiple", Value::from(false));
+    if cursor_modes.is_some_and(|m| m & portal::CURSOR_EMBEDDED != 0) {
+        o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
+    }
+    add_restore(&mut o, remote, restore::Step::SelectSources, restore_token);
+    o
 }
 
 const SC: &str = "org.freedesktop.portal.ScreenCast";
@@ -686,6 +701,22 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_sources_only_requests_an_advertised_embedded_cursor() {
+        // Missing on ScreenCast v1, hidden only, or hidden and metadata.
+        for modes in [None, Some(1), Some(1 | 4)] {
+            let options = source_options("token", true, modes, false, Some("saved"));
+            assert_eq!(options["restore_token"], Value::from("saved"));
+            assert!(!options.contains_key("cursor_mode"));
+            assert_eq!(options["types"], Value::from(portal::SOURCE_WINDOW));
+            assert_eq!(options["multiple"], Value::from(false));
+        }
+        let options = source_options("token", false, Some(1 | 2 | 4), true, Some("saved"));
+        assert!(!options.contains_key("restore_token")); // Remote restores on SelectDevices.
+        assert_eq!(options["cursor_mode"], Value::from(portal::CURSOR_EMBEDDED));
+        assert_eq!(options["types"], Value::from(portal::SOURCE_MONITOR));
+    }
 
     fn streams(props: HashMap<&'static str, Value<'static>>) -> Vec<Stream> {
         parse_streams(&Value::Value(Box::new(Value::from(vec![(99u32, props)]))))

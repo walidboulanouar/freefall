@@ -95,6 +95,8 @@ Background mode needs at least one working stop (Esc twice, a bound stop
 shortcut, or the stop file): without any, only dry-run and guide run, and
 the refusal names each reason.
 Portal calls time out (10 s for a call, 120 s for a dialog answer).
+On Wayland, Freefall requests an embedded cursor only when the portal
+reports support for it. Cancelling source selection ends the request.
 The screen-share dialog is remembered (public #2608): Freefall asks the
 portal to keep the choice until revoked (`persist_mode` 2, on SelectSources
 for a screencast, on SelectDevices for screencast plus remote desktop) and
