@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import aclosing
 from typing import Any, AsyncIterator, Mapping, Sequence
 
 from ..redact import redact_provider_text
@@ -150,29 +151,32 @@ class GeminiProvider:
         while True:
             yielded = False
             try:
-                async for ev in sse_json(
-                    url,
-                    headers=headers,
-                    payload=payload,
-                    timing=self.timing,
-                    base_url=self.base_url,
-                    model_spec=self.name,
-                ):
-                    if "error" in ev:
-                        raise ProviderError(f"Gemini error: {stream_error_text(ev['error'])}")
-                    for cand in ev.get("candidates", []):
-                        for part in cand.get("content", {}).get("parts", []):
-                            text = part.get("text")
-                            if text and not part.get("thought"):
-                                self.timing.mark_token()
-                                # Any output rules out retrying the first request.
-                                # Only a nonblank reply confirms the fallback.
-                                if not yielded:
-                                    yielded = not retried or not text.isspace()
-                                yield text
-                        if cand.get("finishReason") == "MAX_TOKENS":
-                            self.timing.truncated = True
-                    usage = ev.get("usageMetadata")
+                async with aclosing(
+                    sse_json(
+                        url,
+                        headers=headers,
+                        payload=payload,
+                        timing=self.timing,
+                        base_url=self.base_url,
+                        model_spec=self.name,
+                    )
+                ) as stream:
+                    async for ev in stream:
+                        if "error" in ev:
+                            raise ProviderError(f"Gemini error: {stream_error_text(ev['error'])}")
+                        for cand in ev.get("candidates", []):
+                            for part in cand.get("content", {}).get("parts", []):
+                                text = part.get("text")
+                                if text and not part.get("thought"):
+                                    self.timing.mark_token()
+                                    # Any output rules out retrying the first request.
+                                    # Only a nonblank reply confirms the fallback.
+                                    if not yielded:
+                                        yielded = not retried or not text.isspace()
+                                    yield text
+                            if cand.get("finishReason") == "MAX_TOKENS":
+                                self.timing.truncated = True
+                        usage = ev.get("usageMetadata")
                     if usage:
                         self.timing.input_tokens = usage.get("promptTokenCount")
                         self.timing.output_tokens = usage.get("candidatesTokenCount")
