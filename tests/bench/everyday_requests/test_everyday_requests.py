@@ -228,3 +228,25 @@ def test_first_try_score():
     ten = sum(MEASURED[c.id] for c in CASES)
     print(f"\neveryday requests, first try with a stub model: {ten}/10; still page: {MEASURED[STILL_PAGE.id]}")
     assert ten == sum(RECORDED[c.id] for c in CASES)
+
+
+def test_safari_and_mail_rejects_extra_apps_and_folders():
+    from everyday_cases import safari_and_mail
+
+    done = Outcome(state="done", errors=(), model_turns=1)
+
+    for order in (["Safari", "Mail"], ["Mail", "Safari"]):
+        m = FakeMac(front="Finder")
+        for app in order:
+            m.run(f'open "{app}"')
+        assert safari_and_mail(m, done) is None
+
+    extra_app = FakeMac(front="Finder")
+    for cmd in ('open "Safari"', 'open "Notes"', 'open "Mail"'):
+        extra_app.run(cmd)
+    assert safari_and_mail(extra_app, done) == "opened extra apps: ['Notes']"
+
+    extra_folder = FakeMac(front="Finder")
+    for cmd in ('open "Safari"', 'open "Mail"', 'open "Downloads"'):
+        extra_folder.run(cmd)
+    assert safari_and_mail(extra_folder, done) == "opened folder 'Downloads'"

@@ -86,9 +86,12 @@ def calculator_sum(m: FakeMac, o: Outcome) -> str | None:
 
 
 def safari_and_mail(m: FakeMac, o: Outcome) -> str | None:
+    extra_apps = [app for app in m.opens if app not in ("Safari", "Mail")]
     return _first(
         None if m.opens.count("Safari") == 1 else f"opened Safari {m.opens.count('Safari')} times",
         None if m.opens.count("Mail") == 1 else f"opened Mail {m.opens.count('Mail')} times",
+        None if not extra_apps else f"opened extra apps: {extra_apps}",
+        None if m.finder_window is None else f"opened folder {m.finder_window!r}",
         _done(o),
     )
 
