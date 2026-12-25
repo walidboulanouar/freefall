@@ -253,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn unexpected_quit_fails_safe_and_next_monitor_starts_clean() {
+    fn unexpected_quit_fails_safe() {
         if !desktop_tests_enabled() {
             return;
         }
@@ -283,8 +283,14 @@ mod tests {
             u64::MAX,
             "unexpected WM_QUIT must stop drive typing via user_input_count"
         );
-        drop(monitor);
+    }
 
+    #[test]
+    fn fresh_monitor_does_not_inherit_an_undrained_loss() {
+        if !desktop_tests_enabled() {
+            return;
+        }
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Even an undrained lost monitor must not poison the next one.
         let undrained = Monitor::start().unwrap();
         // SAFETY: posts WM_QUIT to our own live hook thread.
