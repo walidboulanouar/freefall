@@ -1396,7 +1396,7 @@ final class AppState: ObservableObject {
                 endLive(notify: true)
                 overlay.model.showError(Self.liveMicStopped)
             } else {
-                stopListening()
+                abortListening()
                 overlay.model.showError(Self.talkMicStopped)
             }
             return
@@ -1480,6 +1480,7 @@ final class AppState: ObservableObject {
             overlay.model.set(state: .listening)
         } catch {
             endAudioCapture()
+            session?.cancelTalk()
             overlay.model.showError("Microphone unavailable")
         }
     }
@@ -1491,6 +1492,18 @@ final class AppState: ObservableObject {
         listening = false
         session?.endAudio()
         overlay.model.set(state: .thinking)
+    }
+
+    /// Ends push to talk after a microphone stall without asking the brain to
+    /// transcribe an empty or truncated recording. Disarming callbacks before
+    /// `mic.stop()` also drops any buffered tail flushed on stop.
+    private func abortListening() {
+        guard listening, !live else { return }
+        endAudioCapture()
+        mic.stop()
+        listening = false
+        session?.cancelTalk()
+        overlay.model.setMicLevel(0)
     }
 
     // MARK: - Companion: microphone, answer, memory
