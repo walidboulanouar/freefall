@@ -17,8 +17,12 @@ THIS_COMPUTER = "this Mac" if sys.platform == "darwin" else "this computer"
 
 
 def local_platform() -> str:
-    """The brain's own OS: Windows when it runs there, else macOS."""
-    return "windows" if sys.platform == "win32" else "macos"
+    """The brain's own OS: win32 is windows, darwin is macos, else linux."""
+    if sys.platform == "win32":
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
 
 
 def resolve_platform(platform: str | None) -> str:
