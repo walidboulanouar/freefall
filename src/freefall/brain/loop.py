@@ -2975,7 +2975,7 @@ class Brain:
         if self._last_guarded_action is None:
             return False
         previous, changes, turn = self._last_guarded_action
-        if changes != getattr(self.ring, "changes", None) or turn == self._turn_no:
+        if changes != getattr(self.ring, "changes", None):
             return False
         if previous.verb in {"click", "double"} and cmd.verb in {"click", "double"}:
             # The planner can pick a slightly different pixel on a pending button.
@@ -2984,11 +2984,16 @@ class Brain:
             duplicate = previous.as_written == cmd.as_written
         if not duplicate:
             return False
-        # Newer main already guards repeated typing across turns (two attempts
-        # then skip). Here, withhold a repeated write only when the plan would
-        # go on to act after it; a lone retype or a `done` check stays with the
-        # repeat guard.
-        if cmd.verb in {"type", "el_type"}:
+        # Newer main already guards repeated typing: a same-turn run is capped
+        # by the same-line limit, and across turns the repeat guard allows two
+        # attempts before skipping. Here, withhold a repeated write across
+        # turns only when the plan would go on to act after it; a lone retype
+        # or a `done` check stays with the repeat guard. Non-typing duplicates
+        # are guarded in the same turn too, so two `press cmd+n` lines or two
+        # observe-mode clicks in one reply cannot both post.
+        if cmd.verb in {"type", "el_type"} or previous.verb in {"type", "el_type"}:
+            if turn == self._turn_no:
+                return False
             after = self._lines_after() if self._lines_after else None
             if not after or not any(getattr(p, "verb", None) != "done" for p in after):
                 return False

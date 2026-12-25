@@ -567,6 +567,30 @@ def test_new_item_is_not_posted_twice_on_slow_window():
     assert "already acknowledged" in provider.calls[2]["messages"][1].content
 
 
+def test_two_identical_actions_in_one_reply_only_post_once():
+    for action in ("press cmd+n", "press cmd+t"):
+        brain, provider, backend, _ = _live(
+            [action + "\n" + action + "\n", 'say "Is a sheet open?"\n'],
+            early_done_threshold=None,
+        )
+        result = asyncio.run(brain.run("create a document"))
+        assert result.status == "asked", (action, result)
+        assert "already acknowledged" in provider.calls[1]["messages"][1].content
+        assert sum(bool(t.extra.get("repeat_skipped")) for t in result.timings) == 1, result.timings
+
+
+def test_two_observe_clicks_in_one_reply_only_post_once():
+    brain, provider, backend, _ = _live(
+        ["click 42 51\nclick 42 52\n", 'say "Is a sheet open?"\n'],
+        observe_steps=True,
+        early_done_threshold=None,
+    )
+    result = asyncio.run(brain.run("create a document"))
+    assert result.status == "asked"
+    assert _clicks(backend) == 1
+    assert "click 42 51" in provider.calls[1]["messages"][1].content
+
+
 def test_observe_new_layout_before_using_next_coordinates():
     brain, provider, backend, _ = _live(
         ['click 150 150\nclick 700 700\ndone "premature"\n', "click 200 200\n", 'done "opened"\n'],
