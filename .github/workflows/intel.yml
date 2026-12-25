@@ -85,11 +85,13 @@ jobs:
           # --no-deps: the dev extra lists all it needs, and the rest is installed.
           .venv/bin/python -c 'import tomllib; print(*tomllib.load(open("pyproject.toml", "rb"))["project"]["optional-dependencies"]["dev"], sep="\n")' > "$RUNNER_TEMP/dev.txt"
           .venv/bin/python -m pip install --disable-pip-version-check --no-deps -r "$RUNNER_TEMP/dev.txt"
-          # Without the sweep of the deny patterns: it allows 10 ms per search, a limit
-          # set on an M-series Mac, and this machine needs up to 16. The patterns do not
-          # depend on the chip, and ci.yml runs the sweep.
+          # Without two time limits that this machine is too slow for. The first test allows
+          # 10 ms per search (set on an M-series Mac) and needs up to 16 here, the second
+          # allows 1 s and needs up to 1.2. What they measure does not depend on the chip,
+          # and ci.yml runs both.
           .venv/bin/python -m pytest -p no:cacheprovider \
-            --deselect tests/test_gate_backtracking.py::test_every_deny_pattern_stays_linear_on_adversarial_repeats
+            --deselect tests/test_gate_backtracking.py::test_every_deny_pattern_stays_linear_on_adversarial_repeats \
+            --deselect tests/test_share_personal_data_asks.py::test_long_inputs_stay_fast
 
   swift:
     name: intel-swift
