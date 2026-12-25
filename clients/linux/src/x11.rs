@@ -20,9 +20,11 @@ use x11rb::protocol::Event;
 use x11rb::protocol::composite::{self, ConnectionExt as _};
 use x11rb::protocol::damage::{self, ConnectionExt as _};
 use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    self, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageFormat, ImageOrder, MapState, Window,
+    self, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, GetPropertyReply, ImageFormat,
+    ImageOrder, MapState, Window, WindowClass,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -40,6 +42,13 @@ fn e<E: std::fmt::Display>(err: E) -> String {
     format!("x11: {err}")
 }
 
+fn reported_pid(property: &GetPropertyReply) -> Option<u32> {
+    if property.type_ != u32::from(AtomEnum::CARDINAL) || property.value_len != 1 || property.bytes_after != 0 {
+        return None;
+    }
+    property.value32()?.next().filter(|&pid| pid != 0)
+}
+
 struct Atoms {
     client_list_stacking: u32,
     client_list: u32,
@@ -54,6 +63,7 @@ pub struct X11 {
     screen: usize,
     root: Window,
     atoms: Atoms,
+    has_xres: bool,
 }
 
 impl X11 {
@@ -70,21 +80,51 @@ impl X11 {
             wm_state: atom(b"_NET_WM_STATE")?,
             wm_state_hidden: atom(b"_NET_WM_STATE_HIDDEN")?,
         };
+        // Full-screen capture and input also use X11 and need no window owners.
+        let has_xres = conn
+            .res_query_version(1, 2)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|v| (v.server_major, v.server_minor) >= (1, 2));
         Ok(X11 {
             conn,
             screen,
             root,
             atoms,
+            has_xres,
         })
     }
 
-    fn prop32(&self, w: Window, prop: u32, kind: impl Into<u32>, max: u32) -> Vec<u32> {
-        self.conn
-            .get_property(false, w, prop, kind.into(), 0, max)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .and_then(|r| r.value32().map(|v| v.collect()))
-            .unwrap_or_default()
+    // The application writes _NET_WM_PID. Ask the server for the owner of
+    // the client XID (the frame may belong to the window manager).
+    fn verified_pid(&self, id: Window) -> Option<u32> {
+        let property = self
+            .conn
+            .get_property(false, id, self.atoms.wm_pid, AtomEnum::CARDINAL, 0, 1)
+            .ok()?;
+        let mask = ClientIdMask::LOCAL_CLIENT_PID;
+        let client = self
+            .conn
+            .res_query_client_ids(&[ClientIdSpec { client: id, mask }])
+            .ok()?;
+        let pid = reported_pid(&property.reply().ok()?)?;
+        let ids = client.reply().ok()?.ids;
+        ids.iter()
+            .any(|v| v.spec.mask == mask && v.value == [pid])
+            .then_some(pid)
+    }
+
+    fn prop32(&self, w: Window, prop: u32, kind: AtomEnum, max: u32) -> Option<Vec<u32>> {
+        let reply = self
+            .conn
+            .get_property(false, w, prop, kind, 0, max)
+            .ok()?
+            .reply()
+            .ok()?;
+        if reply.type_ != u32::from(kind) {
+            return None;
+        }
+        Some(reply.value32()?.collect())
     }
 
     /// Top-level ancestor (child of the root) of `w`.
@@ -99,8 +139,11 @@ impl X11 {
         None
     }
 
-    fn describe(&self, id: Window) -> Option<X11Window> {
+    fn describe(&self, id: Window, pid: Option<u32>) -> Option<X11Window> {
         let attrs = self.conn.get_window_attributes(id).ok()?.reply().ok()?;
+        if attrs.class != WindowClass::INPUT_OUTPUT {
+            return None;
+        }
         let geo = self.conn.get_geometry(id).ok()?.reply().ok()?;
         let at = self
             .conn
@@ -108,6 +151,9 @@ impl X11 {
             .ok()?
             .reply()
             .ok()?;
+        if !at.same_screen {
+            return None;
+        }
         let frame = self.frame_of(id)?;
         let offset = if frame == id {
             [0, 0]
@@ -115,13 +161,9 @@ impl X11 {
             let o = self.conn.translate_coordinates(id, frame, 0, 0).ok()?.reply().ok()?;
             [o.dst_x as i32, o.dst_y as i32]
         };
-        let pid = self
-            .prop32(id, self.atoms.wm_pid, AtomEnum::CARDINAL, 1)
-            .first()
-            .copied();
         let hidden = self
             .prop32(id, self.atoms.wm_state, AtomEnum::ATOM, 64)
-            .contains(&self.atoms.wm_state_hidden);
+            .is_some_and(|states| states.contains(&self.atoms.wm_state_hidden));
         Some(X11Window {
             id,
             frame,
@@ -133,16 +175,27 @@ impl X11 {
         })
     }
 
+    /// Only clients with a local pid confirmed by XRes 1.2 can be targets.
+    pub fn list(&self) -> Vec<X11Window> {
+        if !self.has_xres {
+            return Vec::new();
+        }
+        self.window_ids()
+            .filter_map(|id| self.describe(id, Some(self.verified_pid(id)?)))
+            .collect()
+    }
+
     /// Managed windows bottom to top (`_NET_CLIENT_LIST_STACKING`, else
     /// `_NET_CLIENT_LIST`), plus override-redirect top-levels (menus,
-    /// tooltips) that carry a pid. Without a window manager: the root's
-    /// mapped children that carry a pid.
-    pub fn list(&self) -> Vec<X11Window> {
-        let mut ids = self.prop32(self.root, self.atoms.client_list_stacking, AtomEnum::WINDOW, 4096);
-        if ids.is_empty() {
-            ids = self.prop32(self.root, self.atoms.client_list, AtomEnum::WINDOW, 4096);
-        }
-        let managed = !ids.is_empty();
+    /// tooltips). Without a window manager: the root's children.
+    fn window_ids(&self) -> impl Iterator<Item = Window> {
+        // A window manager can publish an empty list. Only a missing list
+        // warrants falling back to the root's ordinary children.
+        let listed = self
+            .prop32(self.root, self.atoms.client_list_stacking, AtomEnum::WINDOW, 4096)
+            .or_else(|| self.prop32(self.root, self.atoms.client_list, AtomEnum::WINDOW, 4096));
+        let managed = listed.is_some();
+        let mut ids = listed.unwrap_or_default();
         let children = self
             .conn
             .query_tree(self.root)
@@ -169,10 +222,7 @@ impl X11 {
                 seen.insert(c);
             }
         }
-        ids.into_iter()
-            .filter_map(|id| self.describe(id))
-            .filter(|w| w.pid.is_some())
-            .collect()
+        ids.into_iter().filter(|&id| id != x11rb::NONE && id != self.root)
     }
 
     /// Monitors from RandR, primary first; the whole screen without RandR.
@@ -330,6 +380,7 @@ impl X11 {
     pub fn password_manager_windows(&self) -> Vec<[f64; 4]> {
         let managed: HashSet<Window> = self
             .prop32(self.root, self.atoms.client_list_stacking, AtomEnum::WINDOW, 4096)
+            .unwrap_or_default()
             .into_iter()
             .collect();
         let covers = |w: &X11Window| {
@@ -341,7 +392,18 @@ impl X11 {
                 .map(|g| g.depth);
             (managed.is_empty() || managed.contains(&w.id)) && depth.is_some_and(|d| d < 32)
         };
-        windows::password_manager_rects(&self.list(), &|w| self.app_names(w), &|id| self.title(id), &covers)
+        // A reported pid is a hint for masking, never proof of ownership.
+        // Redact even when XRes is unavailable or rejects a client's pid.
+        let windows: Vec<_> = self
+            .window_ids()
+            .filter_map(|id| {
+                let pid = self
+                    .prop32(id, self.atoms.wm_pid, AtomEnum::CARDINAL, 1)
+                    .and_then(|pids| pids.first().copied());
+                self.describe(id, pid)
+            })
+            .collect();
+        windows::password_manager_rects(&windows, &|w| self.app_names(w), &|id| self.title(id), &covers)
     }
 }
 
@@ -362,6 +424,9 @@ pub struct X11Capture {
 
 impl X11Capture {
     pub fn new(x: X11, target: Option<TargetBinding>) -> Result<X11Capture, String> {
+        if target.is_some() && !x.has_xres {
+            return Err("Private mode needs XRes 1.2 to verify window owners".into());
+        }
         let has = |name: &'static str| x.conn.extension_information(name).ok().flatten().is_some();
         let private_ok = has(composite::X11_EXTENSION_NAME)
             && has(damage::X11_EXTENSION_NAME)
@@ -860,4 +925,32 @@ pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
         })
         .map_err(|err| format!("monitor thread: {err}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pid_requires_one_complete_cardinal() {
+        let mut p = GetPropertyReply {
+            type_: AtomEnum::CARDINAL.into(),
+            format: 32,
+            value_len: 1,
+            value: 42u32.to_ne_bytes().to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(reported_pid(&p), Some(42));
+        p.bytes_after = 4;
+        assert_eq!(reported_pid(&p), None);
+        p.bytes_after = 0;
+        p.format = 8;
+        assert_eq!(reported_pid(&p), None);
+        p.format = 32;
+        p.type_ = AtomEnum::WINDOW.into();
+        assert_eq!(reported_pid(&p), None);
+        p.type_ = AtomEnum::CARDINAL.into();
+        p.value = 0u32.to_ne_bytes().to_vec();
+        assert_eq!(reported_pid(&p), None);
+    }
 }
