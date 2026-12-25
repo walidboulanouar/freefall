@@ -191,7 +191,7 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 /// The question on stderr, the answer from stdin; None when stdin is not a
 /// terminal (a menu entry, a pipe) or at end of input. The line is read on a
 /// thread of its own so `idle` keeps running while the user reads.
-fn ask_terminal(question: &str, idle: &mut dyn FnMut()) -> Option<String> {
+pub fn ask_terminal(question: &str, idle: &mut dyn FnMut()) -> Option<String> {
     if !std::io::stdin().is_terminal() {
         return None;
     }
