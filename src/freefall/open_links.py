@@ -23,6 +23,9 @@ _DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", 
 REFUSED = "open_scheme_refused: use an HTTP or HTTPS link or a mailto draft"
 PATH_REFUSED = "open_path_refused: open a folder on this computer, not a program, a network share or a device"
 INVALID = "open_invalid_url: check the address and encode spaces as %20"
+# Real TLDs that are first of all common file extensions. A bare name ending in
+# one is a file for the client to resolve; an explicit https:// link still opens.
+FILE_TLDS = (".zip", ".mov")
 
 
 def instant_link(name: str) -> str | None:
@@ -37,6 +40,9 @@ def instant_link(name: str) -> str | None:
     # Preserve bundle identifiers and common local names such as Notes.app.
     local = domain.lower().startswith(("com.", "org.", "net.", "io.")) and domain.count(".") >= 2
     local |= domain.lower().endswith((".app", ".exe", ".txt", ".md", ".pdf", ".docx", ".xlsx"))
+    # .zip and .mov are real TLDs, but "invoice.zip" or "clip.mov" said or
+    # typed after open is a file, never a website anyone can register.
+    local |= domain.lower().endswith(FILE_TLDS)
     real = domain.rpartition(".")[2].lower() in TLDS
     if not local and real and _DOMAIN.fullmatch(domain) and (not port or port.isdecimal()):
         return "https://" + name
