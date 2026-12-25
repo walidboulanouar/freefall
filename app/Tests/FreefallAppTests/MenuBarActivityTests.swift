@@ -75,3 +75,27 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
     state.live = false
     #expect(!state.showsMenuBarTitle)
 }
+
+@MainActor
+@Test func taskBeforeThinkingLabelRestoresTheSharingTitle() throws {
+    let suite = "ai.freefall.tests.menu-bar.\(UUID().uuidString)"
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    store.set(true, forKey: "iconOnlyWhenIdle")
+    store.set("OpenAI", forKey: "provider")
+    store.set("screen", forKey: "captureMode")
+    let state = AppState(store: store)
+    state.status = .connected
+    state.label = .listening
+    state.brainSession = "current"
+    state.tasks = [TaskRecord(id: "1", run: "old/1", title: "Old", state: "active", started: Date(), mode: "background")]
+    #expect(!state.menuBarActivity.isActive)
+    state.tasks.append(TaskRecord(id: "2", run: "current/2", title: "New", state: "queued", started: Date(), mode: "background"))
+    #expect(!state.menuBarActivity.isActive)
+    state.tasks[1].state = "active"
+    #expect(state.menuBarActivity.isActive)
+    #expect(state.menuBarTitle.hasPrefix("Screen → OpenAI"))
+    state.tasks[1].state = "done"
+    #expect(!state.menuBarActivity.isActive)
+    #expect(!state.menuBarTitle.contains("→"))
+}
