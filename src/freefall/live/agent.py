@@ -26,11 +26,19 @@ from typing import Any
 from PIL import Image, ImageChops
 
 from .. import draw
-from ..audio.utterance import is_stop
+from ..audio.utterance import clean_transcript, is_stop
 from ..commands import MAX_ACT_LINES, POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
+from .confirm import (
+    CONFIRM_PROMPT_REPLY,
+    CONFIRM_SETTLE_S,
+    CONFIRM_STALE_WINDOW_S,
+    TTS_ECHO_GUARD_S,
+    classify_confirm_reply,
+    is_hard_stop,
+)
 from .resolve import Found, Resolver
 
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {
@@ -59,7 +67,8 @@ Tools:
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
-If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
+If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word.
+Freefall asks for confirmation before quitting an app or closing a window or tab; while a confirmation prompt is showing, keep spoken replies brief and avoid trigger words like confirm, cancel, yes, or no."""
 
 # The shared act batch cap (src/freefall/commands.py): the brain refuses a bigger
 # batch too, so the number lives in one place.
@@ -339,6 +348,10 @@ class LiveAgent:
         # cancel no tool calls: the agent does both when the user talks.
         self.duplex = getattr(backend, "full_duplex", False) is True
         self.playing_until = NOT_PLAYING  # session clock: estimated end of the voice sent
+        self._tts_safe_after = NOT_PLAYING  # session clock: TTS end + echo guard tail
+        self._utterance_start_t: float | None = None
+        self._utterance_tts_overlap = False
+        self._utterance_confirm_id: str | None = None
         self._barged: set[str] = set()  # call ids cancelled by a barge-in
         # Set by a spoken "stop" until the user speaks again: the agent's
         # voice is dropped and its tool calls (duplex ones come late) refused.
@@ -547,6 +560,47 @@ class LiveAgent:
                     self._cancelled_calls.add(cid_str)
                     task.cancel()
         elif ev.kind == "transcript_in":
+            if isinstance(ev.args, dict) and ev.args.get("confirm_handled"):
+                text = (self.user_text + ev.text) if not ev.final else ev.text
+                if ev.final:
+                    self._utterance_start_t = None
+                    self._utterance_tts_overlap = False
+                    self._utterance_confirm_id = None
+                self.user_text = "" if ev.final else text
+                self.trace.append({"t": round(s.clock.now(), 3), "user": text[-200:], "confirm_handled": True})
+                await s.emit("live.transcript", role="user", text=text[-400:], final=ev.final)
+                return
+            if ev.final:
+                started_at = self._utterance_start_t
+                overlapped_tts = self._utterance_tts_overlap
+                confirm_id_at_start = self._utterance_confirm_id
+                self._utterance_start_t = None
+                self._utterance_tts_overlap = False
+                self._utterance_confirm_id = None
+                pending = self._active_confirm()
+                if pending is not None:
+                    await self._handle_confirm_transcript(
+                        ev.text,
+                        pending,
+                        started_at=started_at,
+                        overlapped_tts=overlapped_tts,
+                    )
+                    return
+                if classify_confirm_reply(ev.text) is not None and not is_hard_stop(ev.text):
+                    last_end = getattr(s, "last_confirm_end_at", None)
+                    recent_close = last_end is not None and (s.clock.now() - last_end) <= CONFIRM_STALE_WINDOW_S
+                    if confirm_id_at_start is not None or recent_close:
+                        self.user_text = ""
+                        self.trace.append(
+                            {
+                                "t": round(s.clock.now(), 3),
+                                "user": ev.text[-200:],
+                                "confirm_voice": "prompt_already_closed",
+                            }
+                        )
+                        await s.emit("live.transcript", role="user", text=ev.text[-400:], final=True)
+                        await s.emit("live.transcript", role="agent", text="Prompt already closed.", final=True)
+                        return
             text = (self.user_text + ev.text) if not ev.final else ev.text
             # A final transcript is the whole utterance, so the next partial
             # starts a new caption, even with no speech start in between.
@@ -566,8 +620,27 @@ class LiveAgent:
             if self.speak and not self.heard_stop:
                 now = s.clock.now()
                 self.playing_until = max(now, self.playing_until) + len(ev.audio) / 2 / OUT_RATE
+                self._tts_safe_after = self.playing_until + TTS_ECHO_GUARD_S
                 await s.emit_media(3, ev.audio)
         elif ev.kind == "activity":
+            pending = self._active_confirm()
+            if ev.active:
+                now = s.clock.now()
+                lead_s = max(0.0, float(getattr(self.backend, "vad_start_ms", 0) or 0) / 1000.0)
+                start_t = now - lead_s
+                self._utterance_start_t = start_t
+                self._utterance_tts_overlap = start_t < self._tts_safe_after
+                self._utterance_confirm_id = pending.confirm_id if pending is not None else None
+            if pending is not None:
+                # Suppressing live.activity avoids cancelling tool_act waiting on
+                # confirm.request and keeps clients from dismissing ConfirmPill.
+                self.metrics.speech_events.append((s.clock.now(), ev.active))
+                self.trace.append(
+                    {"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end", "confirm_hold": True}
+                )
+                if ev.active:
+                    self.user_text = ""
+                return
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
@@ -578,8 +651,11 @@ class LiveAgent:
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.
+            was_playing = self.playing_until != NOT_PLAYING
             self.agent_text = ""
             self.playing_until = NOT_PLAYING
+            if was_playing:
+                self._note_audio_flushed()
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
@@ -592,12 +668,92 @@ class LiveAgent:
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
 
+    def _active_confirm(self):
+        return getattr(self.s, "active_confirm", None)
+
+    def _note_audio_flushed(self) -> None:
+        """Cap the echo guard to one reverb tail when queued TTS is discarded."""
+        self._tts_safe_after = min(self._tts_safe_after, self.s.clock.now() + TTS_ECHO_GUARD_S)
+
+    async def _handle_confirm_transcript(
+        self,
+        text: str,
+        pending,
+        *,
+        started_at: float | None,
+        overlapped_tts: bool,
+    ) -> None:
+        if not clean_transcript(text):
+            return
+        s = self.s
+        now = s.clock.now()
+        decision = classify_confirm_reply(text)
+        # Final transcript ends the utterance, so the next partial starts fresh
+        # even if no speech-start event arrives in between.
+        self.user_text = ""
+        if decision is True:
+            if started_at is None or started_at < pending.shown_at + CONFIRM_SETTLE_S:
+                self.trace.append({"t": round(now, 3), "user": text[-200:], "confirm_voice": "too_soon"})
+                await s.emit("live.transcript", role="user", text=text[-400:], final=True)
+                await s.emit("live.transcript", role="agent", text="Wait a moment, then answer.", final=True)
+                return
+            if overlapped_tts or started_at < self._tts_safe_after or now < self._tts_safe_after:
+                self.trace.append({"t": round(now, 3), "user": text[-200:], "confirm_voice": "tts_echo_guard"})
+                await s.emit("live.transcript", role="user", text=text[-400:], final=True)
+                await s.emit(
+                    "live.transcript", role="agent", text="Wait until speaking stops, then answer.", final=True
+                )
+                return
+            resolved = s.resolve_confirm(pending.confirm_id, True, source="voice")
+            self.trace.append(
+                {"t": round(now, 3), "user": text[-200:], "confirm_voice": "approved" if resolved else "closed"}
+            )
+            await s.emit("live.transcript", role="user", text=text[-400:], final=True)
+            await s.emit(
+                "live.transcript", role="agent", text="Confirmed." if resolved else "Prompt already closed.", final=True
+            )
+            return
+
+        if decision is False:
+            # Check hard stop before started_at < pending.shown_at so "stop"
+            # always declines and pauses Live even at the start of a prompt.
+            stop_all = is_hard_stop(text)
+            if not stop_all and (started_at is None or started_at < pending.shown_at):
+                self.trace.append({"t": round(now, 3), "user": text[-200:], "confirm_voice": "decline_before_prompt"})
+                await s.emit("live.transcript", role="user", text=text[-400:], final=True)
+                return
+            resolved = s.resolve_confirm(pending.confirm_id, False, source="voice")
+            self.trace.append(
+                {
+                    "t": round(now, 3),
+                    "user": text[-200:],
+                    "confirm_voice": "stop" if stop_all else ("declined" if resolved else "closed"),
+                }
+            )
+            await s.emit("live.transcript", role="user", text=text[-400:], final=True)
+            if stop_all:
+                await self._spoken_stop()
+            else:
+                await s.emit(
+                    "live.transcript",
+                    role="agent",
+                    text="Cancelled." if resolved else "Prompt already closed.",
+                    final=True,
+                )
+            return
+
+        self.trace.append({"t": round(now, 3), "user": text[-200:], "confirm_voice": "unrecognized"})
+        await s.emit("live.transcript", role="user", text=text[-400:], final=True)
+        await s.emit("live.transcript", role="agent", text=CONFIRM_PROMPT_REPLY, final=True)
+
     async def _barge_in(self) -> None:
         """The user started talking on a full-duplex backend, which sends no
         `interrupted` and cancels nothing itself: tool calls still running
         stop before their next line and answer that the user talked over
         them, and while the agent's voice is still playing the client is
         told to drop it (`interrupted`), as the server does on other models."""
+        if self._active_confirm() is not None:
+            return
         s = self.s
         for cid, task in list(self._tool_tasks.items()):
             if not task.done():
@@ -605,6 +761,7 @@ class LiveAgent:
                 task.cancel()
         if s.clock.now() < self.playing_until + PLAYBACK_SLACK_S:
             self.playing_until = NOT_PLAYING
+            self._note_audio_flushed()
             self.agent_text = ""
             self.metrics.interrupts += 1
             self.trace.append({"t": round(s.clock.now(), 3), "barge_in": True})
@@ -615,8 +772,11 @@ class LiveAgent:
         stop like Esc twice (tools, a delegated job), drop the agent's queued
         voice, and refuse its tool calls until the user speaks again."""
         s = self.s
+        was_playing = self.playing_until != NOT_PLAYING
         self.heard_stop = True
         self.playing_until = NOT_PLAYING
+        if was_playing:
+            self._note_audio_flushed()
         self.agent_text = ""
         self.trace.append({"t": round(s.clock.now(), 3), "spoken_stop": True})
         await s.emit("live.activity", who="agent", active=False, interrupted=True)

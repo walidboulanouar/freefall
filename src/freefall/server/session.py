@@ -26,6 +26,7 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
+from ..live.confirm import PendingConfirm
 from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
@@ -392,6 +393,8 @@ class Session:
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
+        self.active_confirm: PendingConfirm | None = None
+        self.last_confirm_end_at: float | None = None
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
@@ -548,6 +551,12 @@ class Session:
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
+        if kind == "confirm.request":
+            self.active_confirm = PendingConfirm(
+                confirm_id=key,
+                shown_at=self.clock.now(),
+                summary=str(data.get("summary") or ""),
+            )
         try:
             await self.emit(kind, **data)
             async with asyncio.timeout(timeout):
@@ -556,11 +565,31 @@ class Session:
             return None
         finally:
             self.pending.pop(key, None)
+            if kind == "confirm.request" and self.active_confirm is not None and self.active_confirm.confirm_id == key:
+                self.active_confirm = None
+                self.last_confirm_end_at = self.clock.now()
 
     def resolve(self, key, value):
         future = self.pending.get(key)
         if future and not future.done():
+            if self.active_confirm is not None and self.active_confirm.confirm_id == key:
+                self.active_confirm = None
+                self.last_confirm_end_at = self.clock.now()
             future.set_result(value)
+
+    def resolve_confirm(self, confirm_id: str, approved: bool, source: str = "voice") -> bool:
+        """Resolve the active ``confirm.request`` once, recording its end time."""
+        cur = self.active_confirm
+        if cur is None or cur.confirm_id != confirm_id:
+            return False
+        future = self.pending.get(confirm_id)
+        if future is None or future.done():
+            return False
+        self.active_confirm = None
+        self.last_confirm_end_at = self.clock.now()
+        future.set_result(approved is True)
+        log(f"confirm.resolved id={confirm_id[:8]} approved={approved is True} source={source}")
+        return True
 
     def validate_mode(self, mode):
         if mode not in MODES or mode not in self.modes:

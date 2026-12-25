@@ -11,6 +11,10 @@
                                -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+z
                                   (ctrl+f, alt+left, alt+right, ctrl+r, ctrl+t, ctrl+z off macOS)
                                   all but undo only in a known browser (is_browser)
+    close|shut [this|the|current] window|tab
+                               -> press cmd+w  (control+w off macOS; always confirms)
+    quit [this|the|current] app|application
+                               -> press cmd+q  (alt+f4 off macOS; always confirms)
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
@@ -144,6 +148,26 @@ def is_browser(app: str | None) -> bool:
     return name in _BROWSER_NAMES or bool(_BROWSER_FAMILY.match(name))
 
 
+_CLOSE_WINDOW_RE = re.compile(r"^(?:close|shut)\s+(?:(?:the\s+current|this|the|current)\s+)?(?:window|tab)$", re.I)
+_QUIT_THIS_APP_RE = re.compile(r"^quit\s+(?:(?:the\s+current|this|the|current)\s+)?app(?:lication)?$", re.I)
+
+
+def _close_quit_keys(text: str, platform: str | None) -> tuple[str, ...] | None:
+    """Match unambiguous close/quit commands without stripping parenthetical text.
+
+    Returned chords still go through ``SafetyGate.CLOSE_COMBOS`` /
+    ``WINDOWS_CLOSE_COMBOS`` so confirmation is never bypassed.
+    """
+    if not text or text.endswith("?"):
+        return None
+    mac = resolve_platform(platform) == "macos"
+    if _CLOSE_WINDOW_RE.match(text):
+        return ("cmd", "w") if mac else ("control", "w")
+    if _QUIT_THIS_APP_RE.match(text):
+        return ("cmd", "q") if mac else ("alt", "f4")
+    return None
+
+
 def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
     mac = resolve_platform(platform) == "macos"
     if name == "back":
@@ -253,13 +277,17 @@ def match(
         # Dictation and some keyboards send decomposed accents ("atra" plus a
         # combining acute), which the phrases below never match. Normalise
         # only this copy: the text that gets typed must stay as it was sent.
-        m = _SHORTCUT.match(unicodedata.normalize("NFC", low).lstrip("¡¿").strip())
+        normalized = unicodedata.normalize("NFC", low).lstrip("¡¿").strip()
+        m = _SHORTCUT.match(normalized)
         if m and m.lastgroup:
             if m.lastgroup in BROWSER_ONLY and not is_browser(app):
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None
             return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+        if close_keys := _close_quit_keys(normalized, platform):
+            # Still goes through SafetyGate.CLOSE_COMBOS / WINDOWS_CLOSE_COMBOS.
+            return Intent("press", keys=close_keys)
 
     if verb == "type" and rest:
         q = _quoted(rest)
