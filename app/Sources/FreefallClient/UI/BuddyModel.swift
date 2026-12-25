@@ -105,6 +105,7 @@ public final class BuddyModel: ObservableObject {
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
     @Published public var visible = true
+    @Published public var taskOnly = false
     @Published public private(set) var burstStart: Double?
     @Published public private(set) var ripple: (point: CGPoint, time: Double)? {
         didSet {}
@@ -131,6 +132,17 @@ public final class BuddyModel: ObservableObject {
     }
 
     public static var now: Double { CACurrentMediaTime() }
+
+    /// Only the companion and its flight effects follow this preference.
+    /// The session already maps the resting "Listening" label to idle.
+    var showsPointerForState: Bool {
+        !taskOnly || state == .thinking || state == .working || state == .waiting
+    }
+
+    /// Keep microphone feedback, errors and pending confirmations visible.
+    var showsStatusForState: Bool {
+        showsPointerForState || state == .listening || state == .error || confirm != nil
+    }
 
     // MARK: - Commands from the session
 
