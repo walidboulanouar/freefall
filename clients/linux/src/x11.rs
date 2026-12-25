@@ -259,16 +259,7 @@ impl X11 {
     /// Keycodes whose first two columns hold `keysym`, with whether Shift is needed.
     fn keycodes_for(&self, keysym: u32) -> Result<Vec<(u8, bool)>, String> {
         let (min, per, syms) = self.keyboard_map()?;
-        let per = per.max(1) as usize;
-        let mut out = Vec::new();
-        for (i, chunk) in syms.chunks(per).enumerate() {
-            if chunk.first() == Some(&keysym) {
-                out.push((min + i as u8, false));
-            } else if chunk.get(1) == Some(&keysym) {
-                out.push((min + i as u8, true));
-            }
-        }
-        Ok(out)
+        Ok(keycodes_in(min, per, &syms, keysym))
     }
 
     /// The pointer position in root coordinates.
@@ -627,6 +618,29 @@ impl Capture for X11Capture {
 
 // ------------------------------------------------------------------ drive-mode input
 
+fn keycodes_in(min: u8, per: u8, syms: &[u32], keysym: u32) -> Vec<(u8, bool)> {
+    let per = per.max(1) as usize;
+    let mut out = Vec::new();
+    for (i, chunk) in syms.chunks(per).enumerate() {
+        if chunk.first() == Some(&keysym) {
+            out.push((min + i as u8, false));
+        } else if chunk.get(1) == Some(&keysym) {
+            out.push((min + i as u8, true));
+        }
+    }
+    out
+}
+
+/// Whether any keycode holding a modifier keysym in `modifiers` is down in
+/// `keys` (XQueryKeymap's bitset, one bit per keycode).
+fn modifier_held(min: u8, per: u8, syms: &[u32], keys: &[u8], modifiers: &[u32]) -> bool {
+    modifiers.iter().any(|&sym| {
+        keycodes_in(min, per, syms, sym)
+            .into_iter()
+            .any(|(code, _)| keys[(code / 8) as usize] & (1 << (code % 8)) != 0)
+    })
+}
+
 /// XTest input for drive mode only: it moves the user's pointer and goes to
 /// the focused window. Refuses while the user holds a modifier, tracks what
 /// the agent holds and lets go of it on a stop.
@@ -650,14 +664,9 @@ impl XTestInput {
     /// A modifier is down that the agent did not press.
     fn user_holds_modifier(&self) -> Result<bool, String> {
         let keys = self.x.conn.query_keymap().map_err(e)?.reply().map_err(e)?.keys;
-        for sym in input::user_modifiers(&self.held) {
-            for (code, _) in self.x.keycodes_for(sym)? {
-                if keys[(code / 8) as usize] & (1 << (code % 8)) != 0 {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
+        let (min, per, syms) = self.x.keyboard_map()?;
+        let modifiers = input::user_modifiers(&self.held);
+        Ok(modifier_held(min, per, &syms, &keys, &modifiers))
     }
 
     fn release_with(&mut self, events_for: fn(&Held) -> Vec<PlannedEvent>) -> Result<Vec<String>, String> {
@@ -860,4 +869,25 @@ pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
         })
         .map_err(|err| format!("monitor thread: {err}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn altgr_held_blocks_drive_input() {
+        let (min, per) = (8u8, 2u8);
+        let modifiers = input::user_modifiers(&Held::default());
+        for (name, sym) in [("ISO_Level3_Shift", 0xfe03), ("Mode_switch", 0xff7e)] {
+            let keycode = 108;
+            let mut syms = vec![0u32; per as usize * 101];
+            syms[(keycode - min) as usize * per as usize] = sym;
+            let mut keys = [0u8; 32];
+            keys[(keycode / 8) as usize] |= 1 << (keycode % 8);
+            assert!(modifier_held(min, per, &syms, &keys, &modifiers), "{name} held");
+            keys[(keycode / 8) as usize] &= !(1 << (keycode % 8));
+            assert!(!modifier_held(min, per, &syms, &keys, &modifiers), "{name} released");
+        }
+    }
 }
