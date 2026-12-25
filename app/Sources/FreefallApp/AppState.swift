@@ -41,9 +41,12 @@ struct TaskRecord: Identifiable, Codable, Equatable {
 struct PendingText: Equatable, ExpressibleByStringLiteral {
     var text: String
     var replay = false
-    init(text: String, replay: Bool = false) {
+    /// A hands-free sentence: sent as speech, with the pointer when it ended.
+    var heardAt: CGPoint?
+    init(text: String, replay: Bool = false, heardAt: CGPoint? = nil) {
         self.text = text
         self.replay = replay
+        self.heardAt = heardAt
     }
     init(stringLiteral value: String) { self.init(text: value) }
 }
@@ -355,6 +358,13 @@ final class AppState: ObservableObject {
     @Published var draft = ""
     @Published var listening = false
     @Published var live = false
+    /// Hands-free listening (popover): the mic stays open, speech becomes
+    /// text on this Mac, and a sentence that starts with "Freefall" is a
+    /// request. Off at every launch.
+    @Published var handsFree = false
+    let handsFreeListener = HandsFreeListener()
+    /// Push to talk borrowed the mic from hands-free; give it back after.
+    var resumeHandsFree = false
     @Published var liveDetail: String?
     /// Why the last Live start failed, from the brain's live.state; shown
     /// under the Live switch until Live is turned on again.
@@ -1035,6 +1045,10 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        s.events.userStopped = { [weak self, weak s] in
+            guard let self, let s, self.session === s, self.handsFree else { return }
+            self.setHandsFree(false)  // Esc twice and Stop stop listening too
+        }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
@@ -1070,7 +1084,9 @@ final class AppState: ObservableObject {
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
             let queued = self.pendingText
             self.pendingText.removeAll()
-            queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
+            for q in queued {
+                if let p = q.heardAt { self.session?.sendHeard(q.text, pointer: p) } else { self.session?.sendText(q.text, replay: q.replay) }
+            }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
@@ -1434,6 +1450,7 @@ final class AppState: ObservableObject {
             return
         }
         if listening { stopListening() }
+        if handsFree { setHandsFree(false) }  // Live owns the mic
         mic.deviceID = chosenMicrophone
         beginAudioCapture(requiresLive: true)
         do { try mic.start() } catch {
@@ -1470,6 +1487,12 @@ final class AppState: ObservableObject {
             return
         }
         if session == nil || status != .connected { connect() }
+        if handsFree {
+            // The talk keys take the mic for this one request.
+            handsFreeListener.stop()
+            mic.stop()
+            resumeHandsFree = true
+        }
         session?.resumeInput()
         mic.deviceID = chosenMicrophone
         session?.beginTalk()
@@ -1481,6 +1504,7 @@ final class AppState: ObservableObject {
         } catch {
             endAudioCapture()
             overlay.model.showError("Microphone unavailable")
+            resumeHandsFreeIfNeeded()
         }
     }
 
@@ -1491,6 +1515,88 @@ final class AppState: ObservableObject {
         listening = false
         session?.endAudio()
         overlay.model.set(state: .thinking)
+        resumeHandsFreeIfNeeded()
+    }
+
+    // MARK: - Hands-free
+
+    /// On: the mic stays open and Apple's recognizer turns speech into text
+    /// on this Mac; only "Freefall, ..." goes to the brain, as words. Needs
+    /// no key and works with any model.
+    func setHandsFree(_ on: Bool) {
+        if !on {
+            handsFree = false
+            resumeHandsFree = false
+            handsFreeListener.stop()
+            if !listening && !live { mic.stop() }
+            if overlay.model.state == .listening && !listening && !live { overlay.model.set(state: .idle) }
+            return
+        }
+        guard !handsFree else { return }
+        guard !live else { overlay.model.showError("Turn Live off first"); return }
+        guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
+        if let problem = checkReadiness(for: .spoken) {
+            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            return
+        }
+        if StreamingSpeech.undecided {
+            Task { @MainActor [weak self] in
+                if await AppleOnDeviceSpeech().authorize() { self?.setHandsFree(true) }
+            }
+            return
+        }
+        handsFree = true
+        if !listening { startHandsFree() }  // else when the talk keys let go
+    }
+
+    private func startHandsFree() {
+        let l = handsFreeListener
+        l.locale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
+        l.onRequest = { [weak self] text in
+            guard let self, self.handsFree else { return }
+            self.overlay.model.set(state: .thinking)
+            self.sendHeard(text, pointer: Displays.pointer)
+        }
+        l.onAddressed = { [weak self] on in
+            guard let self, !self.listening else { return }
+            if on { self.overlay.model.set(state: .listening) }
+            else if self.overlay.model.state == .listening { self.overlay.model.set(state: .idle) }
+        }
+        l.onFailure = { [weak self] problem in
+            guard let self else { return }
+            self.setHandsFree(false)
+            self.overlay.model.showError(problem.message ?? "Hands-free stopped")
+        }
+        if session == nil || status != .connected { connect() }
+        do { try l.start() } catch {
+            setHandsFree(false)
+            overlay.model.showError((error as? StreamingSpeech.Problem)?.message ?? "Speech recognition unavailable")
+            return
+        }
+        mic.deviceID = chosenMicrophone
+        mic.onLevel = nil
+        mic.onChunk = { [weak l] c in DispatchQueue.main.async { l?.append(c) } }
+        do { try mic.start() } catch {
+            setHandsFree(false)
+            overlay.model.showError("Microphone unavailable")
+        }
+    }
+
+    private func resumeHandsFreeIfNeeded() {
+        guard resumeHandsFree || handsFree else { return }
+        resumeHandsFree = false
+        if handsFree && !live && !listening { startHandsFree() }
+    }
+
+    /// A hands-free sentence goes to the brain as speech (a stop word stops),
+    /// with the pointer, once the brain is up.
+    func sendHeard(_ text: String, pointer: CGPoint) {
+        if let session, status == .connected, disclosureAccepted {
+            session.sendHeard(text, pointer: pointer)
+        } else {
+            pendingText.append(PendingText(text: text, heardAt: pointer))
+            if status != .connecting { connect() }
+        }
     }
 
     // MARK: - Companion: microphone, answer, memory

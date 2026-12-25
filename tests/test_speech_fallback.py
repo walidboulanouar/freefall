@@ -193,6 +193,20 @@ def test_a_spoken_transcript_from_the_app_starts_a_user_task_and_keeps_the_relea
     assert pointer == (40, 60)  # from input.audio.end, not cleared by the text
 
 
+def test_a_hands_free_sentence_carries_its_own_pointer():
+    # Hands-free has no talk-key release (no input.audio.end): the pointer
+    # when the sentence ended comes with the words, so a spoken "click" lands there.
+    data = {"text": "click", "spoken": True, "pointer": {"x": 600, "y": 400}}
+    started, stopped, events, pointer = _receive(data, pointer_before=(40, 60))
+    assert started == [("click", True)] and not stopped and not events
+    assert pointer == {"x": 600.0, "y": 400.0}
+
+
+def test_a_hands_free_stop_word_still_stops():
+    started, stopped, _, _ = _receive({"text": "stop", "spoken": True, "pointer": {"x": 1, "y": 2}})
+    assert stopped == [True] and not started
+
+
 @pytest.mark.parametrize("word", ["stop", "Stop.", "arrête"])
 def test_a_spoken_stop_word_from_the_app_stops_like_the_brains_own(word):
     started, stopped, _, _ = _receive({"text": word, "spoken": True})

@@ -110,6 +110,8 @@ public struct SessionEvents {
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     /// A point or ink line was shown on the overlay.
     public var guide: (GuideMark) -> Void = { _ in }
+    /// The user stopped everything: Esc twice, or Stop.
+    public var userStopped: () -> Void = {}
     public init() {}
 }
 
@@ -739,6 +741,14 @@ public final class ClientSession {
         }
         resumeInput()
         send(EventType.inputTextAppend, InputTextAppend(text: text, spoken: true))
+    }
+
+    /// A hands-free sentence, heard on this Mac: handled as speech (a stop
+    /// word stops), with the pointer when the sentence ended.
+    public func sendHeard(_ text: String, pointer p: CGPoint) {
+        resumeInput()
+        send(EventType.inputTextAppend, InputTextAppend(
+            text: text, spoken: true, pointer: ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())))
     }
 
     /// Push to talk pressed (not Live, which streams continuously).
@@ -1522,12 +1532,14 @@ public final class ClientSession {
             halt(nack: .escape)
             stopped = true
             overlay?.model.set(state: .paused, text: "Stopped")
+            events.userStopped()
         }
     }
 
     public func userStop() {
         stopped = true
         halt(nack: .escape)
+        events.userStopped()
     }
 
     /// Cancel pending work, release held input, tell the brain.
