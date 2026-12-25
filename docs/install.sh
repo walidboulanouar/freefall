@@ -3,7 +3,8 @@
 #
 #   curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
 #
-# macOS 14+: downloads Freefall-macOS.dmg from the latest release of
+# macOS 14+: downloads Freefall-macOS.dmg (Freefall-macOS-intel.dmg on an Intel
+# Mac, when the release has one) from the latest release of
 # https://github.com/walidboulanouar/freefall, checks it against SHA256SUMS from the same release, copies
 # Freefall.app to /Applications (or ~/Applications when /Applications is not
 # writable), clears the download quarantine flag on that app only, and opens it.
@@ -22,6 +23,7 @@ set -eu
 
 REPO='walidboulanouar/freefall'
 DMG_NAME=Freefall-macOS.dmg
+INTEL_DMG_NAME=Freefall-macOS-intel.dmg
 APPIMAGE_NAME=Freefall-linux-x86_64.AppImage
 MSI_NAME=Freefall-windows-x64.msi
 SUMS_NAME=SHA256SUMS
@@ -71,9 +73,14 @@ sha256_of() {
   fi
 }
 
+# listed <name>: the SHA-256 on the line for <name> in SHA256SUMS, if there is one.
+listed() {
+  awk -v n="$1" '{ f = $2; sub(/^\*/, "", f); if (f == n) { print tolower($1); exit } }' "$TMP/$SUMS_NAME"
+}
+
 # verify <file> <name>: the file's SHA-256 must equal the line for <name> in SHA256SUMS.
 verify() {
-  expected=$(awk -v n="$2" '{ f = $2; sub(/^\*/, "", f); if (f == n) { print tolower($1); exit } }' "$TMP/$SUMS_NAME")
+  expected=$(listed "$2")
   [ -n "$expected" ] || fail "$2 is not listed in $SUMS_NAME; nothing was installed"
   case "$expected" in
     *[!0-9a-f]*) fail "$SUMS_NAME has a malformed line for $2; nothing was installed" ;;
@@ -89,6 +96,9 @@ download_checked() {
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/freefall-install.XXXXXX")
   say "Downloading $1"
   fetch "$BASE/$SUMS_NAME" "$TMP/$SUMS_NAME"
+  if [ "$1" = "$INTEL_DMG_NAME" ] && [ -z "$(listed "$1")" ]; then
+    fail "this Mac has an Intel chip and this release has no app for it (no $1 in $SUMS_NAME); nothing was installed. The README has how to build one: https://github.com/$REPO#intel-mac"
+  fi
   fetch "$BASE/$1" "$TMP/$1"
   verify "$TMP/$1" "$1"
 }
@@ -98,6 +108,11 @@ install_macos() {
   major=${ver%%.*}
   [ "$major" -ge 14 ] 2>/dev/null || fail "Freefall needs macOS 14 or newer (this Mac has $ver)."
   command -v hdiutil >/dev/null 2>&1 || fail "hdiutil not found"
+  # The Mac's own chip: under Rosetta uname says x86_64 on Apple silicon too.
+  arch=${FREEFALL_ARCH:-$(uname -m)}
+  if [ "$arch" = x86_64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" != 1 ]; then
+    DMG_NAME=$INTEL_DMG_NAME
+  fi
 
   if [ -n "${FREEFALL_INSTALL_DIR:-}" ]; then
     DEST=$FREEFALL_INSTALL_DIR

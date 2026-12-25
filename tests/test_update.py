@@ -46,6 +46,16 @@ def gh(feed_dir):
         yield fake
 
 
+@pytest.fixture(params=["cryptography", "no cryptography"])
+def checker(request, monkeypatch):
+    """Runs a test with the package that checks signatures and, as on an Intel Mac, without it."""
+    if request.param == "cryptography":
+        pytest.importorskip("cryptography")
+    else:
+        for name in ("cryptography", "cryptography.exceptions"):
+            monkeypatch.setitem(sys.modules, name, None)  # importing it raises ImportError
+
+
 def feed(gh, keys) -> Feed:
     return Feed.loopback(gh.base, keys_file=keys)
 
@@ -55,6 +65,7 @@ def release(feed_dir, version, priv, **kw):
 
 
 # ---------------------------------------------------------------- choosing
+@pytest.mark.usefixtures("checker")
 def test_newer_release_found(gh, feed_dir, key):
     priv, keys = key
     release(feed_dir, "0.2.0", priv)
@@ -121,7 +132,24 @@ def test_no_build_for_platform(gh, feed_dir, key):
     assert out["status"] == "no_build"
 
 
+def test_each_mac_chip_is_offered_its_own_app(gh, feed_dir, key):
+    priv, keys = key
+    intel = DMG + b"for Intel"
+    write_release(feed_dir, "0.3.0", {"macos-arm64": DMG, "macos-x86_64": intel}, priv)
+    offered = {p: update.check("0.2.0", p, feed(gh, keys))["asset"] for p in ("macos-arm64", "macos-x86_64")}
+    assert offered["macos-arm64"]["name"] == "Freefall-macOS.dmg"
+    assert offered["macos-x86_64"]["name"] == "Freefall-macOS-intel.dmg"
+    assert offered["macos-x86_64"]["sha256"] == hashlib.sha256(intel).hexdigest()
+
+
+def test_an_intel_mac_is_never_offered_the_apple_silicon_app(gh, feed_dir, key):
+    priv, keys = key
+    release(feed_dir, "0.3.0", priv)
+    assert update.check("0.2.0", "macos-x86_64", feed(gh, keys))["status"] == "no_build"
+
+
 # --------------------------------------------------------------- signature
+@pytest.mark.usefixtures("checker")
 def test_invalid_signature_refused(gh, feed_dir, key):
     priv, keys = key
     release(feed_dir, "0.3.0", priv, signature=b"bm90IGEgc2lnbmF0dXJl\n")
@@ -129,6 +157,7 @@ def test_invalid_signature_refused(gh, feed_dir, key):
         update.check("0.2.0", "macos-arm64", feed(gh, keys))
 
 
+@pytest.mark.usefixtures("checker")
 def test_tampered_manifest_refused(gh, feed_dir, key):
     priv, keys = key
     d = release(feed_dir, "0.3.0", priv)
@@ -138,6 +167,7 @@ def test_tampered_manifest_refused(gh, feed_dir, key):
         update.check("0.2.0", "macos-arm64", feed(gh, keys))
 
 
+@pytest.mark.usefixtures("checker")
 def test_wrong_key_refused(gh, feed_dir, key, tmp_path):
     priv, _ = key
     _, other_pub = keygen()
@@ -148,6 +178,7 @@ def test_wrong_key_refused(gh, feed_dir, key, tmp_path):
         update.check("0.2.0", "macos-arm64", feed(gh, other))
 
 
+@pytest.mark.usefixtures("checker")
 def test_rotated_keys_any_listed_key_verifies(gh, feed_dir, tmp_path):
     old_priv, old_pub = keygen()
     _, new_pub = keygen()
@@ -351,7 +382,8 @@ def test_versions():
             update.parse_version(bad)
     assert update.tag_version("v0.10.0") > update.tag_version("v0.9.9")
     assert update.platform_id("Darwin", "arm64") == "macos-arm64"
-    assert update.platform_id("Darwin", "x86_64") == "darwin-x86_64"
+    assert update.platform_id("Darwin", "x86_64") == "macos-x86_64"
+    assert update.platform_id("Darwin", "ppc") == "darwin-ppc"
 
 
 # --------------------------------------------------------------------- CLI

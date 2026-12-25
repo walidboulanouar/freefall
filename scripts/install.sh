@@ -74,10 +74,21 @@ TARGET="$ROOT"
 if "$VENV/bin/python" -c 'import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 14) else 1)' 2>/dev/null; then
   TARGET="$ROOT[local-stt]"
 fi
-if [ -n "$UV" ]; then
-  "$UV" pip install --quiet --python "$VENV/bin/python" -e "$TARGET"
+pip_install() {
+  if [ -n "$UV" ]; then
+    "$UV" pip install --quiet --python "$VENV/bin/python" "$@"
+  else
+    "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check "$@"
+  fi
+}
+if [ "$("$VENV/bin/python" -c 'import platform; print(platform.machine())')" = x86_64 ]; then
+  # An Intel Mac goes without the cryptography package (pyproject.toml says why).
+  # One of our dependencies still asks for it and pip cannot be told to leave it
+  # out, so install exactly the hash lock, which has everything, and look up nothing.
+  pip_install --require-hashes --no-deps --only-binary :all: -r "$ROOT/scripts/brain-lock.txt"
+  pip_install --no-deps --no-build-isolation -e "$ROOT"
 else
-  "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -e "$TARGET"
+  pip_install -e "$TARGET"
 fi
 "$VENV/bin/python" -m freefall.cli --version >/dev/null || fail "the brain did not import; see the pip output above"
 echo "    brain installed (pinned dependencies)"

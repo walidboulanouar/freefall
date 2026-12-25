@@ -117,7 +117,7 @@ click==8.5.1 \
 coloredlogs==15.0.1 ; python_version >= '3.12' and python_version < '3.14' \
     --hash=sha256:612ee75c546f53e92e70049c9dbfcc18c935a2b9a53b66085ce9ef6a6e5c0934 \
     --hash=sha256:7c991aa71a4577af2f82600d8f8f3a89f936baeaf9b50a9c197da014e5bf16b0
-cryptography==51.0.1 \
+cryptography==51.0.1 ; sys_platform != 'darwin' or platform_machine != 'x86_64' \
     --hash=sha256:0555f595f0c11827b2560d7f426cb8e7f149647fea4c51c459145864aca46d4c \
     --hash=sha256:0cef2293d42372bff229bf460f4f54901f57bc5cfdd3ad22db5eae905e28fd1b \
     --hash=sha256:113c0b44fd338759c34f3abeb13e702f1eafba3208ab17657a837871ce6be955 \

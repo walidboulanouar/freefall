@@ -3,6 +3,8 @@
 #
 #   scripts/bundle.sh                  release build, ad-hoc signature
 #   FREEFALL_CONFIG=debug scripts/bundle.sh debug build (faster, smaller disk use)
+#   FREEFALL_ARCH=x86_64 scripts/bundle.sh for Intel Macs, on an Apple silicon Mac
+#                                      (default: the chip this shell runs as)
 #   FREEFALL_SIGN_ID="Developer ID Application: Name (TEAMID)" scripts/bundle.sh
 #                                      Developer ID signature with hardened runtime
 #                                      and a secure timestamp (ready to notarize)
@@ -98,11 +100,12 @@ sign() {
   if [ -n "$SIGN_KC" ]; then codesign --keychain "$SIGN_KC" "$@"; else codesign "$@"; fi
 }
 
+swift_build() { swift build -c "$CONFIG" ${FREEFALL_ARCH:+--arch "$FREEFALL_ARCH"} "$@"; }
 echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client)"
-swift build -c "$CONFIG" --product FreefallApp
-swift build -c "$CONFIG" --product FixtureApp
-swift build -c "$CONFIG" --product freefall-client
-BIN="$(swift build -c "$CONFIG" --show-bin-path)"
+swift_build --product FreefallApp
+swift_build --product FixtureApp
+swift_build --product freefall-client
+BIN="$(swift_build --show-bin-path)"
 
 make_app() {
   name="$1"; exe="$2"; plist="$3"; ents="$4"; icon="${5:-}"

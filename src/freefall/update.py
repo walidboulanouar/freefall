@@ -55,7 +55,7 @@ MAX_REDIRECTS = 5
 GITHUB_HOSTS = frozenset(
     {"github.com", "api.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 )
-PLATFORMS = ("macos-arm64", "windows-x64", "linux-x86_64")
+PLATFORMS = ("macos-arm64", "macos-x86_64", "windows-x64", "linux-x86_64")
 KEYS_FILE = Path(__file__).with_name("update_keys.json")
 
 # End to end tests only (app/scripts/e2e_update.sh): a fake GitHub on this
@@ -71,6 +71,7 @@ SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 TOP_KEYS = {"schema", "version", "tag", "published", "notes_url", "assets"}
 ASSET_KEYS = {
     "macos-arm64": {"name", "sha256", "size", "team_id"},
+    "macos-x86_64": {"name", "sha256", "size", "team_id"},
     "windows-x64": {"name", "sha256", "size", "publisher"},
     "linux-x86_64": {"name", "sha256", "size"},
 }
@@ -241,6 +242,8 @@ def platform_id(system: str | None = None, machine: str | None = None) -> str:
     machine = (machine or platform.machine()).lower()
     if system == "darwin" and machine in ("arm64", "aarch64"):
         return "macos-arm64"
+    if system == "darwin" and machine == "x86_64":
+        return "macos-x86_64"
     if system == "windows" and machine in ("amd64", "x86_64"):
         return "windows-x64"
     if system == "linux" and machine in ("x86_64", "amd64"):
@@ -276,10 +279,24 @@ def load_keys(path: Path | None = None) -> list[bytes]:
     return keys
 
 
-def verify_signature(manifest: bytes, signature_b64: bytes, keys: list[bytes]) -> None:
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+def _signed_by(key: bytes, signature: bytes, manifest: bytes) -> bool:
+    """Whether `key` signed `manifest`. The Intel Mac app has no `cryptography`
+    (pyproject.toml says why), so there ed25519.py does the same check."""
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    except ImportError:
+        from . import ed25519
 
+        return ed25519.verify(key, signature, manifest)
+    try:
+        Ed25519PublicKey.from_public_bytes(key).verify(signature, manifest)
+    except InvalidSignature:
+        return False
+    return True
+
+
+def verify_signature(manifest: bytes, signature_b64: bytes, keys: list[bytes]) -> None:
     if not keys:
         raise UpdateError("This build has no update key, so no update can be verified.")
     try:
@@ -288,13 +305,8 @@ def verify_signature(manifest: bytes, signature_b64: bytes, keys: list[bytes]) -
         raise UpdateError("The update's signature is not readable, so the update was refused.") from None
     if len(sig) != 64:
         raise UpdateError("The update's signature is not readable, so the update was refused.")
-    for key in keys:
-        try:
-            Ed25519PublicKey.from_public_bytes(key).verify(sig, manifest)
-            return
-        except InvalidSignature:
-            continue
-    raise UpdateError("The update is not signed by Freefall's update key, so it was refused.")
+    if not any(_signed_by(key, sig, manifest) for key in keys):
+        raise UpdateError("The update is not signed by Freefall's update key, so it was refused.")
 
 
 # ---------------------------------------------------------------- manifest

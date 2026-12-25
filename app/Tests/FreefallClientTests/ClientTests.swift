@@ -681,7 +681,8 @@ import Testing
         for yields in [true, false] {
             let poster = RecordingPoster()
             let ex = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
-            ex.pillWait = 0.05
+            // Plenty when it yields, which ends the wait: a slow machine sleeps longer than asked.
+            ex.pillWait = yields ? 5 : 0.05
             var asked = 0
             let app = StackedWindow(x: 100, y: 100, w: 200, h: 100, isTarget: true)
             let pill = StackedWindow(x: 140, y: 140, w: 100, h: 26, isTarget: false, owner: "Freefall")

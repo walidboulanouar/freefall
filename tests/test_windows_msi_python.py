@@ -145,5 +145,19 @@ def test_markers_are_evaluated_strictly(dmg):
     assert not dmg._for_platform("pywin32==312; sys_platform == 'win32'", "darwin", "3.13")
     both = "onnx-asr==0.10.0; python_version >= '3.12' and python_version < '3.14'"
     assert dmg._for_platform(both, "win32", "3.13") and not dmg._for_platform(both, "win32", "3.14")
-    with pytest.raises(SystemExit, match="unsupported marker"):
-        dmg._for_platform("x==1; platform_machine == 'arm64'", "darwin", "3.13")
+    not_intel_mac = "x==1; sys_platform != 'darwin' or platform_machine != 'x86_64'"
+    assert dmg._for_platform(not_intel_mac, "win32", "3.13")
+    assert dmg._for_platform(not_intel_mac, "darwin", "3.13", "arm64")
+    assert not dmg._for_platform(not_intel_mac, "darwin", "3.13", "x86_64")
+    assert dmg._for_platform(not_intel_mac, "darwin", "3.13")  # one of the two chips has it, so the lock does
+    # `and` binds tighter than `or`, as in PEP 508.
+    mixed = "x==1; sys_platform == 'win32' or sys_platform == 'darwin' and python_version >= '3.14'"
+    assert dmg._for_platform(mixed, "win32", "3.13") and not dmg._for_platform(mixed, "darwin", "3.13")
+    for marker in (
+        "platform_release == '24'",
+        "platform_machine >= 'arm64'",
+        "(sys_platform == 'win32')",
+        "sys_platform == 'win32' or platform_release == '24'",  # decided by its first half, still refused
+    ):
+        with pytest.raises(SystemExit, match="unsupported marker"):
+            dmg._for_platform(f"x==1; {marker}", "win32", "3.13")

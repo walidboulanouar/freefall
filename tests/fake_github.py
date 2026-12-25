@@ -1,7 +1,7 @@
 """A fake GitHub releases feed on 127.0.0.1, for update tests only.
 
-Used by tests/test_update.py and app/scripts/e2e_update.sh. Stdlib plus
-`cryptography` (already pinned). Listens on loopback only.
+Used by tests/test_update.py and app/scripts/e2e_update.sh. Stdlib only, so it
+also runs on an Intel Mac, which has no `cryptography`. Listens on loopback only.
 
     python3 tests/fake_github.py release --dir D --version 0.3.0 --asset macos-arm64=PATH --key KEY.b64 [--team-id X]
     python3 tests/fake_github.py keygen --private KEY.b64 --public KEYS.json
@@ -16,6 +16,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import sys
 import threading
 import time
@@ -23,32 +24,54 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from freefall import ed25519
 from freefall.update import FEED_REPO as REPO  # the one place the feed repo is named
 
 MANIFEST = "freefall-update.json"
 NAMES = {
     "macos-arm64": "Freefall-macOS.dmg",
+    "macos-x86_64": "Freefall-macOS-intel.dmg",
     "windows-x64": "Freefall-windows-x64.msi",
     "linux-x86_64": "Freefall-linux-x86_64.AppImage",
 }
 
 
 # ------------------------------------------------------------------ signing
+# Throwaway test keys only: plain Python takes a different time for each key,
+# which would leak a real one. RFC 8032, 5.1.5 and 5.1.6.
+def _expand(private_raw: bytes) -> tuple[int, bytes]:
+    h = hashlib.sha512(private_raw).digest()
+    return int.from_bytes(h[:32], "little") & ((1 << 254) - 8) | (1 << 254), h[32:]
+
+
+def _times_base(n: int) -> bytes:
+    return ed25519._encode(ed25519._multiply(n, ed25519.BASE))
+
+
+def _hash(*parts: bytes) -> int:
+    return int.from_bytes(hashlib.sha512(b"".join(parts)).digest(), "little") % ed25519.L
+
+
+def public_key(private_raw: bytes) -> bytes:
+    return _times_base(_expand(private_raw)[0])
+
+
 def keygen() -> tuple[bytes, bytes]:
     """(private raw 32 bytes, public raw 32 bytes)."""
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    private_raw = os.urandom(32)
+    return private_raw, public_key(private_raw)
 
-    k = Ed25519PrivateKey.generate()
-    raw = serialization.Encoding.Raw
-    priv = k.private_bytes(raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
-    return priv, k.public_key().public_bytes(raw, serialization.PublicFormat.Raw)
+
+def sign_raw(private_raw: bytes, data: bytes) -> bytes:
+    secret, prefix = _expand(private_raw)
+    r = _hash(prefix, data)
+    big_r = _times_base(r)
+    s = (r + _hash(big_r, _times_base(secret), data) * secret) % ed25519.L
+    return big_r + s.to_bytes(32, "little")
 
 
 def sign(private_raw: bytes, data: bytes) -> bytes:
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-    return base64.b64encode(Ed25519PrivateKey.from_private_bytes(private_raw).sign(data)) + b"\n"
+    return base64.b64encode(sign_raw(private_raw, data)) + b"\n"
 
 
 def keys_json(*public_raw: bytes) -> str:
@@ -65,7 +88,7 @@ def manifest_for(version: str, files: dict[str, bytes], team_id: str | None = No
     assets = {}
     for plat, data in files.items():
         a = {"name": NAMES[plat], "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
-        if plat == "macos-arm64":
+        if plat.startswith("macos-"):
             a["team_id"] = team_id
         if plat == "windows-x64":
             a["publisher"] = None

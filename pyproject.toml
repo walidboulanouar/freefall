@@ -31,7 +31,10 @@ dependencies = [
   "cffi==2.1.1",
   "pycparser==3.12",
   "click==8.5.1",
-  "cryptography==51.0.1",
+  # Not on Intel Macs: since version 49 it has no ready-made build for them,
+  # and building it takes Rust and OpenSSL 3. Freefall only needs it to check
+  # the signature on an update; there src/freefall/ed25519.py does that.
+  "cryptography==51.0.1; sys_platform != 'darwin' or platform_machine != 'x86_64'",
   "httpx-sse==0.4.3",
   "jsonschema==4.26.0",
   "jsonschema-specifications==2025.9.1",
@@ -101,6 +104,12 @@ dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", 
 
 [project.scripts]
 freefall = "freefall.cli:main"
+
+# mcp asks for pyjwt[crypto], which would bring cryptography back on an Intel
+# Mac. Freefall uses no signed tokens, so uv leaves it out there too. (pip has
+# no such setting: scripts/install.sh installs from the hash lock instead.)
+[tool.uv]
+override-dependencies = ["cryptography==51.0.1; sys_platform != 'darwin' or platform_machine != 'x86_64'"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
