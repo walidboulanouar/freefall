@@ -208,6 +208,23 @@ def test_a_replayed_windows_or_linux_step_asks_the_same_confirmation(tmp_path, m
     asyncio.run(run())
 
 
+def test_background_routine_can_replay_but_cannot_hand_off_to_demo(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            client.session.cfg.provider = "fake:demo"
+            await client.register(send_plan())
+            assert (await client.ask())["state"] == "done"
+            assert client.lines == ["press #3"]
+
+            # The button disappeared. A fallback to Demo would click a fixed point.
+            client.frame(FIELD)
+            assert (await client.ask())["state"] == "stopped"
+            assert client.data("error")[-1]["code"] == "dry_run_only"
+            assert client.lines == ["press #3"]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("waiting", ["confirmation", "ack"])
 def test_escape_and_busy_during_replay(tmp_path, monkeypatch, waiting):
     async def run():

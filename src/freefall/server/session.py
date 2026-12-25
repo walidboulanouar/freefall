@@ -252,7 +252,7 @@ SETTING_SHORT = "Speech setting invalid. See Settings."
 
 
 class NoModel:
-    """The planner stand-in for instant commands: they never call a model."""
+    """The planner stand-in for instant commands and saved routine steps."""
 
     name = "instant"
     coordinate_space = PIXELS
@@ -568,13 +568,14 @@ class Session:
         if mode == "drive" and not self.consent:
             raise ValueError("drive requires explicit app consent")
 
-    def scripted_ok(self, mode):
-        """May a scripted model (fake:) send input in `mode`? Dry-run and
-        Guide always (Guide never sends input). Otherwise only background
-        mode for a client that limits capture and input to one declared app
-        (`target_app`, e.g. FixtureApp in tests and benches): events then go
-        to that app's pid and nowhere else."""
-        return mode in ("dry-run", "guide") or (mode == "background" and bool(self.target_app) and not self.local)
+    def scripted_ok(self, mode, provider=None):
+        """Only fixture scripts may act on a declared Background target.
+        Demo promises to post nothing, even when the user shares one app."""
+        if mode in ("dry-run", "guide"):
+            return True
+        if split_spec(provider or self.cfg.provider) == ("fake", "demo"):
+            return False
+        return mode == "background" and bool(self.target_app) and not self.local
 
     async def create(self, data):
         modes = data.get("modes", [])
@@ -1219,6 +1220,7 @@ class Session:
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
+        spec = provider or cfg.provider
         if model is None:
             decision = get_decider(decider or cfg.decider, cfg)
         else:
@@ -1226,11 +1228,11 @@ class Session:
                 decision = get_decider(decider or cfg.decider, cfg)
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
-        sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
+        sink = WireSink(self, scripted=planning and scripted(spec), provider=model.name if model else spec)
         sync_held(sink.held, self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, cfg),
+            provider=model or get_provider(spec, cfg),
             decider=decision,
             ring=self.ring,
             executor=sink,
@@ -1336,6 +1338,15 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
+    def planning_brain(self, provider=None, decider=None, *, replay=False):
+        # A saved routine replays without a planner. If it needs a handoff,
+        # check the selected provider before it can generate any commands.
+        spec = provider or self.cfg.provider
+        model = NoModel() if replay else None
+        if scripted(spec) and not self.scripted_ok(self.mode, model.name if model else spec):
+            raise DryRunOnly()
+        return self.brain(provider, decider, planning=True, model=model)
+
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, carry=None):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
@@ -1389,14 +1400,10 @@ class Session:
                     remember_typed(intent.text)
                 return self.start_instant(text, intent, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)
-        # A scripted planner (fake:demo and friends) replays fixed clicks and
-        # keys without looking at the screen: never let them reach a real app.
-        if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
-            raise DryRunOnly()
         previous = self.mode
         self.mode = mode or self.mode
         try:
-            b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
+            b = self.planning_brain(provider, decider, replay=routine is not None)
         except Exception:
             self.mode = previous
             raise
@@ -1676,7 +1683,7 @@ class Session:
                             if self.guard_tripped() or self.stopping:
                                 raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
-                            replayed, b = b, self.brain(planning=True)
+                            replayed, b = b, self.planning_brain()
                             self.planning = b
                             # What the routine sent still counts: the planner
                             # asks before sending again (public #95).
@@ -1728,12 +1735,12 @@ class Session:
         except asyncio.CancelledError:
             await self._cancelled_job(t)
             raise
-        except AgentActing as exc:
-            # Another run acts on this computer (safety/acting.py).
+        except (AgentActing, DryRunOnly) as exc:
+            code = "dry_run_only" if isinstance(exc, DryRunOnly) else acting_code(exc)
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
-            log(f"task {t.id} refused: {acting_code(exc)}")
-            await self.emit("error", code=acting_code(exc), message=str(exc))
+            log(f"task {t.id} refused: {code}")
+            await self.emit("error", code=code, message=str(exc))
         except Exception as exc:
             await self.task_crashed(t, exc)
         self.tasks.done(t.id)
@@ -2073,7 +2080,8 @@ class Session:
             if not held:
                 return ["busy: another action is running (task stop to cancel it)"]
             self.validate_mode(self.mode)
-            if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
+            backend = self.live.backend.name if self.live is not None else None
+            if scripted(backend) and not self.scripted_ok(self.mode, backend):
                 return ["denied: " + DryRunOnly.MESSAGE]
             if self.frames_held is not None:
                 # The last frame may be stale: nothing acts on it.

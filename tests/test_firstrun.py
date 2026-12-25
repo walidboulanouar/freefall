@@ -4,6 +4,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from io import BytesIO
+from unittest.mock import AsyncMock
 
 from PIL import Image
 
@@ -323,7 +324,7 @@ def test_demo_runs_end_to_end_in_dry_run():
 
 
 @asynccontextmanager
-async def _session(cfg, mode):
+async def _session(cfg, mode, *, target_app=None):
     hub = Hub(cfg, owner_token=APP_OWNER_TOKEN)  # the app that started the brain
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
@@ -333,6 +334,7 @@ async def _session(cfg, mode):
                 mode=mode,
                 modes=["dry-run", "background", "drive"],
                 drive_consent=True,
+                target_app=target_app,
                 **owner_fields(),
             )
             await ws.send(_frame())
@@ -343,11 +345,13 @@ async def _session(cfg, mode):
 
 
 @pytest.mark.parametrize("mode", ["background", "drive"])
-def test_scripted_model_never_acts_outside_dry_run(mode):
+@pytest.mark.parametrize("target_app", [None, "Notepad"])
+def test_scripted_model_never_acts_outside_dry_run(mode, target_app):
     """Demo picked, Drive allowed: the scripted click and typing must not reach a real app."""
 
     async def run():
-        async with _session(Config(provider="fake:demo", decider="local"), mode) as (ws, s):
+        cfg = Config(provider="fake:demo", decider="local")
+        async with _session(cfg, mode, target_app=target_app) as (ws, s):
             await _send(ws, "input.text.append", text="hi")
             async with asyncio.timeout(5):
                 while True:
@@ -365,12 +369,30 @@ def test_scripted_model_never_acts_outside_dry_run(mode):
     asyncio.run(run())
 
 
-def test_per_task_scripted_provider_refused_outside_dry_run():
+@pytest.mark.parametrize("target_app", [None, "Notepad"])
+def test_per_task_scripted_provider_refused_outside_dry_run(target_app):
     async def run():
-        async with _session(Config(provider="openrouter:some/model", decider="local"), "background") as (_, s):
+        cfg = Config(provider="openrouter:some/model", decider="local")
+        async with _session(cfg, "background", target_app=target_app) as (_, s):
             with pytest.raises(DryRunOnly):
-                await s.call("run_task", text="hi", provider="fake:demo")
+                await s.call("run_task", text="hi", provider="FAKE: demo")
             assert s.job is None
+
+    asyncio.run(run())
+
+
+def test_demo_override_cannot_send_a_click_after_switching_to_private_background():
+    async def run():
+        cfg = Config(provider="fake:fixture", decider="local")
+        async with _session(cfg, "dry-run", target_app="Notepad") as (_, s):
+            sink = s.brain(provider="fake:demo", planning=True).executor
+            await s.call("set_mode", mode="background")
+            s.cmd_id = "c_000000000001"
+            s.request = AsyncMock(return_value={"ok": True})
+            assert await s.ring.wait_first()
+            result = await sink.execute(parse_line("click 640 360"), s.ring.newest())
+            assert result.error == "dry_run_only"
+            s.request.assert_not_awaited()
 
     asyncio.run(run())
 

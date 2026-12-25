@@ -277,11 +277,12 @@ def scripted(spec: str | None) -> bool:
 
 
 class WireSink(Executor):
-    def __init__(self, session, scripted=False):
+    def __init__(self, session, scripted=False, *, provider=None):
         super().__init__(DryRunBackend(), session.clock)
         self.s = session
-        # Set when a scripted planner drives this sink: its lines never leave dry-run.
+        # Keep the task's selection, which can override the session provider.
         self.scripted = scripted
+        self.provider = provider
         self.clipboard_said = False
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
@@ -313,7 +314,7 @@ class WireSink(Executor):
 
     async def execute(self, cmd, frame):
         s = self.s
-        if self.scripted and not s.scripted_ok(s.mode):
+        if self.scripted and not s.scripted_ok(s.mode, self.provider):
             return ExecResult(cmd, error="dry_run_only")
         if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
             # The brain refuses these first; this holds even if a caller skips it.
