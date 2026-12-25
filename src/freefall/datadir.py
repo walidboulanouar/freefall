@@ -117,8 +117,10 @@ def _tasks_problem(path: Path) -> str:
     if not path.exists():
         return ""
     try:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    except sqlite3.Error as exc:
+        # Encode #, ?, % and spaces as a file URI so SQLite does not split the path on query/fragment delimiters.
+        uri = Path(os.path.abspath(path.expanduser())).as_uri() + "?mode=ro"
+        db = sqlite3.connect(uri, uri=True)
+    except (OSError, ValueError, sqlite3.Error) as exc:
         return f"cannot be opened ({exc})"
     try:
         db.execute("SELECT count(*) FROM tasks").fetchone()

@@ -16,6 +16,7 @@ import pytest
 from freefall import datadir
 from freefall.app_notes import AppNotes
 from freefall.clock import SessionClock
+from freefall.tasks import TaskStore
 from freefall.telemetry import Telemetry
 
 
@@ -107,3 +108,25 @@ def test_reporting_writes_nothing(tmp_path):
     after = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}
     assert before == after
     assert stat.S_IMODE(tmp_path.stat().st_mode) == mode
+
+
+@pytest.mark.parametrize(
+    "folder_name",
+    [
+        "data#1",
+        pytest.param("data?1", marks=pytest.mark.skipif(os.name == "nt", reason="? is invalid in Windows filenames")),
+        "data%20",
+        "data%zz",
+    ],
+)
+def test_task_store_check_handles_uri_characters_in_data_folder(tmp_path, folder_name):
+    folder = tmp_path / folder_name
+    folder.mkdir()
+    TaskStore(folder / "tasks.sqlite").close()
+
+    text = joined(datadir.report(folder))
+
+    assert "tasks.sqlite" in text
+    assert "tasks, notes and history" in text
+    assert "cannot be" not in text
+    assert [p.name for p in tmp_path.iterdir()] == [folder_name]
