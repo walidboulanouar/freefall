@@ -180,3 +180,45 @@ private func floating(_ size: CGSize, on visible: CGRect) -> CGRect {
     #expect(!ShortcutRules.allowed(Shortcut(keyCode: 53, modifiers: [.control]), others: []))  // Esc
     #expect(!ShortcutRules.allowed(Shortcut("cmd+space")!, others: []))  // Spotlight
 }
+
+// A tall external display (the pointer's) above a shorter laptop screen.
+private let tall = CGRect(x: 0, y: 900, width: 1440, height: 2500)
+private let laptop = CGRect(x: 0, y: 0, width: 1512, height: 900)
+
+@Test func theBoxOpensOnTheDisplayOfItsSavedSpotAndFitsThere() {
+    let saved = CGPoint(x: 1100, y: 880)  // dragged near the top right of the laptop screen
+    let home = CommandBox.panelHome(popoverTopLeft: nil, dragged: saved, pointer: 0, visibleFrames: [tall, laptop])
+    #expect(home.screen == 1 && home.topLeft == saved)
+    // A box sized for the tall display is shortened to the whole laptop screen.
+    let f = CommandBox.panelFrame(topLeft: saved, size: CGSize(width: 380, height: 2400), visibleFrame: laptop)
+    #expect(f == CGRect(x: 1100, y: 0, width: 380, height: 900))
+    #expect(CommandBox.fits(f, in: laptop))
+    // Pressed against the right edge, the whole frame moves in.
+    #expect(CommandBox.panelFrame(topLeft: CGPoint(x: 1400, y: 880), size: CGSize(width: 380, height: 300),
+                                  visibleFrame: laptop) == CGRect(x: 1132, y: 580, width: 380, height: 300))
+}
+
+@Test func thePopoverSpotWinsAndALostDisplayFallsBackToTheDefault() {
+    let pop = CGPoint(x: 900, y: 3380)
+    let home = CommandBox.panelHome(popoverTopLeft: pop, dragged: CGPoint(x: 10, y: 800), pointer: 0,
+                                    visibleFrames: [tall, laptop])
+    #expect(home.screen == 0 && home.topLeft == pop)
+    let gone = CommandBox.panelHome(popoverTopLeft: nil, dragged: CGPoint(x: 5000, y: 10), pointer: 0,
+                                    visibleFrames: [tall, laptop])
+    #expect(gone.screen == 0 && gone.topLeft == nil)
+    // A spot on the very top edge still counts as on that display.
+    let top = CommandBox.panelHome(popoverTopLeft: nil, dragged: CGPoint(x: 200, y: 900), pointer: 0,
+                                   visibleFrames: [laptop])
+    #expect(top.topLeft != nil)
+}
+
+@Test func onlyTheUsersDragIsSaved() {
+    let s = CGSize(width: 380, height: 300)
+    #expect(CommandBox.isUserDrag(buttonDown: true, injecting: false, placing: false, size: s, lastSize: s))
+    // The box grows while the button is down (a click that starts a task): a resize, not a drag.
+    #expect(!CommandBox.isUserDrag(buttonDown: true, injecting: false, placing: false,
+                                   size: CGSize(width: 380, height: 520), lastSize: s))
+    #expect(!CommandBox.isUserDrag(buttonDown: true, injecting: true, placing: false, size: s, lastSize: s))  // Drive
+    #expect(!CommandBox.isUserDrag(buttonDown: true, injecting: false, placing: true, size: s, lastSize: s))
+    #expect(!CommandBox.isUserDrag(buttonDown: false, injecting: false, placing: false, size: s, lastSize: s))
+}

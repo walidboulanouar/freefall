@@ -101,4 +101,36 @@ public enum CommandBox {
         }
         return (on ?? screens.first)?.visible
     }
+
+    /// Which display the floating box opens on (an index into
+    /// `visibleFrames`) and where its top-left goes. The popover's spot, on
+    /// the display it was on; else the user's last drag, on the display it
+    /// lies on; else the default spot (nil) on the pointer's display. Choose
+    /// this before sizing the box: its tallest size comes from that display.
+    public static func panelHome(popoverTopLeft: CGPoint?, dragged: CGPoint?, pointer: Int,
+                                 visibleFrames: [CGRect]) -> (screen: Int, topLeft: CGPoint?) {
+        if let tl = popoverTopLeft { return (pointer, tl) }
+        // Edges count: a box at the very top has its top-left on maxY.
+        if let tl = dragged, let i = visibleFrames.firstIndex(where: { v in
+            v.minX <= tl.x && tl.x <= v.maxX && v.minY <= tl.y && tl.y <= v.maxY
+        }) {
+            return (i, tl)
+        }
+        return (pointer, nil)
+    }
+
+    /// The box's whole frame with its top-left at `topLeft`, moved and, when
+    /// it is taller than the display, shortened to lie inside `v`.
+    public static func panelFrame(topLeft: CGPoint, size: CGSize, visibleFrame v: CGRect) -> CGRect {
+        clamped(CGRect(x: topLeft.x, y: topLeft.y - size.height, width: size.width, height: size.height), to: v)
+    }
+
+    /// A move of the open box is the user's drag only while the button is
+    /// down, Freefall is neither posting input (Drive mode) nor placing the
+    /// box itself, and its size stayed the same: a resize during a press
+    /// (the box grows as a task starts) moves the frame too.
+    public static func isUserDrag(buttonDown: Bool, injecting: Bool, placing: Bool,
+                                  size: CGSize, lastSize: CGSize) -> Bool {
+        buttonDown && !injecting && !placing && size == lastSize
+    }
 }
