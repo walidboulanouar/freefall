@@ -356,12 +356,16 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
+ fix-issue-1007-command-box-clipping
+    @Published var focusAskField = false
+
     /// Why the last Live start failed, from the brain's live.state; shown
     /// under the Live switch until Live is turned on again.
     @Published var liveError: String?
     /// The brain said Live is on (live.state on=true) since the last start:
     /// a later on=false with an error is a dropped session, not a failed start.
     var liveRan = false
+ main
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
         didSet {
