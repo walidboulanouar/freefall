@@ -166,6 +166,41 @@ def test_deepseek_needs_its_key(mock, monkeypatch):
     assert seen == []
 
 
+def test_opencode_go_stream(mock, monkeypatch):
+    seen = mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"role": "assistant", "content": None, "reasoning_content": "hidden"}}]},
+                {"choices": [{"delta": {"content": "click 1 2\n"}}]},
+                {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
+            ]
+        )
+    )
+    p = get_provider("opencode-go:deepseek-v4.1-flash", cfg_with(monkeypatch, OPENCODE_API_KEY="oc"))
+    assert p.name == "opencode-go:deepseek-v4.1-flash"
+    assert collect(p) == ["click 1 2\n"]
+    assert str(seen[0].url) == "https://opencode.ai/inference/go/openai/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer oc"
+    session = seen[0].headers["x-opencode-session"]
+    assert session
+    body = json.loads(seen[0].content)
+    assert body["model"] == "deepseek-v4.1-flash" and body["stream"] is True
+    assert body["thinking"] == {"type": "disabled"}
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 2)
+    # The session header is stable across requests from the same provider.
+    collect(p)
+    assert seen[1].headers["x-opencode-session"] == session
+
+
+def test_opencode_go_needs_its_key(mock, monkeypatch):
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="OPENCODE_API_KEY"):
+        collect(get_provider("opencode-go:deepseek-v4.1-flash", Config()))
+    assert seen == []
+
+
 def test_http_error_is_sanitized(mock, monkeypatch):
     mock(
         lambda r: httpx.Response(404, json={"error": {"message": "model gone", "code": 404}, "user_id": "user_secret"})
