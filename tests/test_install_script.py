@@ -200,6 +200,23 @@ def test_missing_release_fails(tmp_path):
     assert not dest.exists()
 
 
+@pytest.mark.parametrize("leaves", ["an empty file", "no file"])
+def test_a_download_that_only_claims_success_fails(tmp_path, linux_release, leaves):
+    # macOS's own curl can print an error and still exit 0 with --retry.
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    curl = bin_dir / "curl"
+    make = ': > "$2"' if leaves == "an empty file" else ":"
+    curl.write_text(f'#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\n{make}\nexit 0\n', encoding="utf-8")
+    curl.chmod(0o755)
+    dest = tmp_path / "bin"
+    path = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}"
+    r = run(tmp_path, linux_release, dest, FREEFALL_OS="Linux", FREEFALL_ARCH="x86_64", PATH=path)
+    assert r.returncode != 0 and "could not download" in r.stderr
+    assert not dest.exists()
+
+
 def test_linux_good_hash_installs_the_appimage(tmp_path, linux_release):
     write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
     dest = tmp_path / "bin"

@@ -32,6 +32,10 @@ def test_blank_voice_file_never_falls_back_to_another_input(monkeypatch, capsys,
 
 @pytest.mark.parametrize("args", [["--text", "  keep spaces  "], ["--voice"], ["--voice-file", "  voice sample.wav"]])
 def test_text_and_voice_requests_reach_session_setup_unchanged(monkeypatch, args):
+    # This is the input handoff test, not a host speech/model-install test.
+    # Use the same fake provider family for voice so the test needs neither a
+    # microphone nor a downloaded speech model and still exercises CLI setup.
+    monkeypatch.setenv("FREEFALL_STT", "fake")
     start = AsyncMock(return_value=0)
     monkeypatch.setattr(cli, "_run_async", start)
 
