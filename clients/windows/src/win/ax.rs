@@ -18,16 +18,17 @@ use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree,
+    UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
     UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
     UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
     UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId,
     UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
-use windows::core::BSTR;
+use windows::core::{BSTR, Interface};
 
 use super::probe;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
@@ -82,8 +83,13 @@ impl WinAx {
     pub fn new(background: bool) -> Result<WinAx, String> {
         // SAFETY: COM is initialized (MTA) by win::init.
         unsafe {
-            let uia: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
+            let uia: IUIAutomation = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))
+                .map_err(err("CUIAutomation"))?;
+            if let Ok(uia2) = uia.cast::<IUIAutomation2>() {
+                let _ = uia2.SetConnectionTimeout(2_000);
+                let _ = uia2.SetTransactionTimeout(2_000);
+            }
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;

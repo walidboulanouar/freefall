@@ -27,10 +27,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GUITHREADINFO, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsChild, IsHungAppWindow, IsWindow,
-    IsWindowVisible, PostMessageW, RealGetWindowClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL, WindowFromPoint,
+    EnumChildWindows, GA_ROOT, GUITHREADINFO, GWL_STYLE, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetGUIThreadInfo, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsChild,
+    IsHungAppWindow, IsWindow, IsWindowVisible, PostMessageW, RealGetWindowClassW, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
+    WindowFromPoint,
 };
 use windows::core::{BOOL, Interface};
 
@@ -59,9 +60,18 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("input: {what}: {e}")
 }
 
-/// The window is the bound instance's (same pid, same start time).
+/// The window is the bound instance's (same pid, same start time), including
+/// Store app frames/title bars hosted by `ApplicationFrameHost.exe`.
 fn owned_by(h: HWND, target: TargetBinding) -> bool {
-    !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
+    if h.0.is_null() || probe::start_time(target.pid) != Some(target.start_time) {
+        return false;
+    }
+    if probe::pid_of(h) == target.pid {
+        return true;
+    }
+    // SAFETY: GetAncestor is a plain read; null/invalid HWNDs return null.
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    !root.0.is_null() && probe::owner_of(root).0 == target.pid
 }
 
 fn class_name(h: HWND) -> String {

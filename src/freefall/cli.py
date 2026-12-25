@@ -269,9 +269,45 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
     return rows
 
 
+def _perm_checks_linux() -> list[tuple[str, str, str]]:
+    """Linux has no TCC-style permission prompts; report session display/audio basics."""
+    session = os.environ.get("XDG_SESSION_TYPE", "").strip() or (
+        "wayland" if os.environ.get("WAYLAND_DISPLAY") else "x11" if os.environ.get("DISPLAY") else "unknown"
+    )
+    rows = [("Display session", session, "capture & input via Linux client")]
+    try:
+        import sounddevice
+    except ImportError:
+        rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
+    except Exception:
+        rows.append(("Microphone", "unavailable", "--voice could not load PortAudio"))
+    else:
+        try:
+            _call_with_timeout(
+                lambda: sounddevice.check_input_settings(samplerate=16000, channels=1, dtype="int16"),
+                _MIC_QUERY_TIMEOUT_S,
+            )
+        except TimeoutError:
+            rows.append(
+                (
+                    "Microphone",
+                    "unverified",
+                    f"--voice: the default input did not answer the 16 kHz mono PCM16 query"
+                    f" within {_MIC_QUERY_TIMEOUT_S:g} s (audio driver stuck?)",
+                )
+            )
+        except Exception as exc:
+            rows.append(("Microphone", f"unavailable ({type(exc).__name__})", "--voice"))
+        else:
+            rows.append(("Microphone", "ok", "--voice"))
+    return rows
+
+
 def _perm_checks() -> list[tuple[str, str, str]]:
     if sys.platform == "win32":
         return _perm_checks_windows()
+    if sys.platform.startswith("linux"):
+        return _perm_checks_linux()
     return _perm_checks_macos()
 
 

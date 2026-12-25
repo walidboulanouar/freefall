@@ -87,7 +87,20 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
 
 /// SIGUSR1's number on this OS.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64", target_arch = "hppa")))]
+pub const SIGUSR1: i32 = 16;
+#[cfg(all(target_os = "linux", any(target_arch = "sparc", target_arch = "sparc64")))]
+pub const SIGUSR1: i32 = 30;
+#[cfg(all(
+    target_os = "linux",
+    not(any(
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "hppa",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    ))
+))]
 pub const SIGUSR1: i32 = 10;
 #[cfg(not(target_os = "linux"))]
 pub const SIGUSR1: i32 = 30;

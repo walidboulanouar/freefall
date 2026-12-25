@@ -2212,14 +2212,17 @@ class Session:
                     return await self.brain().raw(args["lines"])
 
                 self.job = asyncio.create_task(act())
+                cancelled = False
                 try:
                     return await self.job
                 except asyncio.CancelledError:
+                    cancelled = True
                     if asyncio.current_task().cancelling():
                         raise
                     raise ValueError("interrupted") from None
                 finally:
-                    await self.label("Listening")
+                    if not cancelled:
+                        await self.label("Listening")
             case "decide":
                 # The newest frames go to the decider's model: the menu bar
                 # shows Thinking meanwhile, not idle (#108). A running task

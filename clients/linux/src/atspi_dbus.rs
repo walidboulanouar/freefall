@@ -203,7 +203,8 @@ impl Source for DbusSource {
         } else {
             self.prop(&o.bus, &o.path, TEXT, "CharacterCount").unwrap_or(0)
         };
-        let length = text.chars().count() as i32;
+        // AT-SPI EditableText.InsertText takes `length` in UTF-8 bytes, not characters.
+        let length = text.len() as i32;
         let ok: bool = self.call(&o.bus, &o.path, EDITABLE, "InsertText", &(position, text, length))?;
         if ok {
             Ok(())

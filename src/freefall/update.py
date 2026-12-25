@@ -561,7 +561,7 @@ def cmd_update(args) -> int:
             print(message)
         except UnicodeEncodeError:
             # A Windows pipe may not represent every character in the download path.
-            encoding = sys.stdout.encoding
+            encoding = sys.stdout.encoding or "utf-8"
             print(message.encode(encoding, errors="backslashreplace").decode(encoding))
     return 1 if out["status"] == "error" else 0
 

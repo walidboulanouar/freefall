@@ -54,6 +54,8 @@ pub struct X11 {
     screen: usize,
     root: Window,
     atoms: Atoms,
+    /// Spare keycodes temporarily mapped for unmapped keysyms until released.
+    borrowed: RefCell<HashMap<u32, u8>>,
 }
 
 impl X11 {
@@ -75,6 +77,7 @@ impl X11 {
             screen,
             root,
             atoms,
+            borrowed: RefCell::new(HashMap::new()),
         })
     }
 
@@ -679,6 +682,18 @@ fn key(x: &X11, keysym: u32, press: bool) -> Result<(), String> {
     } else {
         xproto::KEY_RELEASE_EVENT
     };
+    if !press && let Some(spare) = x.borrowed.borrow_mut().remove(&keysym) {
+        let (_, per, _) = x.keyboard_map()?;
+        let per_n = per.max(1) as usize;
+        fake(x, kind, spare, 0, 0)?;
+        x.conn.sync().map_err(e)?;
+        x.conn
+            .change_keyboard_mapping(1, spare, per, &vec![0; per_n])
+            .map_err(e)?
+            .check()
+            .map_err(e)?;
+        return Ok(());
+    }
     if let Some((code, shift)) = x.keycodes_for(keysym)?.into_iter().min_by_key(|(_, s)| *s) {
         let shift_code = if shift {
             x.keycodes_for(0xffe1)?.first().map(|(c, _)| *c)
@@ -716,6 +731,7 @@ fn key(x: &X11, keysym: u32, press: bool) -> Result<(), String> {
         set(keysym)?;
         x.conn.sync().map_err(e)?;
         fake(x, kind, spare, 0, 0)?;
+        x.borrowed.borrow_mut().insert(keysym, spare);
     } else {
         fake(x, kind, spare, 0, 0)?;
         x.conn.sync().map_err(e)?;
