@@ -19,7 +19,7 @@ from ..act.keys import normalize_key
 from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS
 from ._http import sse_json
 from .gemini import output_budget
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec, retryable_status
 from .gemini import _drop_thinking_for_retry, default_thinking, is_thinking_rejection, stream_error_text
 
 DEFAULT_MODEL = "gemini-4-neon"
@@ -500,7 +500,12 @@ class GeminiComputerUseProvider:
                     model_spec=self.name,
                 ):
                     if "error" in event:
-                        raise ProviderError(f"Gemini Computer Use error: {stream_error_text(event['error'])}")
+                        err = event["error"]
+                        raise ProviderError(
+                            f"Gemini Computer Use error: {stream_error_text(err)}",
+                            retryable=isinstance(err, Mapping)
+                            and retryable_status(err.get("code") or err.get("status")),
+                        )
 
                     usage = event.get("usageMetadata")
                     if isinstance(usage, Mapping):

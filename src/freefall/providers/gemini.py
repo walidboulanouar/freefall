@@ -7,7 +7,7 @@ from typing import Any, AsyncIterator, Mapping, Sequence
 
 from ..redact import redact_provider_text
 from ._http import sse_json
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec, retryable_status
 
 # Error text shown to the user is cut here (after scrubbing, never before).
 ERROR_TEXT_LIMIT = 400
@@ -159,7 +159,12 @@ class GeminiProvider:
                     model_spec=self.name,
                 ):
                     if "error" in ev:
-                        raise ProviderError(f"Gemini error: {stream_error_text(ev['error'])}")
+                        err = ev["error"]
+                        raise ProviderError(
+                            f"Gemini error: {stream_error_text(err)}",
+                            retryable=isinstance(err, Mapping)
+                            and retryable_status(err.get("code") or err.get("status")),
+                        )
                     for cand in ev.get("candidates", []):
                         for part in cand.get("content", {}).get("parts", []):
                             text = part.get("text")
