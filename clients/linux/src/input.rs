@@ -134,7 +134,7 @@ pub fn user_modifiers(held: &Held) -> Vec<u32> {
     keysyms::MODIFIERS.into_iter().filter(|m| !mine.contains(m)).collect()
 }
 
-pub const BACKGROUND_REFUSAL: &str = "bad_command: background mode on Linux acts on elements only (press #N, type #N, focus #N); pointer and keys need drive mode";
+pub const BACKGROUND_REFUSAL: &str = "elements_only: background mode on Linux acts on elements only (press #N, type #N, focus #N; press ctrl+a then type #N replaces a field's text); pointer and other keys need drive mode";
 
 /// Background and dry-run input: posts nothing. Drive mode gets a real backend.
 pub struct ElementsOnly;

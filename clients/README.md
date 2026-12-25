@@ -63,6 +63,13 @@ names this flag.
 | Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
 | Stop on any desktop | `freefall-linux stop`, or `kill -USR1 <pid>` | same |
 
+Replacing a field's text in Background mode (`press ctrl+a`, then
+`type #N "the whole new text"`) needs a Linux or Windows client that holds the
+select-all (it answers `observed.via: ax-select-all`), this release or later.
+The v0.3.0 clients refuse `press ctrl+a` there; after that refusal the brain
+stops offering the replace for the session and never sends the `type #N` after
+a select-all that did not run, since it would add to the field's text.
+
 Every run prints at its start which stops are active, for example
 `stop: press the stop shortcut (Super+Escape); or run freefall-linux stop ...;
 or run kill -USR1 4242`, and, on its own line, why one that usually works is

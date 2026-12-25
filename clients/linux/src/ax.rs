@@ -55,13 +55,16 @@ impl<S: Source> Accessibility for AtspiAx<S> {
             // through AT-SPI; the session types keys after the user's yes.
             return match action {
                 AxAction::Press | AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
-                AxAction::Insert(_) => Err("bad_command: a password field is never typed into by element".into()),
+                AxAction::Insert(_) | AxAction::Replace(_) => {
+                    Err("bad_command: a password field is never typed into by element".into())
+                }
             };
         }
         match action {
             AxAction::Press => self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press"),
             AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
             AxAction::Insert(text) => self.src.insert_text(&found, text).map(|_| "ax-insert"),
+            AxAction::Replace(text) => self.src.set_text(&found, text).map(|_| "ax-value"),
         }
     }
 }
@@ -89,12 +92,14 @@ mod tests {
         assert_eq!(ax.act(target, &go, &AxAction::Press), Ok("ax-press"));
         assert_eq!(ax.act(target, &name, &AxAction::Focus), Ok("ax-focus"));
         assert_eq!(ax.act(target, &name, &AxAction::Insert("hi".into())), Ok("ax-insert"));
+        assert_eq!(ax.act(target, &name, &AxAction::Replace("yo".into())), Ok("ax-value"));
         assert_eq!(
             ax.src.acted,
             vec![
                 ("press".into(), obj(":1.5", "/go")),
                 ("focus".into(), obj(":1.5", "/name")),
-                ("insert hi".into(), obj(":1.5", "/name"))
+                ("insert hi".into(), obj(":1.5", "/name")),
+                ("set yo".into(), obj(":1.5", "/name"))
             ]
         );
         let mut moved = go.clone();
@@ -111,6 +116,7 @@ mod tests {
         assert_eq!(ax.act(target, &pw, &AxAction::Focus), Ok("ax-focus"));
         assert_eq!(ax.act(target, &pw, &AxAction::Press), Ok("ax-focus"));
         assert!(ax.act(target, &pw, &AxAction::Insert("x".into())).is_err());
+        assert!(ax.act(target, &pw, &AxAction::Replace("x".into())).is_err());
         assert_eq!(
             ax.src.acted,
             vec![
@@ -126,6 +132,10 @@ mod tests {
         };
         assert_eq!(
             ax.act(target, &named, &AxAction::Insert("x".into())),
+            Err("stale_target".into())
+        );
+        assert_eq!(
+            ax.act(target, &named, &AxAction::Replace("x".into())),
             Err("stale_target".into())
         );
     }

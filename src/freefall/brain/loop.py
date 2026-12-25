@@ -434,6 +434,12 @@ def chord_keys(keys: Iterable[str]) -> set[str]:
     return {_unside(k) for k in keys} - {"fn", "globe"}
 
 
+def select_all(cmd: Command) -> bool:
+    """`press ctrl+a` or `press cmd+a`: the first half of a replace, whose
+    `type` after it adds to the field's text when the select-all did not run."""
+    return cmd.verb == "press" and chord_keys(cmd.args["keys"]) in ({"control", "a"}, {"cmd", "a"})
+
+
 def shortcut_chords(cmd: Command, held: Iterable[str] = ()) -> list[set[str]]:
     """The chords `cmd` puts down with the keys already held (by earlier
     `hold` lines, or reported down by the client), as SafetyGate.keys_down
@@ -1963,6 +1969,10 @@ class Brain:
             self._finish_timing(timing)
             if first:
                 await self._release_held_keys(timing, frame)
+            if select_all(cmd):
+                # The type after a skipped select-all would add to the field
+                # instead of replacing its text: skip the rest of the turn.
+                self._refused_turn = True
             return
         if cmd.verb == "open" and (opened_ago := self._opened_again(cmd)) is not None:
             self._not_run(cmd)

@@ -314,7 +314,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
             AxAction::Focus => true,
             // Press on a field plans to Focus (below): same refusal.
             AxAction::Press => matches!(role(e.control_type), "field" | "combobox" | "document"),
-            AxAction::Insert(_) => false,
+            AxAction::Insert(_) | AxAction::Replace(_) => false,
         };
         if wants_focus {
             return Err("background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode".into());
@@ -323,7 +323,9 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
     if e.is_password {
         return match action {
             AxAction::Focus | AxAction::Press => Ok(UiaAct::Focus),
-            AxAction::Insert(_) => Err("bad_command: secure text fields are never read or typed by element".into()),
+            AxAction::Insert(_) | AxAction::Replace(_) => {
+                Err("bad_command: secure text fields are never read or typed by element".into())
+            }
         };
     }
     let p = e.patterns;
@@ -343,7 +345,8 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
             let current = current.ok_or("bad_command: could not read the current field value")?;
             UiaAct::SetValue(format!("{current}{text}"))
         }
-        AxAction::Insert(_) => return Err("bad_command: element takes no text".into()),
+        AxAction::Replace(text) if p.value => UiaAct::SetValue(text.clone()),
+        AxAction::Insert(_) | AxAction::Replace(_) => return Err("bad_command: element takes no text".into()),
     })
 }
 
@@ -598,7 +601,13 @@ mod tests {
         assert_eq!(plan_act(pw, &AxAction::Focus, None, false).unwrap(), UiaAct::Focus);
         // Background: every action on a password field would focus it and
         // steal the foreground: refused with the click-then-type hint.
-        for a in [AxAction::Press, AxAction::Focus, AxAction::Insert("secret".into())] {
+        assert!(plan_act(pw, &AxAction::Replace("secret".into()), None, false).is_err());
+        for a in [
+            AxAction::Press,
+            AxAction::Focus,
+            AxAction::Insert("secret".into()),
+            AxAction::Replace("secret".into()),
+        ] {
             assert_eq!(plan_act(pw, &a, Some(""), true).unwrap_err(), SECURE_BACKGROUND_FOCUS);
         }
         let mut check = UiaElement {
