@@ -66,7 +66,7 @@ struct OnboardingKeyForm {
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("OpenCode", "OpenCode"), ("Local", "Ollama"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
@@ -282,6 +282,7 @@ extension OnboardingView {
                             keyRow
                         }
                         modelRow
+                        if state.provider == OpenCode.providerName { openCodePlanRow }
                         ModelPicksNote(provider: state.provider, model: state.model)
                         Text(dataLine(state.provider)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
                     }
@@ -343,6 +344,46 @@ extension OnboardingView {
             }
             Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
                 .font(.callout).foregroundStyle(OB.ink2)
+        }
+    }
+
+    /// OpenCode's plans use different inference endpoints; show the choices
+    /// only when OpenCode is picked.
+    @ViewBuilder var openCodePlanRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            OBSegments(label: "OpenCode plan", options: OpenCodePlan.allCases.map { ($0, $0.shortTitle) },
+                       selection: Binding(get: { state.openCodePlan }, set: { plan in
+                           state.openCodePlan = plan
+                           state.applyBrainSettings()
+                           state.scanOpenCodeModels()
+                       }))
+            Text(state.openCodePlan.detail).font(.callout).foregroundStyle(OB.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+                .obLabel(state.openCodePlan.detail)
+            if state.openCodePlan == .provider {
+                Group {
+                    if isStatic {
+                        OBFieldLook(text: state.openCodeProviderURL.isEmpty ? "Connection URL or ID" : state.openCodeProviderURL,
+                                    mono: true).frame(width: 320)
+                    } else {
+                        TextField("Connection URL or ID", text: $state.openCodeProviderURL)
+                            .font(.system(.body, design: .monospaced))
+                            .textFieldStyle(.roundedBorder).frame(width: 320)
+                            .onSubmit {
+                                state.applyBrainSettings()
+                                state.scanOpenCodeModels()
+                            }
+                    }
+                }
+                .obControl("OpenCode connection URL",
+                           hint: "The Console API URL from OpenCode Console > Providers, or the connection id. Return applies it.")
+                if !state.openCodeProviderURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   OpenCode.connectionBaseURL(state.openCodeProviderURL) == nil {
+                    Text("Use the Console API URL from OpenCode Console > Providers or just the connection id.")
+                        .font(.callout).foregroundStyle(OB.accentText).obLabel("Invalid OpenCode connection URL")
+                }
+            }
+            OpenCodeModelChooser(state: state, onboarding: true)
         }
     }
 
