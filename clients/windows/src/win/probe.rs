@@ -11,10 +11,11 @@ use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetParent, GetWindowDisplayAffinity,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -129,6 +130,41 @@ pub fn title(raw: isize) -> String {
 
 /// A Store app frame's child windows as (class, pid, hwnd); empty for any
 /// other window (only the frame is ever re-attributed, see winlist::owner).
+/// Whether a ribbon holds `child`, looking no higher than `top`.
+fn in_ribbon(child: HWND, top: HWND) -> bool {
+    let mut at = child;
+    // SAFETY: a plain query; a window that closed has no parent.
+    while let Ok(parent) = unsafe { GetParent(at) } {
+        if parent == top || parent.is_invalid() {
+            break;
+        }
+        if winlist::is_ribbon(&class_name(parent)) {
+            return true;
+        }
+        at = parent;
+    }
+    false
+}
+
+/// Every child window of `h`, for finding its text box.
+pub fn children(h: HWND) -> Vec<winlist::Child> {
+    let mut found: Vec<HWND> = Vec::new();
+    // SAFETY: the Vec outlives the enumeration, which only pushes into it.
+    let _ = unsafe { EnumChildWindows(Some(h), Some(collect), LPARAM(&mut found as *mut Vec<HWND> as isize)) };
+    found
+        .into_iter()
+        .map(|c| winlist::Child {
+            hwnd: c.0 as isize,
+            class: class_name(c),
+            // SAFETY: plain queries; a window that closed answers zero or false.
+            style: unsafe { GetWindowLongPtrW(c, GWL_STYLE) } as u32,
+            visible: unsafe { IsWindowVisible(c) }.as_bool(),
+            enabled: unsafe { IsWindowEnabled(c) }.as_bool(),
+            ribbon: in_ribbon(c, h),
+        })
+        .collect()
+}
+
 fn hosted(h: HWND, class: &str) -> Vec<(String, u32, isize)> {
     if class != winlist::FRAME_HOST_CLASS {
         return Vec::new();

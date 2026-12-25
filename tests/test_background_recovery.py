@@ -113,6 +113,30 @@ def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatc
     assert RECOVERY_HINTS["background_focus"] in feedback and "Drive mode" in feedback
 
 
+def test_an_app_that_stops_answering_is_feedback_and_ends_the_turn(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    line = "press down"
+    planner(monkeypatch, [[line, "press down"], ['done "moved"']], seen)
+
+    async def run():
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="go one row down")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == line
+            await refuse(ws, first, "app_not_responding: the app does not answer")
+            # The key behind it is not sent.
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "moved"'
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+            assert not s.stopped
+
+    asyncio.run(run())
+    assert f"{line} did not run (app_not_responding): {RECOVERY_HINTS['app_not_responding']}" in seen[1][1]
+
+
 @pytest.mark.parametrize(
     ("first", "sent"),
     [
@@ -446,3 +470,32 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+@pytest.mark.parametrize("code", [
+        "several_text_boxes",
+        "no_writable_text_box",
+        "password_box_present",
+        "clicked_elsewhere",
+        "single_line_text_box",
+    ])
+def test_a_refused_text_box_choice_is_feedback(monkeypatch, code):
+    # The Windows client refuses before it posts anything, so the task goes on.
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [['type "Ada"'], ['done "typed"']], seen)
+
+    async def run():
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="put the name Ada in the name field")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await refuse(ws, first, f"{code}: the client's reason")
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "typed"'
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+            assert not s.stopped
+
+    asyncio.run(run())
+    assert f'type "Ada" did not run ({code}): {RECOVERY_HINTS[code]}' in seen[1][1]

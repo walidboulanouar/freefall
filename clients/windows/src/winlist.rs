@@ -951,3 +951,282 @@ mod layout_tests {
         assert_eq!(stale_monitor_keys(&old, &shorter), vec![-2]);
     }
 }
+
+/// A child window as Background typing sees it.
+#[derive(Debug, Clone, Default)]
+pub struct Child {
+    pub hwnd: isize,
+    pub class: String,
+    /// The window style (`GWL_STYLE`).
+    pub style: u32,
+    pub visible: bool,
+    pub enabled: bool,
+    /// Inside a ribbon: a toolbar field such as WordPad's font name.
+    pub ribbon: bool,
+}
+
+/// What a window's children offer to type into.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TextBoxes {
+    None,
+    One(isize),
+    Several,
+    /// Text boxes are showing, but none may be typed into.
+    Unwritable,
+}
+
+/// The text boxes among `children` that are shown: `Edit` and the classic
+/// RichEdit controls, also as WinForms names them, and Notepad++'s `Scintilla`. A disabled,
+/// read-only or password box is not typed into. A ribbon's fields are not the
+/// document, so they do not count. Windows 11 Notepad's `RichEditD2DPT` is left
+/// out.
+pub fn text_boxes(children: &[Child]) -> TextBoxes {
+    const ES_READONLY: u32 = 0x0800;
+    let shown: Vec<&Child> = children
+        .iter()
+        .filter(|c| c.visible && !c.ribbon && is_text_box(&c.class))
+        .collect();
+    let mut writable = shown
+        .iter()
+        .filter(|c| c.enabled && c.style & (ES_PASSWORD | ES_READONLY) == 0);
+    match (writable.next(), writable.next()) {
+        (None, _) if shown.is_empty() => TextBoxes::None,
+        (None, _) => TextBoxes::Unwritable,
+        (Some(one), None) => TextBoxes::One(one.hwnd),
+        _ => TextBoxes::Several,
+    }
+}
+
+/// The windows of the Windows ribbon, as in WordPad.
+pub fn is_ribbon(class: &str) -> bool {
+    class.starts_with("UIRibbon")
+}
+
+/// What is known about the line being typed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Line {
+    /// The window the last posted click went to.
+    pub clicked: Option<isize>,
+    /// It has characters, not only key presses.
+    pub text: bool,
+    /// Characters follow a Return or a Tab.
+    pub goes_on: bool,
+}
+
+/// Why no box is guessed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoGuess {
+    Several,
+    Unwritable,
+    Password,
+    ClickedElsewhere,
+    SingleLine,
+}
+
+/// The box that takes the line when the app reports no focus and no caret;
+/// `None` leaves it with the window it would go to anyway.
+///
+/// Nothing is guessed when a password box shows, when the last click went to
+/// another window, or when a one-line box would get what follows a Return or a
+/// Tab: each could put a secret where it can be read. Key presses alone move
+/// only to a box of lines.
+pub fn pick_box(children: &[Child], line: Line) -> Result<Option<isize>, NoGuess> {
+    let found = text_boxes(children);
+    let holds_lines = |hwnd| {
+        children
+            .iter()
+            .any(|c| c.hwnd == hwnd && (c.style & ES_MULTILINE != 0 || c.class.eq_ignore_ascii_case("scintilla")))
+    };
+    if !line.text {
+        return Ok(match found {
+            TextBoxes::One(b) if holds_lines(b) && line.clicked.is_none_or(|c| c == b) => Some(b),
+            _ => None,
+        });
+    }
+    if matches!(found, TextBoxes::One(_) | TextBoxes::Several)
+        && children.iter().any(|c| shown_text_box(c) && c.style & ES_PASSWORD != 0)
+    {
+        return Err(NoGuess::Password);
+    }
+    match found {
+        TextBoxes::None => Ok(None),
+        TextBoxes::Several => Err(NoGuess::Several),
+        TextBoxes::Unwritable => Err(NoGuess::Unwritable),
+        TextBoxes::One(b) if line.clicked.is_some_and(|c| c != b) => Err(NoGuess::ClickedElsewhere),
+        TextBoxes::One(b) if line.goes_on && !holds_lines(b) => Err(NoGuess::SingleLine),
+        TextBoxes::One(b) => Ok(Some(b)),
+    }
+}
+
+const ES_MULTILINE: u32 = 0x0004;
+const ES_PASSWORD: u32 = 0x0020;
+
+fn shown_text_box(c: &Child) -> bool {
+    c.visible && !c.ribbon && is_text_box(&c.class)
+}
+
+fn is_text_box(class: &str) -> bool {
+    let class = class.to_ascii_lowercase();
+    // WinForms wraps the control: `WindowsForms10.EDIT.app.0.<hash>`.
+    let class = match class.strip_prefix("windowsforms10.") {
+        Some(rest) => rest.split('.').next().unwrap_or_default(),
+        None => &class,
+    };
+    class == "edit" || class == "scintilla" || (class.starts_with("richedit") && !class.starts_with("richeditd2d"))
+}
+
+#[cfg(test)]
+mod text_box_tests {
+    use super::*;
+
+    fn child(hwnd: isize, class: &str) -> Child {
+        Child {
+            hwnd,
+            class: class.into(),
+            style: 0,
+            visible: true,
+            enabled: true,
+            ribbon: false,
+        }
+    }
+
+    #[test]
+    fn a_ribbons_own_fields_are_not_text_boxes() {
+        // WordPad's font name and size, beside its document.
+        let field = |hwnd| Child {
+            ribbon: true,
+            ..child(hwnd, "RICHEDIT50W")
+        };
+        let kids = [field(1), field(2), child(3, "RICHEDIT50W")];
+        assert_eq!(text_boxes(&kids), TextBoxes::One(3));
+        assert_eq!(text_boxes(&kids[..2]), TextBoxes::None);
+    }
+
+    #[test]
+    fn the_only_standard_text_box_is_picked_among_other_children() {
+        for class in ["Edit", "EDIT", "RichEdit20W", "RICHEDIT50W"] {
+            let kids = [child(1, "msctls_statusbar32"), child(2, class)];
+            assert_eq!(text_boxes(&kids), TextBoxes::One(2), "{class}");
+        }
+    }
+
+    #[test]
+    fn a_box_that_must_not_or_cannot_be_typed_into_does_not_count() {
+        let password = Child {
+            style: 0x0020,
+            ..child(1, "Edit")
+        };
+        let read_only = Child {
+            style: 0x0800,
+            ..child(2, "Edit")
+        };
+        let hidden = Child {
+            visible: false,
+            ..child(3, "Edit")
+        };
+        let disabled = Child {
+            enabled: false,
+            ..child(4, "Edit")
+        };
+        let kids = [password, read_only, hidden, disabled];
+        assert_eq!(text_boxes(&kids), TextBoxes::Unwritable);
+        let with_one_good = [&kids[..], &[child(5, "Edit")]].concat();
+        assert_eq!(text_boxes(&with_one_good), TextBoxes::One(5));
+    }
+
+    #[test]
+    fn two_text_boxes_are_not_guessed_between() {
+        let kids = [child(1, "Edit"), child(2, "RichEdit20W")];
+        assert_eq!(text_boxes(&kids), TextBoxes::Several);
+    }
+
+    #[test]
+    fn a_winforms_text_box_is_a_standard_one() {
+        for class in [
+            "WindowsForms10.EDIT.app.0.141b42a_r8_ad1",
+            "WindowsForms10.RichEdit20W.app.0.141b42a_r8_ad1",
+            "WindowsForms10.RICHEDIT50W.app.0.141b42a_r8_ad1",
+        ] {
+            assert_eq!(text_boxes(&[child(1, class)]), TextBoxes::One(1), "{class}");
+        }
+        let button = child(1, "WindowsForms10.BUTTON.app.0.141b42a_r8_ad1");
+        assert_eq!(text_boxes(&[button]), TextBoxes::None);
+    }
+
+    #[test]
+    fn a_hidden_box_alone_is_as_good_as_none() {
+        let hidden = Child {
+            visible: false,
+            ..child(1, "Edit")
+        };
+        assert_eq!(text_boxes(&[hidden]), TextBoxes::None);
+    }
+
+    #[test]
+    fn the_scintilla_editor_is_a_text_box() {
+        // Notepad++'s text area.
+        assert_eq!(text_boxes(&[child(1, "Scintilla")]), TextBoxes::One(1));
+    }
+
+    const TEXT: Line = Line {
+        clicked: None,
+        text: true,
+        goes_on: false,
+    };
+
+    fn lines(hwnd: isize) -> Child {
+        Child {
+            style: 0x0004,
+            ..child(hwnd, "Edit")
+        }
+    }
+
+    #[test]
+    fn nothing_is_guessed_in_a_window_with_a_password_box() {
+        let password = Child {
+            style: 0x0020,
+            ..child(1, "Edit")
+        };
+        assert_eq!(pick_box(&[password, child(2, "Edit")], TEXT), Err(NoGuess::Password));
+    }
+
+    #[test]
+    fn a_click_elsewhere_is_not_overruled() {
+        let kids = [child(1, "Grid"), lines(2)];
+        let at = |clicked| {
+            pick_box(
+                &kids,
+                Line {
+                    clicked: Some(clicked),
+                    ..TEXT
+                },
+            )
+        };
+        assert_eq!(at(1), Err(NoGuess::ClickedElsewhere));
+        assert_eq!(at(2), Ok(Some(2)));
+    }
+
+    #[test]
+    fn a_single_line_box_takes_nothing_after_return_or_tab() {
+        let goes_on = Line { goes_on: true, ..TEXT };
+        assert_eq!(pick_box(&[child(1, "Edit")], goes_on), Err(NoGuess::SingleLine));
+        assert_eq!(pick_box(&[lines(1)], goes_on), Ok(Some(1)));
+        assert_eq!(pick_box(&[child(1, "Scintilla")], goes_on), Ok(Some(1)));
+    }
+
+    #[test]
+    fn key_presses_alone_move_only_to_a_box_of_lines_and_are_never_refused() {
+        let keys = Line::default();
+        assert_eq!(pick_box(&[lines(1)], keys), Ok(Some(1)));
+        assert_eq!(pick_box(&[child(1, "Edit")], keys), Ok(None));
+        assert_eq!(pick_box(&[lines(1), lines(2)], keys), Ok(None));
+    }
+
+    #[test]
+    fn other_controls_are_not_text_boxes() {
+        // Windows 11 Notepad's RichEditD2DPT is left out: untested here.
+        for class in ["Chrome_RenderWidgetHostHWND", "RichEditD2DPT", "EditWndClass", "Button"] {
+            assert_eq!(text_boxes(&[child(1, class)]), TextBoxes::None, "{class}");
+        }
+    }
+}

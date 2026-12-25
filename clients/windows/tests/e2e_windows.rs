@@ -638,3 +638,111 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
+
+/// The fixture's text boxes in `layout`, behind whatever is in front.
+fn boxes(layout: &str) -> (Proc, u32, Vec<isize>) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_freefall-fixture"))
+        .arg(layout)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start the fixture");
+    let out = lines(&mut child);
+    let proc = Proc(child);
+    let line = |what: &str| {
+        let l = out.recv_timeout(Duration::from_secs(10)).expect("fixture not ready");
+        l.strip_prefix(what).unwrap_or_else(|| panic!("{l:?}")).to_string()
+    };
+    let pid = line("ready pid=").parse().unwrap();
+    let made = line("boxes ").split(' ').map(|h| h.parse().unwrap()).collect();
+    (proc, pid, made)
+}
+
+fn text_of(h: isize) -> String {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_GETTEXT};
+    let mut b = vec![0u16; 1024];
+    let (len, at) = (WPARAM(b.len()), LPARAM(b.as_mut_ptr() as isize));
+    // SAFETY: the buffer outlives the call and its length is passed.
+    let n = unsafe { SendMessageW(HWND(h as *mut _), WM_GETTEXT, Some(len), Some(at)) }.0 as usize;
+    String::from_utf16_lossy(&b[..n])
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+}
+
+/// Types `text` in Background mode into the fixture showing `layout`: what the
+/// client answered, and what each box then holds.
+fn type_behind(layout: &str, text: &str) -> (Result<&'static str, String>, Vec<String>) {
+    use freefall_client_core::plan::PlannedEvent;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let (_proc, pid, made) = boxes(layout);
+    let mut b = win::backends(None, true).unwrap();
+    let start_time = b.probe.start_time(pid).expect("the fixture's start time");
+    let target = TargetBinding { pid, start_time };
+    let mut front = 0;
+    // SAFETY: plain queries.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut front)) };
+    assert_ne!(front, pid, "the fixture must be behind");
+    let events = [PlannedEvent::Unicode { text: text.into() }];
+    let answer = b.input.post(&events, Mode::Background, Some(target));
+    std::thread::sleep(Duration::from_millis(300));
+    (answer, made.iter().map(|h| text_of(*h)).collect())
+}
+
+#[test]
+fn typing_behind_reaches_the_only_text_box() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let text = "Dear team,\n\n\tThanks\n";
+    for layout in ["one", "richedit"] {
+        let (answer, held) = type_behind(layout, text);
+        assert_eq!(answer, Ok("pid-events"), "{layout}");
+        assert_eq!(held, [text], "{layout}");
+    }
+}
+
+#[test]
+fn typing_behind_skips_a_ribbons_fields() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let (answer, held) = type_behind("ribbon", "hello");
+    assert_eq!(answer, Ok("pid-events"));
+    assert_eq!(held, ["", "hello"]);
+}
+
+#[test]
+fn typing_behind_into_a_login_form_types_nothing() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    // Which box was meant is not known, and one of them hides what it holds.
+    for text in ["hunter2", "ada\thunter2"] {
+        let (answer, held) = type_behind("password", text);
+        let why = answer.expect_err(text);
+        assert!(why.starts_with("password_box_present:"), "{why}");
+        assert_eq!(held, ["", ""], "{text:?}");
+    }
+}
+
+#[test]
+fn typing_behind_with_nowhere_certain_to_type_is_an_error() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    for (layout, code) in [
+        ("two", "several_text_boxes"),
+        ("password-only", "no_writable_text_box"),
+        ("read-only", "no_writable_text_box"),
+    ] {
+        let (answer, held) = type_behind(layout, "hello");
+        let e = answer.expect_err(layout);
+        assert!(e.starts_with(code), "{layout}: {e}");
+        assert!(held.iter().all(String::is_empty), "{layout}: {held:?}");
+    }
+}

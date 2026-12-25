@@ -3,6 +3,9 @@
 //! a Name field, a Password field holding a known secret, and a button.
 //! It prints `ready pid=N` once shown, `pressed name=TEXT` on every press of
 //! the button, and exits by itself after two minutes.
+//!
+//! `freefall-fixture LAYOUT` shows a window of text boxes instead, without
+//! taking the foreground, and prints `boxes HWND...` after the ready line.
 
 #[cfg(not(windows))]
 fn main() {
@@ -24,12 +27,13 @@ mod app {
 
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
     use windows::Win32::UI::WindowsAndMessaging::{
-        BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD,
-        GetDlgItem, GetMessageW, GetWindowTextW, HMENU, IDC_ARROW, KillTimer, LoadCursorW, MSG, PostQuitMessage,
-        RegisterClassW, SW_SHOW, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
-        WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+        BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+        ES_MULTILINE, ES_PASSWORD, ES_READONLY, ES_WANTRETURN, GetDlgItem, GetMessageW, GetWindowTextW, HMENU,
+        IDC_ARROW, KillTimer, LoadCursorW, MSG, PostQuitMessage, RegisterClassW, SW_SHOW, SW_SHOWNOACTIVATE, SetTimer,
+        ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_TIMER, WNDCLASSW,
+        WS_BORDER, WS_CHILD, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
     use windows::core::{PCWSTR, w};
 
@@ -106,9 +110,31 @@ mod app {
         }
     }
 
+    /// The window class and extra style of each box in a layout.
+    fn layout(name: &str) -> Option<Vec<(PCWSTR, u32)>> {
+        let plain = (w!("EDIT"), 0);
+        let password = (w!("EDIT"), ES_PASSWORD as u32);
+        let read_only = (w!("EDIT"), ES_READONLY as u32);
+        Some(match name {
+            "one" => vec![plain],
+            "richedit" => vec![(w!("RICHEDIT50W"), 0)],
+            "password" => vec![password, plain],
+            "password-only" => vec![password],
+            "read-only" => vec![read_only],
+            "two" => vec![plain, plain],
+            // The first sits in a ribbon, as WordPad's font name does.
+            "ribbon" => vec![plain, plain],
+            _ => return None,
+        })
+    }
+
     pub fn run() -> windows::core::Result<()> {
+        let arg = std::env::args().nth(1);
+        let ribbon = arg.as_deref() == Some("ribbon");
+        let boxes = arg.and_then(|name| layout(&name));
         // SAFETY: a plain Win32 window on this thread with its message loop.
         unsafe {
+            let _ = LoadLibraryW(w!("msftedit.dll"));
             let instance = GetModuleHandleW(None)?;
             let class = w!("FreefallFixture");
             let wc = WNDCLASSW {
@@ -124,7 +150,7 @@ mod app {
                 WINDOW_EX_STYLE(0),
                 class,
                 w!("Freefall Fixture"),
-                WS_POPUP | WS_BORDER | WS_VISIBLE,
+                WS_POPUP | WS_BORDER,
                 120,
                 120,
                 440,
@@ -134,36 +160,66 @@ mod app {
                 Some(instance.into()),
                 None,
             )?;
-            child(hwnd, w!("STATIC"), w!("Name"), 0, 100, [12, 16, 80, 20])?;
-            child(
-                hwnd,
-                w!("EDIT"),
-                w!(""),
-                (WS_BORDER | WS_TABSTOP).0 | ES_AUTOHSCROLL as u32,
-                NAME_ID,
-                [100, 12, 300, 26],
-            )?;
-            child(hwnd, w!("STATIC"), w!("Password"), 0, 101, [12, 56, 80, 20])?;
-            let secret: Vec<u16> = SECRET.encode_utf16().chain(Some(0)).collect();
-            child(
-                hwnd,
-                w!("EDIT"),
-                PCWSTR(secret.as_ptr()),
-                (WS_BORDER | WS_TABSTOP).0 | (ES_PASSWORD | ES_AUTOHSCROLL) as u32,
-                PASSWORD_ID,
-                [100, 52, 300, 26],
-            )?;
-            child(
-                hwnd,
-                w!("BUTTON"),
-                w!("Press me"),
-                WS_TABSTOP.0 | BS_PUSHBUTTON as u32,
-                BUTTON_ID,
-                [100, 110, 140, 34],
-            )?;
-            let _ = ShowWindow(hwnd, SW_SHOW);
+            let mut made = Vec::new();
+            if let Some(boxes) = &boxes {
+                let ribbon_class = w!("UIRibbonCommandBar");
+                RegisterClassW(&WNDCLASSW {
+                    lpszClassName: ribbon_class,
+                    ..wc
+                });
+                for (i, (class, extra)) in boxes.iter().enumerate() {
+                    let style = WS_BORDER.0 | (ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL) as u32 | extra;
+                    // A password box is single-line.
+                    let style = if extra & ES_PASSWORD as u32 != 0 {
+                        WS_BORDER.0 | extra
+                    } else {
+                        style
+                    };
+                    let at = [12, 12 + 60 * i as i32, 400, 50];
+                    let parent = if ribbon && i == 0 {
+                        child(hwnd, ribbon_class, w!(""), 0, 200, [0, 0, 440, 70])?
+                    } else {
+                        hwnd
+                    };
+                    made.push(child(parent, *class, w!(""), style, 10 + i as i32, at)?);
+                }
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            } else {
+                child(hwnd, w!("STATIC"), w!("Name"), 0, 100, [12, 16, 80, 20])?;
+                child(
+                    hwnd,
+                    w!("EDIT"),
+                    w!(""),
+                    (WS_BORDER | WS_TABSTOP).0 | ES_AUTOHSCROLL as u32,
+                    NAME_ID,
+                    [100, 12, 300, 26],
+                )?;
+                child(hwnd, w!("STATIC"), w!("Password"), 0, 101, [12, 56, 80, 20])?;
+                let secret: Vec<u16> = SECRET.encode_utf16().chain(Some(0)).collect();
+                child(
+                    hwnd,
+                    w!("EDIT"),
+                    PCWSTR(secret.as_ptr()),
+                    (WS_BORDER | WS_TABSTOP).0 | (ES_PASSWORD | ES_AUTOHSCROLL) as u32,
+                    PASSWORD_ID,
+                    [100, 52, 300, 26],
+                )?;
+                child(
+                    hwnd,
+                    w!("BUTTON"),
+                    w!("Press me"),
+                    WS_TABSTOP.0 | BS_PUSHBUTTON as u32,
+                    BUTTON_ID,
+                    [100, 110, 140, 34],
+                )?;
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
             SetTimer(Some(hwnd), 1, LIFETIME_MS, None);
             println!("ready pid={}", std::process::id());
+            if !made.is_empty() {
+                let handles: Vec<String> = made.iter().map(|h| (h.0 as isize).to_string()).collect();
+                println!("boxes {}", handles.join(" "));
+            }
             let _ = std::io::stdout().flush();
             let mut msg = MSG::default();
             // 0 is WM_QUIT and -1 an error: both end the loop (never spin on -1).
