@@ -1092,6 +1092,9 @@ final class AppState: ObservableObject {
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.retireUnfinishedTasks()  // they cannot resume on a new connection
             self.status = .unreachable(why)
+            // The popover and Settings show brainNote under "Not reachable";
+            // a refusal before the session opened has no recovery card to say why.
+            if !lost { self.brainNote = why }
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
