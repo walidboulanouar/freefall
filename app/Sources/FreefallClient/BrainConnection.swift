@@ -32,6 +32,8 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 
     /// Tests read outgoing events here (no socket needed).
     var sentTap: ((Envelope) -> Void)?
+    /// Test seam: treat the connection as open without a socket.
+    func openForTests() { isOpen = true }
 
     public func send(_ env: Envelope) {
         guard let text = try? env.encoded() else { return }
