@@ -12,11 +12,11 @@ import Testing
 struct ProviderSwitchConsentTests {
     final class Calls {
         var disclosures = 0
-        var specs: [String] = []
+        var specs: [String?] = []
         var running = true
         var stops = 0
         /// The brain starts the app asked for, with how to answer each.
-        var pending: [(spec: String, done: (BrainProcess.Outcome) -> Void)] = []
+        var pending: [(spec: String?, done: (BrainProcess.Outcome) -> Void)] = []
     }
 
     /// An install that accepted the disclosure for a model on this Mac, with
@@ -80,7 +80,7 @@ struct ProviderSwitchConsentTests {
         s.acceptDisclosure()
         #expect(s.disclosureAccepted && !s.needsDisclosure)
         #expect(calls.specs == [s.providerSpec])
-        #expect(s.providerSpec.hasPrefix("anthropic:"))
+        #expect(s.providerSpec?.hasPrefix("anthropic:") == true)
         #expect(calls.disclosures == 1)
     }
 
@@ -131,7 +131,7 @@ struct ProviderSwitchConsentTests {
         calls.running = false
         s.ensureBrain = { [unowned s] _, done in calls.specs.append(s.brainProviderSpec); calls.pending.append((s.brainProviderSpec, done)) }
         s.connect()  // the Local brain is starting
-        #expect(calls.specs.count == 1 && calls.specs[0].hasPrefix("ollama:"))
+        #expect(calls.specs.count == 1 && calls.specs[0]?.hasPrefix("ollama:") == true)
         calls.running = true
         pick("Anthropic", s)
         #expect(calls.disclosures == 1)
@@ -151,7 +151,7 @@ struct ProviderSwitchConsentTests {
         #expect(calls.disclosures == 1 && calls.specs.isEmpty)
         pick("Local", s)
         #expect(calls.specs == [s.providerSpec])
-        #expect(s.providerSpec.hasPrefix("ollama:"))
+        #expect(s.providerSpec?.hasPrefix("ollama:") == true)
         #expect(calls.disclosures == 1 && !s.needsDisclosure)
     }
 
@@ -166,7 +166,7 @@ struct ProviderSwitchConsentTests {
         s.keySaved(account: "GEMINI_API_KEY")
         #expect(calls.disclosures == 2 && calls.specs.isEmpty)
         s.acceptDisclosure()
-        #expect(calls.specs == [s.providerSpec] && s.providerSpec.hasPrefix("gemini:"))
+        #expect(calls.specs == [s.providerSpec] && s.providerSpec?.hasPrefix("gemini:") == true)
     }
 
     /// Live ends with the session, whoever started the brain: the mic never

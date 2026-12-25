@@ -157,6 +157,7 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(provider, forKey: "provider")
             if !pickingFirstModel { providerPickedForMe = false }  // the user chose: never picked again
+            refreshConfigPlan()
         }
     }
     @Published var model: String {
@@ -399,6 +400,14 @@ final class AppState: ObservableObject {
     enum DemoState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
 
     let defaults: UserDefaults
+    /// Where the config.toml planner choice reads its file.
+    let configURL: URL
+    /// Environment the app-managed brain inherits (for FREEFALL_PROVIDER /
+    /// FREEFALL_<VENDOR>_BASE_URL overrides shown to the user).
+    let configEnvironment: [String: String]
+    /// The resolved planner for the config.toml choice, refreshed before every
+    /// connect/restart; nil for other providers.
+    @Published private(set) var configPlan: BrainLaunch.ConfigPlan?
     let overlay = OverlayController()
     let brain = BrainProcess()
     /// Keychain read for the brain we start; `--self-test` reads nothing.
@@ -470,11 +479,15 @@ final class AppState: ObservableObject {
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
+         configURL: URL = URL(fileURLWithPath: BrainLaunch.userConfigPath),
+         configEnvironment: [String: String] = ProcessInfo.processInfo.environment,
          mic: any MicrophoneStreaming = MicStreamer()) {
         self.defaults = store
         self.memory = memory
         self.loginItem = loginItem
         self.microphones = microphones
+        self.configURL = configURL
+        self.configEnvironment = configEnvironment
         self.mic = mic
         let d = store
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
@@ -491,7 +504,9 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
+        let initialProvider: String
         if let saved = d.string(forKey: "provider") {
+            initialProvider = saved
             provider = saved
             model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
         } else if Self.existingInstall(d) {
@@ -499,6 +514,7 @@ final class AppState: ObservableObject {
             // only when it changed: its implicit choice was OpenAI. Keep it
             // (and save it), so the consent it gave names the same company.
             let kept = d.string(forKey: "model") ?? "gpt-6-luna"
+            initialProvider = "OpenAI"
             provider = "OpenAI"
             model = kept
             d.set("OpenAI", forKey: "provider")
@@ -510,6 +526,7 @@ final class AppState: ObservableObject {
             // this provider's company.
             let first = ModelChoice.firstWorking(keySaved: { AppState.keyPresence.has($0) }, chatgpt: .unchecked,
                                                  ollamaModels: [])
+            initialProvider = first.provider
             provider = first.provider
             model = first.model
             // didSet does not run in init: save the pick, or the next launch
@@ -518,6 +535,8 @@ final class AppState: ObservableObject {
             d.set(first.model, forKey: "model")
             d.set(true, forKey: "providerPickedForMe")
         }
+        self.configPlan = BrainLaunch.provider(named: initialProvider).fromConfigFile
+            ? BrainLaunch.resolveConfigFile(path: configURL.path, environment: configEnvironment) : nil
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -576,7 +595,21 @@ final class AppState: ObservableObject {
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
     }
 
-    var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
+    /// Re-read config.toml now (when chosen, before connecting or restarting).
+    func refreshConfigPlan() {
+        guard BrainLaunch.provider(named: provider).fromConfigFile else {
+            if configPlan != nil { configPlan = nil }
+            return
+        }
+        configPlan = BrainLaunch.resolveConfigFile(path: configURL.path, environment: configEnvironment)
+    }
+
+    /// nil for the "config.toml" choice: `serve` runs without --provider and
+    /// the brain reads the planner (and any custom endpoint) from the file.
+    var providerSpec: String? {
+        BrainLaunch.provider(named: provider).fromConfigFile
+            ? nil : BrainLaunch.spec(provider: provider, model: model)
+    }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
@@ -619,7 +652,7 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal, decider: deciderSpec,
+                              voiceLocal: voiceStaysLocal, configPlan: configPlan, decider: deciderSpec,
                               brainSpecs: brainReportsSpecs,
                               baseURL: { self.brainBaseURL(vendor: $0) })
     }
@@ -660,7 +693,7 @@ final class AppState: ObservableObject {
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
     var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL, configPlan: configPlan)
     }
 
     var disclosureText: String {
@@ -819,6 +852,16 @@ final class AppState: ObservableObject {
         brainReportsSpeech = nil
         brainReportsScreenLocal = nil
         brainReportsDecider = nil
+        refreshConfigPlan()
+        if BrainLaunch.provider(named: provider).fromConfigFile, let why = configPlan?.errorMessage {
+            // A missing or broken config.toml must be explained before any
+            // frame can be sent; never silently fall back to another model.
+            status = .unreachable(why)
+            brainNote = why
+            failPending(why)
+            endLiveWithoutSession()
+            return
+        }
         // Nothing is captured or sent before the user accepted the disclosure.
         // The first look is the one exception: it captures nothing, its brain
         // runs the Demo model with no keys on this Mac (OnboardingFlow.firstLookAllowed).
@@ -902,6 +945,7 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        refreshConfigPlan()
         // Before the first consent (a brain left from the first look), never
         // connect: connect() would ask for the disclosure, and accepting it
         // would start a capturing session before the permissions page. Stop the
@@ -1217,7 +1261,7 @@ final class AppState: ObservableObject {
     var brainAccounts: [String] { firstLook ? [] : keyAccountsForBrain }
 
     /// The model spec the brain we start gets: the Demo model during the first look.
-    var brainProviderSpec: String {
+    var brainProviderSpec: String? {
         firstLook ? BrainLaunch.spec(provider: OnboardingFlow.firstLookProvider, model: "") : providerSpec
     }
 
