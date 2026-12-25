@@ -3590,6 +3590,11 @@ class Brain:
         another agent acts, at most settle.SETTLE_EXTRA_S past it; when nothing
         is in progress it returns on the first changed frame, as before."""
         no_change = False
+        if getattr(self.ring, "static", False):
+            # A one-shot frozen crop never streams post-action frames, so it
+            # cannot show whether the screen reacted.
+            self._last_mutating_cmd = None
+            return False
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
             step = await self._act_or_wait().wait(
                 self._last_dispatch_t,
