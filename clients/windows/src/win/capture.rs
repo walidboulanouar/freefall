@@ -230,9 +230,17 @@ impl Stream {
                         // A capture always sends a first frame: start one at the
                         // new size and wait for it. Once per size, so this cannot
                         // loop; without that frame the cut-off one stands (still
-                        // only this item's own pixels).
-                        let (pool, session, newest) = Self::start(d3d, &self.item, content)?;
+                        // only this item's own pixels). The old capture is closed
+                        // first: Windows 10 never sends a frame to one started
+                        // while another of the same item is open. If the new one
+                        // does not start, no old picture is left to pass for a
+                        // current one.
                         self.close();
+                        let started = Self::start(d3d, &self.item, content);
+                        if started.is_err() {
+                            self.last = None;
+                        }
+                        let (pool, session, newest) = started?;
                         (self.pool, self.session, self.newest, self.size) = (pool, session, newest, content);
                         self.regrown = Some(content);
                         self.waiting = true;
