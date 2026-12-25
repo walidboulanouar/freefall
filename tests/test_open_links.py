@@ -74,7 +74,16 @@ def test_malformed_link_is_rejected(address):
 
 
 def test_app_folder_and_longer_tasks_keep_their_meaning():
-    for name in ["Safari.app", "com.apple.Safari", "README.md", "Downloads", "~/example.com", "/tmp/example.org"]:
+    for name in [
+        "Safari.app",
+        "com.apple.Safari",
+        "README.md",
+        "invoice.zip",
+        "clip.mov",
+        "Downloads",
+        "~/example.com",
+        "/tmp/example.org",
+    ]:
         assert instant.match("open " + name).text == name
     assert instant.match("open example.com and find the docs") is None
 
@@ -100,10 +109,13 @@ def test_open_with_a_full_stop_follows_the_lead_rule():
     # Only one period comes off, and only a period.
     assert not instant.match("open Amazon.com..").text.startswith("https://")
     assert not instant.match("open example.com!").text.startswith("https://")
-    # A name without a real TLD stays a name for the client to resolve.
-    for name in ["budget.csv", "notes.notatld", "photo.heic"]:
+    # A name without a real TLD (or with a local file suffix) stays a name for the client to resolve.
+    for name in ["budget.csv", "notes.notatld", "photo.heic", "invoice.zip", "clip.mov"]:
         assert instant.match(f"open {name}.").text == name
         assert instant.match(f"open {name}").text == name
+    # Explicit schemes on .zip or .mov still stay explicit links.
+    assert instant.match("open https://example.zip").text == "https://example.zip"
+    assert instant.match("open https://example.mov").text == "https://example.mov"
     # An explicit http link is never upgraded or stripped.
     assert instant.match("open http://example.com.").text == "http://example.com."
 
