@@ -175,11 +175,27 @@ def test_shipped_key_file_is_valid():
     assert isinstance(update.load_keys(), list)
 
 
-def test_damaged_key_file_refused(tmp_path):
+@pytest.mark.parametrize("raw_key", ["AAAA", 123, True, ["AAAA"], {"k": 1}, None])
+def test_damaged_key_file_refused(tmp_path, raw_key):
     bad = tmp_path / "bad.json"
-    bad.write_text(json.dumps({"schema": 1, "keys": [{"id": "x", "ed25519": "AAAA"}]}))
+    bad.write_text(json.dumps({"schema": 1, "keys": [{"id": "x", "ed25519": raw_key}]}))
     with pytest.raises(UpdateError, match="not an Ed25519"):
         update.load_keys(bad)
+
+
+@pytest.mark.parametrize("subcmd", ["check", "download"])
+def test_non_string_key_cli_returns_json_error_before_feed_request(tmp_path, monkeypatch, capsys, subcmd):
+    bad = tmp_path / "keys.json"
+    bad.write_text(json.dumps({"schema": 1, "keys": [{"ed25519": 123}]}))
+    monkeypatch.setenv(update.TEST_KEYS_ENV, str(bad))
+    monkeypatch.setenv(update.TEST_FEED_ENV, "http://127.0.0.1:1")
+    argv = ["update", subcmd, "--json", "--current", "0.2.0", "--platform", "macos-arm64"]
+    if subcmd == "download":
+        argv.extend(["--to", str(tmp_path / "dl")])
+    assert main(argv) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "error"
+    assert "not an Ed25519" in out["error"]
 
 
 # ----------------------------------------------------------------- manifest
