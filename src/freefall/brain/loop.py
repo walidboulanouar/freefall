@@ -3640,12 +3640,17 @@ class Brain:
         return None
 
     # -------------------------------------------------------------------- run
-    async def run(self, task: str) -> RunResult:
+    async def run(self, task: str, *, under_lock: Callable[[], None] | None = None) -> RunResult:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error.
-        A run that acts holds the acting lock (safety/acting.py) throughout."""
+        A run that acts holds the acting lock (safety/acting.py) throughout.
+        `under_lock` runs once that lock is held, before planning, and at once
+        for a run that takes no lock (Dry-run, Guide): where the CLI registers
+        the request it works on (public #3034)."""
         with self.acting():
             try:
+                if under_lock is not None:
+                    under_lock()
                 return await self._run(task)
             except BaseException:
                 for w in self._watchers:

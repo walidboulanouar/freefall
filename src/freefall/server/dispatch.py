@@ -783,8 +783,8 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def run(self, task):
-        result = await super().run(task)
+    async def run(self, task, **kw):
+        result = await super().run(task, **kw)
         await self.report_updates()
         return result
 
