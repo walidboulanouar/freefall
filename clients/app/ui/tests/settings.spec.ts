@@ -252,6 +252,16 @@ describe('HistoryView', () => {
     return { m, w }
   }
 
+  it('a typing request kept only as its length can not run again', async () => {
+    const { w } = await show([entry({ text: 'type [typed 7 chars]' }), entry({ uid: 'b' })])
+    await w.get('[data-uid="a"]').trigger('click')
+    expect(w.get('[data-testid="history-detail"]').text()).toContain('Planned 1 step')
+    expect(w.find('[data-testid="again"]').exists()).toBe(false)
+    expect(w.find('[data-testid="act"]').exists()).toBe(false)
+    await w.get('[data-uid="b"]').trigger('click')
+    expect(w.find('[data-testid="again"]').exists()).toBe(true)
+  })
+
   it('lists, searches, shows what happened, runs again and clears after a question', async () => {
     const { m, w } = await show([entry({}), entry({ uid: 'b', text: 'write report', lines: [], error: 'boom', state: 'failed' })])
     expect(w.findAll('[data-uid]')).toHaveLength(2)

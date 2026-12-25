@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use freefall_client_core::typed::without_typed_text;
+
 use crate::bridge::{TaskInfo, TaskState};
 
 const MAX_ENTRIES: usize = 200;
@@ -32,6 +34,71 @@ pub struct History {
     entries: Arc<Mutex<Vec<Entry>>>,
     /// Task ids restart each run: this run's start makes uids unique.
     run_ms: u64,
+}
+
+impl Entry {
+    /// What the file keeps: a request that is itself typing (`type hunter2`)
+    /// as its length, that value scrubbed from the result lines, and typed
+    /// lines as their lengths. Any other request stays as asked, so it can be
+    /// run again (the Mac app's `TaskRecord.persisted`).
+    fn persisted(&self) -> Entry {
+        let mut values = Vec::new();
+        let text: Vec<String> = self.text.split('\n').map(|l| scrub_request(l, &mut values)).collect();
+        values.retain(|v| v.chars().count() >= 3);
+        values.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        let scrub = |s: &String| {
+            let s = values.iter().fold(s.clone(), |s, v| s.replace(v.as_str(), &length(v)));
+            without_typed_text(&s)
+        };
+        Entry {
+            text: text.join("\n"),
+            lines: self.lines.iter().map(scrub).collect(),
+            error: self.error.as_ref().map(scrub),
+            ..self.clone()
+        }
+    }
+}
+
+fn length(value: &str) -> String {
+    let n = value.chars().count();
+    format!("[typed {n} char{}]", if n == 1 { "" } else { "s" })
+}
+
+/// One line of a request: `type X`, also after a list mark or a "please", with
+/// X as its length (X goes to `values`). "type a reply to Anna" is a task for
+/// the model, not a value (the brain's instant.py), and stays.
+fn scrub_request(line: &str, values: &mut Vec<String>) -> String {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let lower = |i: usize| words.get(i).map(|w| w.to_lowercase()).unwrap_or_default();
+    let mark =
+        |w: &str| matches!(w, "-" | "*" | "•") || w.strip_suffix(['.', ')']).is_some_and(|n| n.parse::<u8>().is_ok());
+    let mut i = usize::from(words.first().is_some_and(|w| mark(w)));
+    loop {
+        i += match (lower(i).trim_end_matches(','), lower(i + 1).trim_end_matches(',')) {
+            ("can" | "could", "you") | ("hey", "freefall") => 2,
+            ("please" | "freefall", _) => 1,
+            _ => break,
+        };
+    }
+    let articles = ["a", "an", "the", "my", "some", "this", "that", "new"];
+    if lower(i) != "type" || i + 1 >= words.len() || articles.contains(&lower(i + 1).as_str()) {
+        return line.to_string();
+    }
+    // The value as written, spaces included: what follows the verb.
+    let mut rest = line;
+    for _ in 0..=i {
+        rest = rest.trim_start();
+        rest = &rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..];
+    }
+    let head = &line[..line.len() - rest.len()];
+    let rest = rest.trim();
+    let quotes = ['"', '\'', '“', '”', '‘', '’'];
+    let value = match rest.strip_prefix(quotes).and_then(|r| r.strip_suffix(quotes)) {
+        Some(inside) if !inside.is_empty() => inside,
+        _ => rest,
+    };
+    values.push(value.to_string());
+    format!("{head} {}", length(value))
 }
 
 fn now_ms() -> u64 {
@@ -102,7 +169,7 @@ impl History {
         all.drain(..excess);
         if t.state != TaskState::Running
             && let Some(path) = &self.path
-            && let Ok(bytes) = serde_json::to_vec(&*all)
+            && let Ok(bytes) = serde_json::to_vec(&all.iter().map(Entry::persisted).collect::<Vec<_>>())
         {
             let _ = crate::settings::write_private(path, &bytes);
         }
@@ -159,6 +226,44 @@ mod tests {
         assert_eq!(l.len(), 2);
         assert_eq!((l[0].text.as_str(), l[0].state.as_str()), ("task 2", "failed"));
         assert_eq!((l[1].state.as_str(), l[1].lines.len()), ("done", 3));
+    }
+
+    #[test]
+    fn the_file_keeps_typed_text_only_as_its_length() {
+        let d = std::env::temp_dir().join(format!("freefall-history-typed-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let h = History::open(&d);
+        let done = |id, text: &str, lines: &[&str]| {
+            let mut t = task(id, TaskState::Done, 0);
+            t.text = text.into();
+            t.lines = lines.iter().map(|l| l.to_string()).collect();
+            h.record(&t);
+        };
+        done(
+            1,
+            "type hunter2 Secret",
+            &["task: type hunter2 Secret", "say: typed hunter2 Secret"],
+        );
+        done(2, "1. open Notes\n2. Please type \"lunch at noon\"", &[]);
+        done(3, "sign in", &["log: confirm true: type \"p4ss-word\""]);
+        done(4, "type a reply to Anna", &[]);
+        let file = std::fs::read_to_string(d.join("history.json")).unwrap();
+        for value in ["hunter2", "Secret", "lunch", "p4ss"] {
+            assert!(!file.contains(value), "{value} in {file}");
+        }
+        // This run still shows the request as asked; a new one shows its length.
+        assert_eq!(h.list()[3].text, "type hunter2 Secret");
+        let again: Vec<String> = History::open(&d).list().into_iter().map(|e| e.text).collect();
+        assert_eq!(
+            again,
+            [
+                "type a reply to Anna",
+                "sign in",
+                "1. open Notes\n2. Please type [typed 13 chars]",
+                "type [typed 14 chars]"
+            ]
+        );
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

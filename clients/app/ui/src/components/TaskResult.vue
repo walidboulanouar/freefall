@@ -24,6 +24,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ stop: []; again: []; act: []; settings: [SettingsTab] }>()
 const o = computed(() => readLines(props.entry.lines))
+/** A typing request kept only as its length: there is nothing to run again. */
+const redacted = computed(() => props.entry.text.includes('[typed '))
 const running = computed(() => props.starting || props.entry.state === 'running')
 const wrong = computed(() => failure(props.entry.error))
 /** Ended, but a step on the way did not work. */
@@ -79,8 +81,8 @@ const meta = computed(() => {
       <div v-if="canRun || wrong.kind === 'key' || wrong.kind === 'speech'" class="acts">
         <button v-if="wrong.kind === 'key'" type="button" class="btn" data-testid="fix-key" @click="emit('settings', 'model')">{{ t('result.fix_key') }}</button>
         <button v-if="wrong.kind === 'speech'" type="button" class="btn" data-testid="fix-speech" @click="emit('settings', 'voice')">{{ t('result.fix_speech') }}</button>
-        <button v-if="canRun && canAct && entry.text && entry.state === 'done' && entry.mode === 'dry-run'" type="button" class="btn" data-testid="act" @click="emit('act')">{{ t('result.act') }}</button>
-        <button v-if="canRun && entry.text" type="button" class="btn" data-testid="again" @click="emit('again')"><Icon name="rotate-ccw" :size="14" />{{ t('history.again') }}</button>
+        <button v-if="canRun && canAct && entry.text && !redacted && entry.state === 'done' && entry.mode === 'dry-run'" type="button" class="btn" data-testid="act" @click="emit('act')">{{ t('result.act') }}</button>
+        <button v-if="canRun && entry.text && !redacted" type="button" class="btn" data-testid="again" @click="emit('again')"><Icon name="rotate-ccw" :size="14" />{{ t('history.again') }}</button>
       </div>
       <TechDetails :entry="entry" />
     </template>

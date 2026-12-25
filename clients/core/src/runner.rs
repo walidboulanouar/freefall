@@ -1,10 +1,10 @@
 //! The command line both client binaries share.
 //!
 //! ```text
-//! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
+//! freefall-windows [--fake] [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
 //!                  [--mode dry-run|background|guide|drive --drive-consent] [--private NAME] [--seconds N]
 //!                  [--voice | --voice-file WAV] [--live [--live-provider SPEC] [--speak]]
-//!                  [--confirm ask|deny] [--yes]
+//!                  [--confirm ask|deny] [--yes] [--show-password-managers]
 //! ```
 //!
 //! A task is typed (`--text`), spoken (`--voice`: the microphone until Enter
@@ -13,6 +13,9 @@
 //! or `--seconds`). Drive posts real input and needs `--drive-consent`.
 //! Confirmations are denied unless `--confirm ask`: then each one is printed
 //! as a `confirm-request:` line and answered by a `yes` line on stdin.
+//!
+//! Password manager windows are blacked out of every frame unless
+//! `--show-password-managers` is given.
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
@@ -26,8 +29,8 @@ use crate::consent;
 use crate::disclosure;
 use crate::fakes;
 use crate::owner;
-use crate::privacy::{CaptureScope, TargetBinding, private_display};
-use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
+use crate::privacy::{CaptureScope, TargetBinding, WindowInfo, private_display};
+use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, DisplayInfo, Mode};
 use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 use crate::ui::{AnswerSource, AudioSource, UiObserver};
@@ -65,6 +68,9 @@ pub struct Args {
     pub drive_consent: bool,
     /// Ask about each confirmation (stdout line, stdin answer) instead of denying.
     pub confirm_ask: bool,
+    /// Send password manager windows as they are (`--show-password-managers`);
+    /// by default every frame blacks them out.
+    pub show_password_managers: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -82,6 +88,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         speak: false,
         drive_consent: false,
         confirm_ask: false,
+        show_password_managers: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -107,6 +114,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                     _ => return Err("confirm is ask or deny".into()),
                 }
             }
+            "--show-password-managers" => a.show_password_managers = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -145,7 +153,46 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT | --voice | --voice-file WAV | --live [--live-provider SPEC] [--speak]] [--mode dry-run|background|guide|drive --drive-consent] [--private NAME] [--seconds N] [--confirm ask|deny] [--yes]";
+/// Platforms whose `--private` session starts on the display showing the
+/// bound app (`private_display`) instead of display 1. On Windows and X11
+/// the app can sit on any monitor; a Wayland window stream is one display,
+/// which this picks too. macOS keeps display 1.
+fn picks_private_display(platform: Option<&str>) -> bool {
+    matches!(platform, Some("windows" | "linux"))
+}
+
+/// The display a `--private` session starts on when there are several: the
+/// one showing most of the bound app's top window. On Linux a window may not
+/// count as on screen yet at startup (X11 marks a window it starts tracking
+/// as not painted until Damage reports it drawn), so with none found the
+/// session starts on display 1, as before; capture still checks the bound
+/// instance on every frame. Windows keeps refusing (None).
+fn startup_private_display(
+    platform: Option<&str>,
+    binding: TargetBinding,
+    displays: &[DisplayInfo],
+    windows: &[WindowInfo],
+) -> Option<u32> {
+    private_display(binding, displays, windows).or_else(|| (platform == Some("linux")).then_some(1))
+}
+
+pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT | --voice | --voice-file WAV | --live [--live-provider SPEC] [--speak]] [--mode dry-run|background|guide|drive --drive-consent] [--private NAME] [--seconds N] [--confirm ask|deny] [--yes] [--show-password-managers]
+Without --text, check the brain connection and exit. The default mode is dry-run.
+--fake uses a simulated desktop. It does not select an offline model.";
+
+/// Handle help and argument errors before opening any desktop backend.
+pub fn cli_args() -> Result<Args, i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    parse_args(&args).map_err(|message| {
+        if message == USAGE {
+            println!("{message}");
+            0
+        } else {
+            eprintln!("{message}");
+            2
+        }
+    })
+}
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -197,13 +244,9 @@ pub fn exit_code(result: Result<(), String>) -> i32 {
 pub const ANOTHER_FREEFALL_EXIT: i32 = 3;
 
 pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match parse_args(&args) {
+    let a = match cli_args() {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
+        Err(code) => return code,
     };
     let backends = if a.fake {
         fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0
@@ -332,14 +375,20 @@ pub fn run_with_ui(
     cfg.drive_consent = a.drive_consent;
     cfg.live = a.live;
     cfg.voice_out = a.live && a.speak && hooks.speaker.is_some();
+    cfg.hide_password_managers = !a.show_password_managers;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
-        let display = if cfg.platform.as_deref() == Some("windows") {
+        let display = if picks_private_display(cfg.platform.as_deref()) {
             match backends.capture.displays().as_slice() {
                 [] => return Err("no display".into()),
                 [only] => only.id,
-                displays => private_display(hooks.target, displays, &backends.capture.windows())
-                    .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
+                displays => startup_private_display(
+                    cfg.platform.as_deref(),
+                    hooks.target,
+                    displays,
+                    &backends.capture.windows(),
+                )
+                .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
             }
         } else {
             1
@@ -351,6 +400,7 @@ pub fn run_with_ui(
         };
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
+    let windows_probe = a.fake && a.text.is_none() && cfg.platform.as_deref() == Some("windows");
     let mut c = Client::new(cfg, t, backends);
     c.cfg.drive_consent = ui.drive_consent || a.drive_consent;
     let voice = ui.audio.is_some() && a.text.is_none();
@@ -366,6 +416,22 @@ pub fn run_with_ui(
         c.set_answer_source(answers);
     }
     let created = c.start(Duration::from_secs(5))?;
+    // The Windows Start menu check shows its stdout: only the missing key
+    // hint, nothing else, and like any bare launch it sends no frame.
+    if windows_probe {
+        if let Some(env) = created.missing_key_env.as_deref() {
+            let name =
+                if !env.is_empty() && env.len() <= 128 && env.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                    env
+                } else {
+                    "the model API key"
+                };
+            output(format!(
+                "Missing model key. Set {name} in your user environment variables, then restart the brain and Freefall."
+            ));
+        }
+        return Ok(());
+    }
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
         output("brain verified: it is the brain this launch started".into());
@@ -681,6 +747,11 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
 /// pressed Esc twice (their own stop, reported as a line); an error when the
 /// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
 /// huge `--seconds` never overflows an `Instant`.
+///
+/// A request can be a task list (the brain's tasks/queue.py): the run ends
+/// when no task of the user's is left, each one gets the whole `budget`, and
+/// one that was stopped makes the run an error. Tasks the model added are not
+/// waited for: nothing starts them.
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
@@ -691,8 +762,11 @@ fn wait_for_task<T: Transport>(
     let mut last_frame = Duration::ZERO;
     let mut title = String::new();
     let mut label = String::new();
+    let mut open = Vec::new(); // the user's tasks that have not ended
+    let mut any_stopped = false;
+    let mut since = Duration::ZERO; // when the task running now could start
     loop {
-        let remaining = budget.saturating_sub(elapsed());
+        let remaining = budget.saturating_sub(elapsed().saturating_sub(since));
         if remaining.is_zero() {
             break;
         }
@@ -721,14 +795,22 @@ fn wait_for_task<T: Transport>(
             }
             Some(BrainEvent::TaskUpdated(t)) => {
                 // What the brain understood (a spoken task's transcript, for one).
-                if !t.title.is_empty() && t.title != title {
+                if !t.title.is_empty() && t.title != title && t.state != "queued" {
                     title = t.title.clone();
                     output(format!("task: {title}"));
                 }
-                match t.state.as_str() {
-                    "done" => return Ok(()),
-                    "stopped" => return Err("task stopped".into()),
-                    _ => {}
+                open.retain(|id| *id != t.task_id);
+                if matches!(t.state.as_str(), "done" | "stopped") {
+                    any_stopped |= t.state == "stopped";
+                    if !open.is_empty() {
+                        since = elapsed();
+                    } else if any_stopped {
+                        return Err("task stopped".into());
+                    } else {
+                        return Ok(());
+                    }
+                } else if t.origin.as_deref() == Some("user") {
+                    open.push(t.task_id);
                 }
             }
             // The brain refused the request before any task existed: no task
@@ -739,7 +821,7 @@ fn wait_for_task<T: Transport>(
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
-        if now >= budget {
+        if now.saturating_sub(since) >= budget {
             break;
         }
         if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
@@ -1171,6 +1253,65 @@ mod tests {
     }
 
     #[test]
+    fn a_task_list_runs_to_its_last_task() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        // (task id, state, origin) in the order the brain publishes them.
+        type Update = (u64, &'static str, &'static str);
+        let run = |updates: &[Update], times: &[u64]| {
+            let (transport, mut brain) = mem_pair();
+            let (backends, _) = fakes::backends(None);
+            let mut c = Client::new(ClientConfig::new("test"), transport, backends);
+            let created = json!({"session": "s_1", "brain": "test"});
+            brain
+                .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+                .unwrap();
+            c.start(Duration::from_secs(1)).unwrap();
+            for (i, (id, state, origin)) in updates.iter().enumerate() {
+                let task = json!({"task_id": id, "state": state, "title": format!("t{id}"), "origin": origin});
+                brain
+                    .send_text(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, i as u64 + 2, &task))
+                    .unwrap();
+            }
+            let budget = Duration::from_secs(10);
+            let mut clock = times.iter().copied().map(Duration::from_secs);
+            let mut lines = Vec::new();
+            let end = wait_for_task(
+                &mut c,
+                budget,
+                || clock.next().unwrap_or(Duration::from_secs(99)),
+                &mut |l| lines.push(l),
+                false,
+            );
+            (end, lines)
+        };
+        let listed = [(1, "active", "user"), (2, "queued", "user"), (1, "done", "user")];
+        let with = |more: &[Update]| [&listed[..], more].concat();
+        let still = [0; 40];
+
+        let (end, lines) = run(&with(&[(2, "active", "user"), (2, "done", "user")]), &still);
+        assert_eq!((end, lines), (Ok(()), vec!["task: t1".into(), "task: t2".into()]));
+        // The first one done is not the end of the run.
+        assert_eq!(run(&listed, &still).0, Err(TASK_TIMEOUT.into()));
+        // One that failed or never started: the run did not do what was asked.
+        assert_eq!(
+            run(&with(&[(2, "stopped", "user")]), &still).0,
+            Err("task stopped".into())
+        );
+        // A task the model added stays queued for good: not waited for.
+        let added = [(1, "active", "user"), (2, "queued", "model"), (1, "done", "user")];
+        assert_eq!(run(&added, &still).0, Ok(()));
+        // The second task has its own ten seconds: 8 + 8 is not a timeout.
+        let slow = [0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 8, 8, 8, 16, 16, 16, 16, 16, 16];
+        assert_eq!(
+            run(&with(&[(2, "active", "user"), (2, "done", "user")]), &slow).0,
+            Ok(())
+        );
+    }
+
+    #[test]
     fn refresh_only_while_the_task_is_pending() {
         use crate::protocol::{encode, ev};
         use crate::transport::mem_pair;
@@ -1210,6 +1351,62 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn linux_and_windows_start_private_mode_on_the_apps_display() {
+        let platform = |name: &str| ClientConfig::new(name).platform;
+        assert!(picks_private_display(platform("freefall-linux/0.2.0").as_deref()));
+        assert!(picks_private_display(platform("freefall-windows/0.2.0").as_deref()));
+        assert!(!picks_private_display(platform("freefall-macos/0.2.0").as_deref()));
+        assert!(!picks_private_display(None));
+    }
+
+    #[test]
+    fn linux_private_mode_starts_on_display_one_while_no_window_is_painted() {
+        let app = TargetBinding {
+            pid: 4242,
+            start_time: 7,
+        };
+        let display = |id, x| DisplayInfo {
+            id,
+            width_pt: 1280.0,
+            height_pt: 800.0,
+            scale: 1.0,
+            origin: [x, 0.0],
+        };
+        let displays = [display(1, 0.0), display(2, 1280.0)];
+        let on_second = [1400.0, 50.0, 400.0, 300.0];
+        // X11 at startup: the window is tracked but not painted yet.
+        let unpainted = [WindowInfo {
+            owner: app,
+            rect: on_second,
+            on_screen: false,
+        }];
+        assert_eq!(
+            startup_private_display(Some("linux"), app, &displays, &unpainted),
+            Some(1)
+        );
+        assert_eq!(startup_private_display(Some("linux"), app, &displays, &[]), Some(1));
+        // Windows still refuses a target with no visible window.
+        assert_eq!(
+            startup_private_display(Some("windows"), app, &displays, &unpainted),
+            None
+        );
+        // A window that is on screen picks its display, as before.
+        let painted = [WindowInfo {
+            owner: app,
+            rect: on_second,
+            on_screen: true,
+        }];
+        assert_eq!(
+            startup_private_display(Some("linux"), app, &displays, &painted),
+            Some(2)
+        );
+        assert_eq!(
+            startup_private_display(Some("windows"), app, &displays, &painted),
+            Some(2)
+        );
     }
 
     #[test]

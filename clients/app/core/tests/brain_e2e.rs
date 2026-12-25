@@ -163,6 +163,33 @@ fn a_dry_run_task_finishes_against_the_real_brain() {
     assert!(t.lines.iter().any(|l| l.contains("ok=true")), "{:?}", t.lines);
 }
 
+/// The brain runs "1. ... 2. ..." as two tasks (its tasks/queue.py): the run
+/// ends after the last one, not the first.
+#[test]
+fn a_task_list_runs_every_task_against_the_real_brain() {
+    let Some(py) = python() else { return };
+    let brain = fake_brain(&py);
+    let b = bridge(&brain.url, 20);
+    let id = b
+        .ask("1. show me a dry run\n2. show me another dry run", "dry-run", None)
+        .unwrap();
+    let t = finished(&b, id);
+    assert_eq!(t.state, TaskState::Done, "{t:?}");
+    let tasks: Vec<&String> = t.lines.iter().filter(|l| l.starts_with("task: ")).collect();
+    assert_eq!(
+        tasks,
+        ["task: show me a dry run", "task: show me another dry run"],
+        "{:?}",
+        t.lines
+    );
+    assert_eq!(
+        t.lines.iter().filter(|l| l.starts_with("say:")).count(),
+        2,
+        "{:?}",
+        t.lines
+    );
+}
+
 #[test]
 fn guide_mode_also_runs() {
     let Some(py) = python() else { return };

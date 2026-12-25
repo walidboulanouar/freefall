@@ -162,8 +162,12 @@ fn xvfb_end_to_end() {
 
     // 5. Background mode acts through AT-SPI without the pointer.
     let el = |t: &str| table.iter().find(|e| e.title.as_deref() == Some(t)).unwrap().clone();
+    // Counted from here: the drive tests below press the same button.
+    let before = status("FREEFALL_FIXTURE_STATUS")["pressed"].as_i64().unwrap();
     assert_eq!(ax.act(target, &el("Press me"), &AxAction::Press), Ok("ax-press"));
-    wait_for("the press", || status("FREEFALL_FIXTURE_STATUS")["pressed"] == 1);
+    wait_for("the press", || {
+        status("FREEFALL_FIXTURE_STATUS")["pressed"].as_i64().unwrap() == before + 1
+    });
     assert_eq!(ax.act(target, &el("Name"), &AxAction::Focus), Ok("ax-focus"));
     assert_eq!(
         ax.act(target, &el("Name"), &AxAction::Insert("Ada".into())),
@@ -242,6 +246,7 @@ fn xvfb_end_to_end() {
             speak: false,
             drive_consent: false,
             confirm_ask: false,
+            show_password_managers: false,
         };
         assert!(real.monitor.is_some(), "the XInput2 monitor started");
         let monitor = freefall_linux::require_monitor(Mode::DryRun, real.monitor).unwrap();

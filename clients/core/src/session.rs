@@ -20,6 +20,7 @@ use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
+use crate::typed::without_typed_text;
 use crate::ui::{AnswerSource, AudioMsg, AudioSource, ConfirmAnswer, DrawOp, UiEvent, UiObserver};
 
 #[derive(Debug, Clone)]
@@ -41,6 +42,9 @@ pub struct ClientConfig {
     pub live: bool,
     /// The session plays the Live model's voice: `voice.out` too.
     pub voice_out: bool,
+    /// Black out password manager windows in every frame (on by default;
+    /// `--show-password-managers` turns it off).
+    pub hide_password_managers: bool,
 }
 
 impl ClientConfig {
@@ -55,6 +59,7 @@ impl ClientConfig {
             owner_token: None,
             live: false,
             voice_out: false,
+            hide_password_managers: true,
         }
     }
 }
@@ -454,13 +459,18 @@ impl<T: Transport> Client<T> {
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
         let windows = self.b.capture.windows();
-        let plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
+        let mut plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
             Ok(p) => p,
             Err(why) => {
                 self.log.push(format!("no frame: {why:?}"));
                 return Ok(false);
             }
         };
+        if self.cfg.hide_password_managers {
+            // Read before the grab; the backend reads again after it (CapturePlan::hidden_after_grab).
+            plan.hide = privacy::hidden_rects(&self.b.capture.password_manager_windows(), plan.region);
+            plan.hide_password_managers = true;
+        }
         // Commands run in this same loop, so every input acknowledged so far
         // was posted before this instant and none during the grab.
         let captured = self.now();
@@ -597,7 +607,8 @@ impl<T: Transport> Client<T> {
                 if e.code.starts_with("audio") {
                     self.audio_error = Some(e.message.clone());
                 }
-                self.log.push(format!("brain error {}: {}", e.code, e.message));
+                self.log
+                    .push(without_typed_text(&format!("brain error {}: {}", e.code, e.message)));
                 self.notify(UiEvent::Error {
                     code: e.code.clone(),
                     message: e.message.clone(),
@@ -611,7 +622,8 @@ impl<T: Transport> Client<T> {
                 // The user decides: no reply until answered; no answer is a denial.
                 let wait = Duration::try_from_secs_f64(r.countdown_s.clamp(0.0, 600.0)).unwrap_or(Duration::ZERO);
                 self.pending.push((r.confirm_id.clone(), Instant::now() + wait));
-                self.log.push(format!("confirm asked: {}", r.summary));
+                self.log
+                    .push(without_typed_text(&format!("confirm asked: {}", r.summary)));
                 self.notify(UiEvent::Confirm {
                     confirm_id: r.confirm_id.clone(),
                     summary: r.summary.clone(),
@@ -624,7 +636,9 @@ impl<T: Transport> Client<T> {
                         Some(ask) => ask(r),
                         None => self.cfg.confirm == ConfirmPolicy::Approve,
                     };
-                self.log.push(format!("confirm {:?}: {}", approved, r.summary));
+                // The summary is the line asked about: a typed value prints as its length.
+                self.log
+                    .push(without_typed_text(&format!("confirm {:?}: {}", approved, r.summary)));
                 self.send(
                     ev::CONFIRM_REPLY,
                     &ConfirmReply {
@@ -925,14 +939,22 @@ impl<T: Transport> Client<T> {
         if let Line::Open { target } = &line {
             return self.open(target);
         }
-        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
-        let events = plan::plan(&line, &mapping)?;
+        let mapping = if plan::needs_mapping(&line) {
+            let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+            let mapping = self
+                .frames
+                .iter()
+                .find(|(s, _)| *s == seq)
+                .map(|(_, m)| *m)
+                .ok_or("no_frame_mapping")?;
+            Some(mapping)
+        } else {
+            None
+        };
+        let events = match mapping {
+            Some(mapping) => plan::plan(&line, &mapping)?,
+            None => plan::plan_unmapped(&line)?,
+        };
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
@@ -944,6 +966,20 @@ impl<T: Transport> Client<T> {
         // need the yes too; text that leaves the field with Tab and goes on
         // lands in a field this read never saw, so it needs one whatever the
         // focus (found in review).
+        // On a frame this client no longer holds (or none named), those
+        // lines stay refused even with the yes, as before keys and text ran
+        // without their frame: credentials are only typed against the frame
+        // the user saw. Keys and text into any other field still run.
+        let frame_retained = c
+            .frame_seq
+            .or(c.seq)
+            .is_some_and(|seq| self.frames.iter().any(|(s, _)| *s == seq));
+        if mapping.is_none()
+            && !frame_retained
+            && (leaves_field_then_types(&line) || (into_focused_field(&line) && self.types_into_secure()))
+        {
+            return Err("no_frame_mapping".into());
+        }
         if c.confirmed != Some(true)
             && (leaves_field_then_types(&line) || (into_focused_field(&line) && self.types_into_secure()))
         {
@@ -952,7 +988,7 @@ impl<T: Transport> Client<T> {
         let via = self.post(&c.cmd_id, &events, target)?;
         match line {
             Line::Click { x, y, .. } | Line::Double { x, y } => {
-                self.clicked = Some(((x, y), mapping));
+                self.clicked = Some(((x, y), mapping.expect("click requires a frame mapping")));
                 self.secure_focus = false;
             }
             _ => {}

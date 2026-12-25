@@ -464,6 +464,8 @@ impl Bridge {
             speak: false,
             drive_consent: false,
             confirm_ask: false,
+            // Password manager windows stay black in every frame.
+            show_password_managers: false,
         };
         let name = self.factory.client_name();
         let this = self.clone();
