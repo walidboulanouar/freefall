@@ -14,13 +14,13 @@ import base64
 import json
 import ssl
 from typing import Any, AsyncIterator, Sequence
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from ..config import ws_proxy
+from ..config import _is_loopback, ws_proxy
 from ..providers.base import ProviderError
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage
@@ -63,12 +63,16 @@ class OpenAIRealtimeBackend:
         silence_ms: int = 300,
         speak: bool = False,
         transcribe: str | None = "gpt-4o-mini-transcribe",
+        vendor: str | None = None,
+        allow_empty_key: bool = False,
     ):
-        if not api_key:
+        if vendor is not None:
+            self.vendor = vendor
+        if not api_key and not allow_empty_key:
             raise ProviderError(f"no {self.vendor} API key")
         self.model = model
         self.name = f"{self.vendor}-realtime:{model}"
-        self._key = api_key
+        self._key = api_key or ""
         self.base_url = base_url.rstrip("/")
         self.silence_ms = silence_ms
         self.speak = speak
@@ -82,9 +86,17 @@ class OpenAIRealtimeBackend:
         self.frames_sent = 0
         self.reconnects = 0
         self._last_audio = 0
+        self._last_transcript_in = ""
 
     def url(self) -> str:
-        return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
+        base = self.base_url.rstrip("/")
+        if base.startswith("https://"):
+            ws_base = "wss://" + base[len("https://") :]
+        elif base.startswith("http://"):
+            ws_base = "ws://" + base[len("http://") :]
+        else:
+            ws_base = base
+        return ws_base + "/realtime?" + urlencode({"model": self.model})
 
     def session_update(self, system: str, tools: Sequence[ToolSpec]) -> dict:
         audio_in: dict[str, Any] = {
@@ -113,10 +125,11 @@ class OpenAIRealtimeBackend:
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         url = self.url()
+        headers = {"Authorization": f"Bearer {self._key}"} if self._key else {}
         self._cm = connect(
             url,
-            ssl=ssl.create_default_context(cafile=certifi.where()),
-            additional_headers={"Authorization": f"Bearer {self._key}"},
+            ssl=ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None,
+            additional_headers=headers,
             max_size=16 << 20,
             proxy=ws_proxy(url),
         )
@@ -203,7 +216,15 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
             elif kind == "conversation.item.input_audio_transcription.delta":
                 yield LiveEvent("transcript_in", text=ev.get("delta", ""))
+            elif kind == "conversation.item.input_audio_transcription.updated":
+                # Some Realtime providers (e.g. xAI) emit cumulative snapshots.
+                snap = ev.get("transcript", "")
+                delta = snap[len(self._last_transcript_in) :] if snap.startswith(self._last_transcript_in) else snap
+                self._last_transcript_in = snap
+                if delta:
+                    yield LiveEvent("transcript_in", text=delta)
             elif kind == "conversation.item.input_audio_transcription.completed":
+                self._last_transcript_in = ""
                 yield LiveEvent("transcript_in", text=ev.get("transcript", ""), final=True)
             elif kind == "input_audio_buffer.speech_started":
                 yield LiveEvent("activity", active=True)
@@ -240,7 +261,23 @@ class OpenAIRealtimeBackend:
                 pass
 
 
-def create(model: str, config, **kw) -> OpenAIRealtimeBackend:
+def create(model: str, config, *, vendor: str = "openai", **kw) -> OpenAIRealtimeBackend:
+    if vendor in ("openai-realtime-compatible", "realtime-compatible"):
+        base_url = (
+            config.base_url("openai-realtime-compatible")
+            or config.base_url("openai-compatible")
+            or "http://localhost:8000/v1"
+        )
+        api_key = config.api_key("openai-realtime-compatible") or config.api_key("openai-compatible")
+        allow_empty = _is_loopback(urlsplit(base_url).hostname)
+        return OpenAIRealtimeBackend(
+            model or "gpt-realtime-2.1",
+            api_key=api_key,
+            base_url=base_url,
+            vendor="openai-realtime-compatible",
+            allow_empty_key=allow_empty,
+            **kw,
+        )
     return OpenAIRealtimeBackend(
         model or "gpt-realtime-2.1",
         api_key=config.api_key("openai"),

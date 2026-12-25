@@ -22,6 +22,8 @@ PRICES: dict[str, dict[str, float]] = {
     "gemini-live-duplex-1": dict(in_text=1.50, in_audio=0, in_image=0, out_text=7.50, out_audio=0),
     "gpt-realtime-2.1": dict(in_text=4.00, in_audio=32.00, in_image=5.00, out_text=24.00, out_audio=64.00),
     "gpt-realtime-2.1-mini": dict(in_text=0.60, in_audio=10.00, in_image=0.80, out_text=2.40, out_audio=20.00),
+    "gpt-4o-realtime-preview": dict(in_text=5.00, in_audio=40.00, in_image=5.00, out_text=20.00, out_audio=80.00),
+    "gpt-4o-mini-realtime-preview": dict(in_text=0.60, in_audio=10.00, in_image=0.60, out_text=2.40, out_audio=20.00),
     "qwen3.8-omni-flash-realtime": dict(in_text=0.23, in_audio=0.93, in_image=0.23, out_text=0.70, out_audio=1.87),
     # planner and helper models
     "gemini-3.5-flash-lite": dict(in_text=0.30, in_audio=0.30, in_image=0.30, out_text=2.50, out_audio=2.50),

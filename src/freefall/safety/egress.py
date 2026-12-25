@@ -34,12 +34,25 @@ OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
 OFFLINE_PROVIDERS = frozenset({"fake"})
 # Vendors that talk to a server the user runs: local only when its configured
 # address is loopback (Config.base_url, which the user config sets).
-SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron"})
+SELF_HOSTED = frozenset(
+    {
+        "openai-compatible",
+        "openai-realtime-compatible",
+        "realtime-compatible",
+        "ollama",
+        "lmstudio",
+        "vllm",
+        "nemotron",
+    }
+)
 
 
 def _loopback_server(cfg: Config, vendor: str) -> bool:
     try:
-        url = cfg.base_url(vendor)
+        if vendor in ("openai-realtime-compatible", "realtime-compatible"):
+            url = cfg.base_url("openai-realtime-compatible") or cfg.base_url("openai-compatible")
+        else:
+            url = cfg.base_url(vendor)
     except ValueError:
         return False
     if not url and vendor == "nemotron":

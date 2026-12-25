@@ -36,6 +36,11 @@ LIVE_VENDORS = {
     "openai-realtime": "openai",
     "realtime": "openai",
     "openai": "openai",
+    "openai-realtime-compatible": "openai",
+    "realtime-compatible": "openai",
+    "xai": "xai",
+    "grok": "xai",
+    "grok-realtime": "xai",
     "qwen": "qwen",
     "qwen-omni": "qwen",
     "dashscope": "qwen",
@@ -49,7 +54,8 @@ def make_backend(spec: str | None, config, **kw) -> LiveBackend:
     if mod is None:
         raise ValueError(f"unknown live provider {vendor!r}; known: {', '.join(sorted(LIVE_VENDORS))}")
     module = importlib.import_module(f"{__name__}.{mod}")
-    return module.create(model, config, **kw)
+    extra = {"vendor": vendor} if mod == "openai" else {}
+    return module.create(model, config, **extra, **kw)
 
 
 # When the chosen Live model cannot connect (quota, model not served), the
@@ -58,6 +64,8 @@ def make_backend(spec: str | None, config, **kw) -> LiveBackend:
 FALLBACKS: dict[tuple[str, str], tuple[str, ...]] = {
     ("gemini", "gemini-live-1"): ("gemini-live:gemini-4-live",),
     ("interactions", "gemini-live-duplex-1"): ("gemini-live:gemini-live-1", "gemini-live:gemini-4-live"),
+    ("openai", "gpt-realtime"): ("openai-realtime:gpt-4o-realtime-preview", "openai-realtime:gpt-4o-mini-realtime-preview"),
+    ("xai", "grok-voice-latest"): ("xai:grok-voice-think-fast-1.0",),
 }
 
 

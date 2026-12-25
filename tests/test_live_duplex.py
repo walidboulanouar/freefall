@@ -92,8 +92,11 @@ def test_fallbacks_stay_with_the_same_company():
     assert fallbacks("gemini-live:gemini-live-1") == ("gemini-live:gemini-4-live",)
     assert fallbacks("gemini-duplex:gemini-live-duplex-1")[0] == "gemini-live:gemini-live-1"
     assert fallbacks("openai-realtime:gpt-realtime-2.1") == ()
-    for alts in FALLBACKS.values():
-        assert all(a.startswith("gemini-") for a in alts)  # Google only
+    from freefall.cli import _key_vendor
+
+    for (mod, _), alts in FALLBACKS.items():
+        company = "gemini" if mod == "interactions" else mod
+        assert all(_key_vendor(a) == company for a in alts)  # same company only
 
 
 def test_make_backend_builds_the_duplex_backend_and_needs_a_key(monkeypatch):
