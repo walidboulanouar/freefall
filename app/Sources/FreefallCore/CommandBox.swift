@@ -39,7 +39,7 @@ public enum CommandBox {
         let fix = "Pick another in Settings > Shortcuts > Open the command box."
         if open == talk { return "\(open.display) is your talk shortcut, so it cannot also open the command box. \(fix)" }
         if open == stop { return "\(open.display) is your stop shortcut, so it cannot also open the command box. \(fix)" }
-        if systemHeld { return "\(open.display) switches the keyboard input source on this Mac. \(fix)" }
+        if systemHeld { return L10n.tr("%@ switches the keyboard input source on this Mac. %@", open.display, fix) }
         if !registered { return "\(open.display) is already used by another app. \(fix)" }
         return nil
     }
