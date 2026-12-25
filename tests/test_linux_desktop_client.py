@@ -52,3 +52,41 @@ def test_task_record_and_step_timings() -> None:
     )
     assert rec.landed is True
     assert rec.duration == 2.5
+
+
+def test_windows_and_tts_selection_headless(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    pytest.importorskip("PyQt6")
+    pytest.importorskip("mss")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+
+    from PyQt6.QtWidgets import QApplication
+    from freefall_app import state as st_mod
+    from freefall_app.history_window import HistoryWindow
+    from freefall_app.onboarding_window import OnboardingWindow
+    from freefall_app.overlay_window import OverlayWindow
+    from freefall_app.popover_window import PopoverWindow
+    from freefall_app.settings_window import SettingsWindow
+
+    monkeypatch.setattr(st_mod, "CONFIG_DIR", tmp_path / "cfg")
+    monkeypatch.setattr(st_mod, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(st_mod, "SETTINGS_FILE", tmp_path / "cfg" / "settings.json")
+    monkeypatch.setattr(st_mod, "KEYS_FILE", tmp_path / "cfg" / "keys.json")
+    monkeypatch.setattr(st_mod, "HISTORY_FILE", tmp_path / "data" / "history.json")
+
+    app = QApplication.instance() or QApplication([])
+    st = st_mod.AppState()
+    assert [m["id"] for m in st_mod.LOCAL_TTS_MODELS] == ["edge:brian", "kokoro:v1", "system"]
+    st.set_mode("guide")
+    assert st.mode == "guide"
+
+    windows = [
+        PopoverWindow(st),
+        OverlayWindow(model=st.buddy, drawing=st.drawing),
+        SettingsWindow(st),
+        OnboardingWindow(st),
+        HistoryWindow(st),
+    ]
+    for win in windows:
+        win.grab()
+        win.close()
+    app.processEvents()
