@@ -57,7 +57,7 @@ Tools:
     circle @"target" 30    step 1 @"target" "Type here"    label @"target" "This one"    arrow 40 40 @"target"
     answer "a written answer with details"    clear
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
-- task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+- task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "steer" redirects the active delegated job without stopping it, "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
@@ -122,11 +122,11 @@ TOOLS = [
     ),
     ToolSpec(
         "task",
-        "Task list and delegation. op: delegate (planner runs a long job in the background), add, status, stop.",
+        "Task list and delegation. op: delegate (planner runs a long job in the background), steer (redirect the active job mid-run), add, status, stop.",
         {
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ["delegate", "add", "status", "stop"]},
+                "op": {"type": "string", "enum": ["delegate", "steer", "add", "status", "stop"]},
                 "text": {"type": "string"},
             },
             "required": ["op"],
@@ -869,6 +869,8 @@ class LiveAgent:
                 **({"list": t["list"]} if t.get("list") else {}),  # a task list: every task id, in order
                 "note": "the planner is working; you will get a note when it ends",
             }
+        if op == "steer":
+            return await s.steer(text)
         if op == "add":
             t = s.tasks.add(text)
             await s.publish_tasks()

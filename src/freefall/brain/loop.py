@@ -1035,6 +1035,20 @@ class Brain:
         self.interrupted.set()
         self._log("interrupt", reason=reason)
 
+    def steer(self, text: str) -> bool:
+        """Redirect an in-flight run without treating the correction as a user takeover."""
+        clean = " ".join(text.split())
+        if not clean:
+            return False
+        clean = clean[:300]
+        note = f"User steered mid-task: {clean}"
+        self.transcript.append(clean)
+        self.feedback.append(note)
+        self.hints.append(note)
+        self.interrupt("steered")
+        self._log("steer", text=clean)
+        return True
+
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
         self.transcript.append(text)

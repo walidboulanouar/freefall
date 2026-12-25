@@ -1647,6 +1647,20 @@ class Session:
             self.fresh_after = None
             return
 
+    async def steer(self, text: str) -> dict:
+        """Redirect the active planner task mid-run without stopping it."""
+        clean = " ".join(text.split())
+        if not clean:
+            return {"ok": False, "error": "steer needs text"}
+        b = self.planning
+        task_id = self.current
+        if b is None or task_id is None:
+            return {"ok": False, "error": "no active task to steer"}
+        b.steer(clean)
+        self.tasks.note(f"Steered: {clean[:200]}", task_id)
+        await self.publish_tasks()
+        return {"ok": True, "task_id": task_id, "steered": clean[:300]}
+
     async def _cancelled_job(self, t):
         # Closing Live can cancel a job through its delegate watcher.
         # Explicit Stop and session shutdown already finish it in stop().
