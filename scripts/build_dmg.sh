@@ -1,9 +1,12 @@
 #!/bin/sh
 # Build dist/Freefall.dmg: Freefall.app with its brain inside, for a Mac with
-# no Command Line Tools, no Python and no clone (macOS 14+, Apple silicon).
+# no Command Line Tools, no Python and no clone (macOS 14+). On an Intel Mac
+# the result is for Intel Macs: dist/Freefall-macOS-intel.dmg.
 #
 #   scripts/build_dmg.sh             build, sign, and notarize when credentials are set
 #   scripts/build_dmg.sh --check     then run scripts/check_dmg.sh on the result
+#   FREEFALL_ARCH=x86_64 scripts/build_dmg.sh
+#                                    the Intel one on an Apple silicon Mac (needs Rosetta)
 #
 # The build machine needs what `make app` needs (Command Line Tools with
 # Swift 6, Python 3.11+ to run the helper) plus network for the pinned runtime
@@ -16,18 +19,17 @@
 #
 # Without FREEFALL_SIGN_ID the app and DMG are ad-hoc signed and notarization is
 # skipped (said clearly at the end). With FREEFALL_SIGN_ID and only part of the
-# notary key set, the build stops. Output: dist/Freefall.dmg, dist/SHA256SUMS.
+# notary key set, the build stops. Output: the DMG and SHA256SUMS in dist/.
 # Intermediate files: build/dmg/ (FREEFALL_DMG_WORK to move it).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${FREEFALL_DMG_WORK:-$ROOT/build/dmg}"
 DIST="${FREEFALL_DMG_DIST:-$ROOT/dist}"
-DMG="$DIST/Freefall.dmg"
 CHECK=0
 for arg in "$@"; do
   case "$arg" in
     --check) CHECK=1 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg (see --help)"; exit 2 ;;
   esac
 done
@@ -37,7 +39,22 @@ fail() { printf '\nerror: %s\n' "$1" >&2; exit 1; }
 START=$(date +%s)
 
 [ "$(uname -s)" = Darwin ] || fail "the DMG is built on macOS"
-[ "$(uname -m)" = arm64 ] || fail "the bundled runtime is Apple silicon only for now; build on an Apple silicon Mac"
+# This Mac's chip. A shell under Rosetta gets x86_64 from uname on Apple silicon
+# too, so ask the hardware first.
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then HOST_ARCH=arm64; else HOST_ARCH="$(uname -m)"; fi
+ARCH="${FREEFALL_ARCH:-$HOST_ARCH}"
+case "$ARCH" in
+  arm64) DMG_NAME=Freefall.dmg ;;
+  x86_64) DMG_NAME=Freefall-macOS-intel.dmg ;;
+  *) fail "FREEFALL_ARCH is arm64 (Apple silicon) or x86_64 (Intel), not $ARCH" ;;
+esac
+DMG="$DIST/$DMG_NAME"
+if [ "$ARCH" != "$HOST_ARCH" ]; then
+  [ "$HOST_ARCH" = arm64 ] || fail "an Intel Mac can only build the Intel app: the build runs the brain it makes"
+  arch -x86_64 /usr/bin/true 2>/dev/null || fail "the Intel build needs Rosetta on this Mac: softwareupdate --install-rosetta"
+fi
+# Swift builds for the chip this shell runs as, unless bundle.sh is told otherwise.
+if [ "$ARCH" != "$(uname -m)" ]; then FREEFALL_ARCH="$ARCH"; export FREEFALL_ARCH; fi
 command -v swift >/dev/null 2>&1 || fail "Swift is missing on this build machine: xcode-select --install"
 
 pick_python() {
@@ -69,16 +86,18 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 ditto "$ROOT/app/build/Freefall.app" "$STAGE/Freefall.app"
 APP="$STAGE/Freefall.app"
+lipo "$APP/Contents/MacOS/Freefall" -verify_arch "$ARCH" || fail "Swift did not build the app for $ARCH"
 # Debug symbols carry this machine's build paths (object files, home folder):
 # strip them before signing. check_dmg.sh greps the result for the build root.
 strip -S "$APP/Contents/MacOS/Freefall"
 
 # ---------------------------------------------------------------- brain
 step "Bundled brain (pinned runtime and dependencies)"
-"$HOST_PY" "$HELPER" stage --app "$APP" --cache "$WORK/cache"
+"$HOST_PY" "$HELPER" stage --app "$APP" --cache "$WORK/cache" --arch "$ARCH"
 
 step "Signature"
-"$HOST_PY" "$HELPER" sign --app "$APP" --identity "$IDENTITY" --work "$WORK"
+"$HOST_PY" "$HELPER" sign --app "$APP" --identity "$IDENTITY" --work "$WORK" --arch "$ARCH"
+"$HOST_PY" "$HELPER" callbacks --app "$APP"
 
 # Every build, not only with --check: a DMG never ships with this machine's paths.
 step "Leak check"
@@ -105,7 +124,7 @@ if [ "$MODE" = notarize ]; then
 fi
 
 # ---------------------------------------------------------------- dmg
-step "Freefall.dmg"
+step "$DMG_NAME"
 ROOTDIR="$WORK/dmgroot"
 rm -rf "$ROOTDIR" "$DMG"
 mkdir -p "$ROOTDIR"
@@ -124,7 +143,7 @@ if [ "$MODE" = notarize ]; then
   spctl --assess --type open --context context:primary-signature --verbose "$DMG"
 fi
 hdiutil verify -quiet "$DMG"
-( cd "$DIST" && shasum -a 256 Freefall.dmg > SHA256SUMS )
+( cd "$DIST" && shasum -a 256 "$DMG_NAME" > SHA256SUMS )
 
 # ---------------------------------------------------------------- done
 END=$(date +%s)

@@ -23,6 +23,12 @@ if SCRIPT is None:
 
 IS_MAC = sys.platform == "darwin" and shutil.which("hdiutil") is not None
 DMG = "Freefall-macOS.dmg"
+INTEL_DMG = "Freefall-macOS-intel.dmg"
+# What the installer asks for on the Mac these tests run on, also under Rosetta.
+SILICON = (
+    not IS_MAC or subprocess.run(["sysctl", "-n", "hw.optional.arm64"], capture_output=True).stdout.strip() == b"1"
+)
+OWN_DMG = DMG if SILICON else INTEL_DMG
 APPIMAGE = "Freefall-linux-x86_64.AppImage"
 
 
@@ -63,7 +69,7 @@ def mounted(tmp_path: Path) -> bool:
 
 @pytest.fixture
 def mac_release(tmp_path):
-    """A release folder with a real DMG holding a tiny Freefall.app."""
+    """A release folder with a real DMG for this Mac holding a tiny Freefall.app."""
     if not IS_MAC:
         pytest.skip("needs macOS hdiutil")
     src = tmp_path / "dmgroot"
@@ -91,7 +97,7 @@ def mac_release(tmp_path):
             "-format",
             "UDZO",
             "-ov",
-            str(release / DMG),
+            str(release / OWN_DMG),
         ],
         check=True,
         timeout=120,
@@ -142,7 +148,7 @@ def test_script_runs_only_from_its_last_line():
 
 
 def test_good_hash_installs_the_app(tmp_path, mac_release):
-    write_sums(mac_release, {DMG: sha256(mac_release / DMG)})
+    write_sums(mac_release, {OWN_DMG: sha256(mac_release / OWN_DMG)})
     dest = tmp_path / "Apps"
     r = run(tmp_path, mac_release, dest)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -155,7 +161,7 @@ def test_good_hash_installs_the_app(tmp_path, mac_release):
 
 
 def test_good_hash_replaces_an_older_install(tmp_path, mac_release):
-    write_sums(mac_release, {DMG: sha256(mac_release / DMG).upper()})  # case of the hex does not matter
+    write_sums(mac_release, {OWN_DMG: sha256(mac_release / OWN_DMG).upper()})  # case of the hex does not matter
     dest = tmp_path / "Apps"
     (dest / "Freefall.app" / "old").mkdir(parents=True)
     r = run(tmp_path, mac_release, dest)
@@ -166,13 +172,13 @@ def test_good_hash_replaces_an_older_install(tmp_path, mac_release):
 
 @pytest.mark.parametrize("sums", ["bad", "missing", "malformed"])
 def test_bad_or_missing_hash_installs_nothing(tmp_path, mac_release, sums):
-    good = sha256(mac_release / DMG)
+    good = sha256(mac_release / OWN_DMG)
     if sums == "bad":
-        write_sums(mac_release, {DMG: good[:-1] + ("0" if good[-1] != "0" else "1")})
+        write_sums(mac_release, {OWN_DMG: good[:-1] + ("0" if good[-1] != "0" else "1")})
     elif sums == "missing":
         write_sums(mac_release, {"Freefall-other.dmg": good})
     else:
-        write_sums(mac_release, {DMG: good[:40]})
+        write_sums(mac_release, {OWN_DMG: good[:40]})
     dest = tmp_path / "Apps"
     r = run(tmp_path, mac_release, dest)
     assert r.returncode != 0
@@ -182,13 +188,69 @@ def test_bad_or_missing_hash_installs_nothing(tmp_path, mac_release, sums):
 
 
 def test_bad_hash_keeps_the_existing_install(tmp_path, mac_release):
-    write_sums(mac_release, {DMG: "0" * 64})
+    write_sums(mac_release, {OWN_DMG: "0" * 64})
     dest = tmp_path / "Apps"
     keep = dest / "Freefall.app" / "keep"
     keep.mkdir(parents=True)
     r = run(tmp_path, mac_release, dest)
     assert r.returncode != 0 and "checksum mismatch" in r.stderr
     assert keep.exists() and sorted(p.name for p in dest.iterdir()) == ["Freefall.app"]
+
+
+# Which Mac gets which app. The Mac tools the script calls are stand-ins, so
+# this runs on any computer; "mounting" a DMG gives an app that holds its bytes.
+FAKE_MAC = {
+    "sw_vers": "echo 15.7",
+    "sysctl": '[ "$2 $FAKE_SILICON" = "hw.optional.arm64 1" ] && echo 1',
+    "hdiutil": 'for last; do :; done\n[ "$1" = attach ] || exit 0\n'
+    'while [ "$1" != -mountpoint ]; do shift; done\nmkdir "$2/Freefall.app" && cp "$last" "$2/Freefall.app/dmg"',
+    "ditto": 'cp -R "$1" "$2"',
+    "xattr": "exit 0",
+    "pgrep": "exit 1",
+}
+
+
+def install_on(tmp_path: Path, uname: str, silicon: bool, files: list[str], listed: list[str] | None = None):
+    release, tools = tmp_path / "release", tmp_path / "tools"
+    release.mkdir()
+    tools.mkdir()
+    for name in files:
+        (release / name).write_bytes(name.encode())
+    write_sums(release, {n: sha256(release / n) for n in (files if listed is None else listed)})
+    for name, body in FAKE_MAC.items():
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    dest = tmp_path / "Apps"
+    path = f"{tools}{os.pathsep}{os.environ['PATH']}"
+    r = run(
+        tmp_path, release, dest, PATH=path, FREEFALL_OS="Darwin", FREEFALL_ARCH=uname, FAKE_SILICON=str(int(silicon))
+    )
+    got = dest / "Freefall.app" / "dmg"
+    return r, got.read_text(encoding="utf-8") if got.exists() else None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs sh")
+@pytest.mark.parametrize(
+    "uname, silicon, expected",
+    [
+        ("x86_64", False, INTEL_DMG),
+        ("arm64", True, DMG),
+        ("x86_64", True, DMG),  # a shell under Rosetta on Apple silicon
+    ],
+)
+def test_each_mac_gets_the_app_for_its_chip(tmp_path, uname, silicon, expected):
+    r, got = install_on(tmp_path, uname, silicon, [DMG, INTEL_DMG])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert got == expected
+    assert not leftovers(tmp_path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs sh")
+def test_an_intel_mac_never_gets_the_apple_silicon_app(tmp_path):
+    r, got = install_on(tmp_path, "x86_64", False, [DMG])
+    assert r.returncode != 0 and got is None
+    assert "Intel chip" in r.stderr and "nothing was installed" in r.stderr
+    assert not leftovers(tmp_path)
 
 
 def test_missing_release_fails(tmp_path):

@@ -6,6 +6,7 @@ and tested on its own:
     python3 scripts/dmg_brain.py fetch  --cache DIR            download + verify the pinned runtime
     python3 scripts/dmg_brain.py stage  --app APP --cache DIR  runtime + pinned brain into APP/Contents/Resources/brain
     python3 scripts/dmg_brain.py sign   --app APP [--identity ID]  sign the brain inside out, then the app
+    python3 scripts/dmg_brain.py callbacks --app APP           the signed brain may still create callbacks
     python3 scripts/dmg_brain.py plan                          which release steps the environment allows
     python3 scripts/dmg_brain.py lock                          regenerate scripts/brain-lock.txt and
                                                                scripts/brain-lock-windows.txt (needs uv)
@@ -13,6 +14,10 @@ and tested on its own:
     python  scripts/dmg_brain.py check-lock   --target windows  the Windows lock matches the pins (build-msi.ps1)
     python  scripts/dmg_brain.py check-report --target windows --report FILE
                                                                pip installed exact pins only (build-msi.ps1)
+
+fetch, stage and sign take --arch arm64 or x86_64, the Mac the app is for
+(default: this one). Staging runs the brain it builds, so an Apple silicon Mac
+can build for both (Rosetta runs the Intel one) and an Intel Mac only for itself.
 
 The runtime is a relocatable CPython from python-build-standalone, pinned by
 exact release, version and SHA-256 below. The brain's dependencies are the
@@ -28,6 +33,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform as host
 import plistlib
 import re
 import shutil
@@ -40,18 +46,32 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 # ---------------------------------------------------------------- the pin
-# Bump deliberately: change all four together (the release's SHA256SUMS has
-# the checksum), then rebuild and run scripts/check_dmg.sh.
-RUNTIME = {
-    "python": "3.13.18",
-    "release": "20261124",
-    "asset": "cpython-3.13.18+20261124-aarch64-apple-darwin-install_only_stripped.tar.gz",
-    "sha256": "296f0903cccda15a5c9d3d8393cd2204718aeffd9b095a00f812d75c7b1c0967",
+# One runtime per Mac chip, named as `uname -m` names it. Bump deliberately:
+# change all four values of both together (the release's SHA256SUMS has the
+# checksums), then rebuild and run scripts/check_dmg.sh.
+RUNTIMES = {
+    "arm64": {
+        "python": "3.13.18",
+        "release": "20261124",
+        "asset": "cpython-3.13.18+20261124-aarch64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "296f0903cccda15a5c9d3d8393cd2204718aeffd9b095a00f812d75c7b1c0967",
+    },
+    "x86_64": {
+        "python": "3.13.18",
+        "release": "20261124",
+        "asset": "cpython-3.13.18+20261124-x86_64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "bb16e167ec9e38368118ce3e43ba2c7852fea2cdba16e1852555a8997747f78a",
+    },
 }
-RUNTIME_URL = (
-    "https://github.com/astral-sh/python-build-standalone/releases/download/"
-    f"{RUNTIME['release']}/{RUNTIME['asset'].replace('+', '%2B')}"
-)
+
+
+def runtime_url(arch: str) -> str:
+    runtime = RUNTIMES[arch]
+    return (
+        "https://github.com/astral-sh/python-build-standalone/releases/download/"
+        f"{runtime['release']}/{runtime['asset'].replace('+', '%2B')}"
+    )
+
 
 LOCK = ROOT / "scripts" / "brain-lock.txt"  # every wheel the brain installs, by SHA-256
 # The Windows MSI's brain (clients/windows/packaging/build-msi.ps1): base
@@ -61,7 +81,7 @@ WINDOWS_PY_MINOR = "3.13"
 INDEX_URL = "https://pypi.org/simple"
 BRAIN_DIR = "Contents/Resources/brain"  # inside Freefall.app
 PY_REL = "python/bin/python3"  # inside BRAIN_DIR; BrainLaunch.swift uses the same path
-PY_MINOR = ".".join(RUNTIME["python"].split(".")[:2])
+PY_MINOR = ".".join(RUNTIMES["arm64"]["python"].split(".")[:2])
 
 # Parts of the runtime the brain never uses: GUI toolkits, test suites,
 # headers, the static library, installers, and their command-line tools.
@@ -94,13 +114,14 @@ def sha256(path: Path) -> str:
 
 
 # ---------------------------------------------------------------- fetch
-def fetch(cache: Path) -> Path:
+def fetch(cache: Path, arch: str) -> Path:
     """The pinned runtime tarball, downloaded once into `cache` and verified
     on every use. A mismatch deletes the file and stops the build."""
+    runtime = RUNTIMES[arch]
     cache.mkdir(parents=True, exist_ok=True)
-    dest = cache / RUNTIME["asset"]
+    dest = cache / runtime["asset"]
     if not dest.exists():
-        log(f"downloading {RUNTIME['asset']}")
+        log(f"downloading {runtime['asset']}")
         with tempfile.TemporaryDirectory(prefix="runtime-", dir=cache) as scratch:
             tmp = Path(scratch) / dest.name
             # macOS curl uses the system trust store (a python.org or pyenv Python
@@ -117,20 +138,20 @@ def fetch(cache: Path) -> Path:
                     "2",
                     "-o",
                     str(tmp),
-                    RUNTIME_URL,
+                    runtime_url(arch),
                 ],
                 check=True,
             )
             got = sha256(tmp)
-            if got != RUNTIME["sha256"]:
-                raise SystemExit(f"error: {RUNTIME['asset']} has SHA-256 {got}, expected {RUNTIME['sha256']}")
+            if got != runtime["sha256"]:
+                raise SystemExit(f"error: {runtime['asset']} has SHA-256 {got}, expected {runtime['sha256']}")
             tmp.replace(dest)
     else:
         got = sha256(dest)
-        if got != RUNTIME["sha256"]:
+        if got != runtime["sha256"]:
             dest.unlink()
-            raise SystemExit(f"error: {RUNTIME['asset']} has SHA-256 {got}, expected {RUNTIME['sha256']}; deleted it")
-    log(f"runtime CPython {RUNTIME['python']} ({RUNTIME['release']}) sha256 ok")
+            raise SystemExit(f"error: {runtime['asset']} has SHA-256 {got}, expected {runtime['sha256']}; deleted it")
+    log(f"runtime CPython {runtime['python']} ({runtime['release']}, {arch}) sha256 ok")
     return dest
 
 
@@ -157,24 +178,43 @@ _OPS = {
 }
 
 
-def _for_platform(dep: str, platform: str, py_minor: str) -> bool:
+# platform.machine() of the computers each hash lock serves, by sys.platform.
+MACHINES = {"darwin": tuple(RUNTIMES), "win32": ("AMD64",)}
+
+_CLAUSE = re.compile(
+    r"(sys_platform|platform_machine)\s*(==|!=)\s*['\"](\w+)['\"]"
+    r"|(python_version)\s*(==|!=|>=|<=|>|<)\s*['\"](\d+(?:\.\d+)*)['\"]"
+)
+
+
+def _for_platform(dep: str, platform: str, py_minor: str, machine: str | None = None) -> bool:
     """Whether a dependency applies on sys.platform `platform` with Python
-    `py_minor`. Understood: `sys_platform == / != '...'` and
-    `python_version <op> 'X.Y'` clauses joined by `and`; any other marker stops
-    the build rather than guess."""
+    `py_minor`, on a `machine` (platform.machine(); None: on any the lock
+    serves). Understood: `sys_platform` and `platform_machine` with == or !=,
+    and `python_version <op> 'X.Y'`, joined by `and` and `or` (`and` first, as
+    in Python; no brackets); any other marker stops the build rather than guess."""
     if ";" not in dep:
         return True
-    ok = True
-    for clause in re.split(r"\s+and\s+", dep.split(";", 1)[1].strip()):
-        m = re.fullmatch(r"(sys_platform|python_version)\s*(==|!=|>=|<=|>|<)\s*['\"]([A-Za-z0-9.]+)['\"]", clause)
-        if not m or (m.group(1) == "sys_platform" and m.group(2) not in ("==", "!=")):
+
+    def holds(clause: str, machine: str) -> bool:
+        m = _CLAUSE.fullmatch(clause)
+        if not m:
             raise SystemExit(f"error: unsupported marker in dependency {dep!r}")
-        key, op, value = m.groups()
-        if key == "sys_platform":
-            ok &= _OPS[op](platform, value)
-        else:
-            ok &= _OPS[op](tuple(map(int, py_minor.split("."))), tuple(map(int, value.split("."))))
-    return ok
+        key, op, value = m.groups()[:3] if m.group(1) else m.groups()[3:]
+        if key == "python_version":
+            return _OPS[op](tuple(map(int, py_minor.split("."))), tuple(map(int, value.split("."))))
+        return _OPS[op](platform if key == "sys_platform" else machine, value)
+
+    marker = dep.split(";", 1)[1].strip()
+    either = [re.split(r"\s+and\s+", part) for part in re.split(r"\s+or\s+", marker)]
+    # Lists, not generators: every clause is read, so an unsupported one always stops the build.
+    return any(
+        [
+            all([holds(clause, m) for clause in part])
+            for m in ((machine,) if machine else MACHINES[platform])
+            for part in either
+        ]
+    )
 
 
 def pinned(
@@ -183,11 +223,13 @@ def pinned(
     platform: str = "darwin",
     extras: tuple[str, ...] = BRAIN_EXTRAS,
     py_minor: str = PY_MINOR,
+    machine: str | None = None,
 ) -> dict[str, str]:
     """Exact pins of the brain's runtime dependencies and `extras` (name ->
     version) that apply on sys.platform `platform` with Python `py_minor` (the
     DMG: darwin, its runtime), or with build=True of its build backend
-    (build-system.requires)."""
+    (build-system.requires). `machine`: only what one Mac chip installs (None:
+    everything the lock holds, for both)."""
     import tomllib
 
     data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
@@ -198,7 +240,7 @@ def pinned(
         deps = data["project"]["dependencies"] + [d for name in extras for d in optional[name]]
     out = {}
     for d in deps:
-        if not _for_platform(d, platform, py_minor):
+        if not _for_platform(d, platform, py_minor, machine):
             continue
         spec = d.split(";")[0].strip()
         m = re.fullmatch(r"([A-Za-z0-9_.\-]+)==([A-Za-z0-9_.+\-]+)", spec)
@@ -216,8 +258,8 @@ def pin_markers(
 ) -> dict[str, str]:
     """name -> pyproject.toml's environment marker, for each pin of the
     target (runtime, `extras` and build backend) that has one. The lock
-    carries the same markers, so a hashed install on another platform or
-    Python (Linux, 3.14) skips the pins pyproject.toml skips there."""
+    carries the same markers, so a hashed install on another platform, chip or
+    Python (Linux, Intel, 3.14) skips the pins pyproject.toml skips there."""
     import tomllib
 
     data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
@@ -311,7 +353,9 @@ def check_lock(
 
 
 # Each hash lock: file, uv's --python-platform, sys.platform for the markers,
-# the extras it ships, and the Python minor version it installs into.
+# the extras it ships, and the Python minor version it installs into. The macOS
+# lock serves both chips: uv lists every wheel's hash whatever platform it is
+# asked about, and a pin one chip goes without has a marker.
 TARGETS = {
     "macos": (LOCK, "aarch64-apple-darwin", "darwin", BRAIN_EXTRAS, PY_MINOR),
     "windows": (WINDOWS_LOCK, "x86_64-pc-windows-msvc", "win32", (), WINDOWS_PY_MINOR),
@@ -461,8 +505,8 @@ def git_head(root: Path) -> str:
         return ""
 
 
-def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
-    tarball = fetch(cache)
+def stage(app: Path, cache: Path, arch: str, root: Path = ROOT) -> Path:
+    tarball = fetch(cache, arch)
     brain = app / BRAIN_DIR
     shutil.rmtree(brain, ignore_errors=True)
     brain.mkdir(parents=True)
@@ -489,12 +533,12 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
     # --no-deps), from PyPI only, with no pip config file or PIP_* variable
     # from this machine. Then the brain itself, offline, built with the
     # setuptools the lock just installed (--no-build-isolation).
-    runtime_pins = pinned(root / "pyproject.toml")
-    pins = runtime_pins | pinned(root / "pyproject.toml", build=True)
+    runtime_pins = pinned(root / "pyproject.toml", machine=arch)
+    pins = runtime_pins | pinned(root / "pyproject.toml", build=True, machine=arch)
     lock_marks: dict[str, str] = {}
     check_lock(
         parse_lock(LOCK.read_text(encoding="utf-8"), lock_marks),
-        pins,
+        target_pins("macos", root),
         LOCK.name,
         lock_marks,
         target_markers("macos", root),
@@ -577,14 +621,14 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
             script.unlink()  # console scripts carry this build machine's absolute path
 
     manifest = {
-        "runtime": dict(RUNTIME, url=RUNTIME_URL),
+        "runtime": dict(RUNTIMES[arch], url=runtime_url(arch)),
         "python": PY_REL,
         "freefall": {"version": _project_version(root), "commit": git_head(root)},
         "dependencies": rows,
     }
     (brain / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     shutil.rmtree(work, ignore_errors=True)  # manifest.json keeps what the pip report said
-    smoke(py)
+    smoke(py, arch)
     return brain
 
 
@@ -682,27 +726,53 @@ SMOKE_IMPORTS = (
     "AppKit",
     "ScreenCaptureKit",
     "mcp",
-    "cryptography",
     "pydantic_core",
 ) + tuple(m for name in BRAIN_EXTRAS for m in EXTRA_IMPORTS[name])
+# What checks an update's signature: the Intel brain has no cryptography.
+CHIP_IMPORTS = {"arm64": ("cryptography",), "x86_64": ("freefall.ed25519",)}
 
 
-def smoke_code() -> str:
+def smoke_code(arch: str) -> str:
     return (
-        f"import {', '.join(SMOKE_IMPORTS)}; "
-        "assert sys.prefix.endswith('/brain/python'), sys.prefix; print(sys.version.split()[0])"
+        f"import platform, {', '.join(SMOKE_IMPORTS + CHIP_IMPORTS[arch])}; "
+        "assert sys.prefix.endswith('/brain/python'), sys.prefix; "
+        f"assert platform.machine() == {arch!r}, platform.machine(); print(sys.version.split()[0])"
     )
 
 
-def smoke(py: Path) -> None:
-    """The staged brain imports everything it needs with no outside Python,
-    the shipped extras included."""
+def _run_brain(py: Path, code: str, failed: str) -> str:
+    """Runs `code` in the staged brain as the app would: no outside Python."""
     env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/")}
-    code = smoke_code()
     out = subprocess.run([py, "-I", "-B", "-c", code], capture_output=True, text=True, env=env, cwd="/")
     if out.returncode != 0:
-        raise SystemExit(f"error: the staged brain did not import:\n{out.stderr[-2000:]}")
-    log(f"smoke import ok (Python {out.stdout.strip()}, no outside interpreter)")
+        raise SystemExit(f"error: {failed}:\n{out.stderr[-2000:] or f'exit code {out.returncode}'}")
+    return out.stdout.strip()
+
+
+def smoke(py: Path, arch: str) -> None:
+    """The staged brain imports everything it needs with no outside Python,
+    the shipped extras included."""
+    version = _run_brain(py, smoke_code(arch), "the staged brain did not import")
+    log(f"smoke import ok (Python {version}, {arch}, no outside interpreter)")
+
+
+# A Python function handed to macOS, once through ctypes and once as the block
+# ScreenCaptureKit also takes. Both need a callback made at run time.
+CALLBACK_CODE = """
+import ctypes
+import Foundation
+assert ctypes.CFUNCTYPE(ctypes.c_int)(lambda: 42)() == 42
+numbers = Foundation.NSArray.arrayWithArray_([3, 1, 2])
+assert list(numbers.sortedArrayUsingComparator_(lambda a, b: int(a) - int(b))) == [1, 2, 3]
+"""
+
+
+def callbacks(app: Path) -> None:
+    """The signed brain can still create callbacks. Only a signed brain runs
+    with the hardened runtime, which on Intel refuses them without the right
+    entitlement; screen capture would then fail on the user's Mac."""
+    _run_brain(app / BRAIN_DIR / PY_REL, CALLBACK_CODE, "the signed brain cannot create callbacks (screen capture)")
+    log("callbacks ok under the hardened runtime")
 
 
 # ---------------------------------------------------------------- sign
@@ -727,13 +797,20 @@ def macho_files(brain: Path) -> tuple[list[Path], list[Path]]:
     return libs, exes
 
 
-def brain_entitlements(adhoc: bool, out_dir: Path) -> Path:
+def brain_entitlements(adhoc: bool, out_dir: Path, arch: str) -> Path:
     """The brain's own entitlements. With a Developer ID every library shares
     the team ID, so library validation stays on; an ad-hoc signature has no
-    team ID, so the ad-hoc build turns it off for the brain only."""
+    team ID, so the ad-hoc build turns it off for the brain only.
+
+    On Intel, libffi (which PyObjC and ctypes call through) writes each callback
+    into memory and runs it from there. The hardened runtime refuses that
+    without allow-unsigned-executable-memory, and screen capture needs a
+    callback. Apple silicon's libffi has its callbacks ready-made: no exception."""
     base = plistlib.loads((ROOT / "app/Resources/Brain.entitlements").read_bytes())
     if adhoc:
         base["com.apple.security.cs.disable-library-validation"] = True
+    if arch == "x86_64":
+        base["com.apple.security.cs.allow-unsigned-executable-memory"] = True
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / ("Brain-adhoc.entitlements" if adhoc else "Brain.entitlements")
     path.write_bytes(plistlib.dumps(base))
@@ -751,10 +828,10 @@ def codesign_args(identity: str | None, entitlements: Path | None = None) -> lis
     return args
 
 
-def sign(app: Path, identity: str | None, work: Path) -> None:
+def sign(app: Path, identity: str | None, work: Path, arch: str) -> None:
     brain = app / BRAIN_DIR
     libs, exes = macho_files(brain)
-    ents = brain_entitlements(identity is None, work)
+    ents = brain_entitlements(identity is None, work, arch)
     for chunk in range(0, len(libs), 64):
         subprocess.run(
             codesign_args(identity) + [str(p) for p in libs[chunk : chunk + 64]],
@@ -827,15 +904,19 @@ def plan(env: dict[str, str]) -> dict:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    f = sub.add_parser("fetch")
+    chip = argparse.ArgumentParser(add_help=False)
+    chip.add_argument("--arch", choices=sorted(RUNTIMES), default=host.machine(), help="the Mac the app is for")
+    f = sub.add_parser("fetch", parents=[chip])
     f.add_argument("--cache", type=Path, required=True)
-    s = sub.add_parser("stage")
+    s = sub.add_parser("stage", parents=[chip])
     s.add_argument("--app", type=Path, required=True)
     s.add_argument("--cache", type=Path, required=True)
-    g = sub.add_parser("sign")
+    g = sub.add_parser("sign", parents=[chip])
     g.add_argument("--app", type=Path, required=True)
     g.add_argument("--identity", default="")
     g.add_argument("--work", type=Path, required=True)
+    b = sub.add_parser("callbacks")
+    b.add_argument("--app", type=Path, required=True)
     p = sub.add_parser("plan")
     p.add_argument("--field", choices=["mode", "identity", "notary", "why"])
     sub.add_parser("lock")
@@ -851,11 +932,13 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(a, name, None) is not None:
             setattr(a, name, getattr(a, name).resolve())
     if a.cmd == "fetch":
-        fetch(a.cache)
+        fetch(a.cache, a.arch)
     elif a.cmd == "stage":
-        stage(a.app, a.cache)
+        stage(a.app, a.cache, a.arch)
     elif a.cmd == "sign":
-        sign(a.app, a.identity or None, a.work)
+        sign(a.app, a.identity or None, a.work, a.arch)
+    elif a.cmd == "callbacks":
+        callbacks(a.app)
     elif a.cmd == "lock":
         for target in TARGETS:
             write_lock(target=target)

@@ -239,6 +239,20 @@ def _call_with_timeout(fn, timeout_s: float) -> None:
         raise failure[0]
 
 
+def _microphone_access() -> int:
+    """macOS's AVAuthorizationStatus for the microphone. Reads it, never asks the user.
+
+    Asks AVFoundation itself, not through PyObjC's AVFoundation package: that
+    one imports PyObjC's CoreMedia, whose 13.1 wheel links to a Swift library
+    without saying where it is, and on Intel Macs the import fails there."""
+    import objc
+
+    path = "/System/Library/Frameworks/AVFoundation.framework"
+    objc.loadBundle("AVFoundation", {}, bundle_path=path, scan_classes=False)
+    audio = "soun"  # AVMediaTypeAudio
+    return int(objc.lookUpClass("AVCaptureDevice").authorizationStatusForMediaType_(audio))
+
+
 def _perm_checks_macos() -> list[tuple[str, str, str]]:
     rows = []
     try:
@@ -259,11 +273,9 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
 
     rows.append(("Accessibility", "ok" if is_trusted() else "MISSING", "AX inspect, --live injection"))
     try:
-        import AVFoundation as AV
-
-        status = AV.AVCaptureDevice.authorizationStatusForMediaType_(AV.AVMediaTypeAudio)
+        status = _microphone_access()
         names = {0: "not asked yet", 1: "restricted", 2: "DENIED", 3: "ok"}
-        rows.append(("Microphone", names.get(int(status), str(status)), "--voice"))
+        rows.append(("Microphone", names.get(status, str(status)), "--voice"))
     except Exception as exc:
         rows.append(("Microphone", f"unknown ({type(exc).__name__})", "--voice"))
     return rows
