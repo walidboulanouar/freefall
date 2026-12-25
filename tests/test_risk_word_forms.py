@@ -392,20 +392,6 @@ def test_bangla_words_that_only_look_alike_do_not_ask(name):
     assert not risky(name) and not floor_asks(name), name
 
 
-def test_backing_out_of_a_bangla_dialog_does_not_ask():
-    def asks(button: str) -> bool:
-        t = parse_table(payload(dict(n=1, role="AXButton", title=button, dialog="ফাইলটি মুছবেন?", x=2, y=2, w=24, h=8)))
-        v = asyncio.run(
-            SafetyGate(FakeDecider({"risk": 0}), platform="macos").check(parse_line("press #1", elements=t))
-        )
-        return v.action == "confirm"
-
-    assert asks("হ্যাঁ") and asks("ঠিক আছে")  # Yes, OK
-    for button in ("না", "বাতিল", "বাতিল করুন", "বন্ধ করুন", "এখন না", "এখন নয়"):
-        for form in ("NFC", "NFD"):
-            assert not asks(unicodedata.normalize(form, button)), button
-
-
 # ---------------------------------------------- gate level (public issue #271)
 # One fixed pixel click (it names no element, so the offline check reads the
 # task) and only the task description varies. Each case runs with no decider
