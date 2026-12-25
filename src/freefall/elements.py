@@ -35,6 +35,263 @@ PROMPT_VALUE_CHARS = 60
 # element without a name of its own; dialog: the title and text of the dialog,
 # sheet or alert around it. The safety gate reads all three.
 TEXT_KEYS = ("title", "label", "placeholder", "id", "value", "help", "ancestor", "dialog")
+# A filled card, code, identity or recovery field is a plain text field, so
+# the secure-role rule above does not cover it. Its name and frame stay, so
+# the model can still act on it and the gate can still ask, but its value
+# never reaches the planner prompt, the state text or a Live choice.
+#
+# Only the element's own name counts (title, label, placeholder, id), or
+# its ancestor when it has no name of its own. Help and dialog text never
+# count: one payment sheet must not hide every field in it. Phrases match
+# squashed (case, spaces and punctuation ignored), so "Card number",
+# "cardNumber" and "card-number" read alike, but a phrase that merely
+# neighbours the field ("Name on credit card", "API key name", "Access
+# token expiry") keeps its value: those stems must end the name.
+SENSITIVE_VALUE_PHRASES = (
+    "cardnumber",
+    "securitycode",
+    "verificationcode",
+    "onetimecode",
+    "authenticationcode",
+    "socialsecurity",
+    "routingnumber",
+    "sortcode",
+    "seedphrase",
+    "recoveryphrase",
+    "privatekey",
+    "secretkey",
+    "medicalrecordnumber",
+    "insuranceid",
+    "accountnumber",
+)
+# Stems that count only at the end of the name, so "Credit card nickname"
+# and "Passport number expiry" keep their ordinary values.
+SENSITIVE_VALUE_ENDINGS = (
+    "creditcard",
+    "debitcard",
+    "apikey",
+    "accesstoken",
+    "passportnumber",
+)
+SENSITIVE_VALUE_WORDS = {"otp", "ssn", "cvv", "cvc", "cvv2", "cvc2", "iban", "authenticator", "2fa", "dob"}
+# A long number in a field named as an ordinary number is that number, not
+# a card, whatever its check digit says.
+ORDINARY_NUMBER_WORDS = {
+    "order",
+    "tracking",
+    "phone",
+    "imei",
+    "barcode",
+    "isbn",
+    "ean",
+    "timestamp",
+    "serial",
+    "reference",
+    "invoice",
+    "confirmation",
+    "booking",
+}
+_OWN_NAME_KEYS = ("title", "label", "placeholder", "id")
+
+
+def _squash(text: object) -> str:
+    return "".join(ch.lower() for ch in text if ch.isalnum()) if isinstance(text, str) else ""
+
+
+def _words(name: str) -> list[str]:
+    """Name tokens: split on punctuation and camelCase humps, lowercased.
+    A list, not a set, so "PIN PIN PIN" counts three in both brains."""
+    words, cur = [], ""
+    for ch in name:
+        if not ch.isalnum():
+            if cur:
+                words.append(cur.lower())
+                cur = ""
+        elif cur and cur[-1].islower() and ch.isupper():
+            words.append(cur.lower())
+            cur = ch
+        else:
+            cur += ch
+    if cur:
+        words.append(cur.lower())
+    return words
+
+
+def _luhn(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = int(ch)
+        if i % 2:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total += d
+    return total % 10 == 0
+
+
+def _card_brand(digits: str) -> bool:
+    """A known card brand's IIN prefix at that brand's length. Luhn alone
+    passes about one in ten long numbers (order ids, timestamps, IMEIs),
+    so the shape rule needs the prefix too."""
+    n = len(digits)
+    p2, p3, p4, p6 = int(digits[:2]), int(digits[:3]), int(digits[:4]), int(digits[:6])
+    return (
+        (digits[0] == "4" and n in (13, 16, 19))  # Visa
+        or (51 <= p2 <= 55 or 2221 <= p4 <= 2720)
+        and n == 16  # Mastercard
+        or p2 in (34, 37)
+        and n == 15  # Amex
+        or (p4 == 6011 or p2 == 65 or 644 <= p3 <= 649 or 622126 <= p6 <= 622925)
+        and n in (16, 19)  # Discover
+        or (300 <= p3 <= 305 or p2 in (36, 38, 39))
+        and n in (14, 16)  # Diners
+        or p2 == 35
+        and 16 <= n <= 19  # JCB (a 15-digit IMEI starting 35 stays)
+        or p2 == 62
+        and 16 <= n <= 19  # UnionPay
+        or p4 in (5018, 5019, 5020, 5038, 5893, 6304, 6759, 6761, 6762, 6763)
+        and 13 <= n <= 19  # Maestro and Dankort (5019)
+        or 2200 <= p4 <= 2204
+        and n == 16  # Mir
+        or (p2 in (60, 65, 81, 82) or p3 == 508)
+        and n == 16  # RuPay
+        or (506099 <= p6 <= 506198 or 650002 <= p6 <= 650027)
+        and n in (16, 19)  # Verve
+        or p4 == 9792
+        and n == 16  # Troy
+        or p6
+        in (
+            401178,
+            401179,
+            431274,
+            438935,
+            451416,
+            457393,
+            457631,
+            457632,
+            504175,
+            627780,
+            636297,
+            636368,
+        )
+        and n == 16  # Elo
+        or (506699 <= p6 <= 506778 or 509000 <= p6 <= 509999)
+        and n == 16  # Elo
+        or (650031 <= p6 <= 650051 or 650405 <= p6 <= 650439 or 650485 <= p6 <= 650598)
+        and n == 16  # Elo
+        or (650700 <= p6 <= 650727 or 650901 <= p6 <= 650920)
+        and n == 16  # Elo
+        or (651652 <= p6 <= 651679 or 655000 <= p6 <= 655019 or 655021 <= p6 <= 655058)
+        and n == 16  # Elo
+        or (p6 == 606282 or p4 == 3841)
+        and n in (16, 19)  # Hipercard (384100, 384140, 384160 start 3841)
+    )
+
+
+def _card_shaped(value: str) -> bool:
+    digits = "".join(ch for ch in value if ch.isdigit())
+    return (
+        13 <= len(digits) <= 19 and all(ch in "0123456789 -" for ch in value) and _card_brand(digits) and _luhn(digits)
+    )
+
+
+def _ssn_shaped(value: str) -> bool:
+    parts = value.split("-")
+    return len(parts) == 3 and [len(p) for p in parts] == [3, 2, 4] and all(p.isascii() and p.isdigit() for p in parts)
+
+
+def _iban_shaped(value: str) -> bool:
+    """ISO 13616: country, check digits, and the mod-97 test. Printed
+    IBANs group by four; any other spacing is free text ("TV 55 inch
+    samsung", "CA 94105 San Francisco"), not an IBAN."""
+    groups = value.split(" ")
+    if len(groups) > 1 and (not all(len(g) == 4 for g in groups[:-1]) or not 1 <= len(groups[-1]) <= 4):
+        return False
+    compact = "".join(groups).upper()
+    if not (
+        compact.isascii()
+        and compact.isalnum()
+        and 15 <= len(compact) <= 34
+        and compact[:2].isalpha()
+        and compact[2:4].isdigit()
+    ):
+        return False
+    rearranged = compact[4:] + compact[:4]
+    remainder = 0
+    for ch in rearranged:
+        n = int(ch) if ch.isdigit() else ord(ch) - 55  # A=10 .. Z=35
+        remainder = (remainder * (10 if n < 10 else 100) + n) % 97
+    return remainder == 1
+
+
+def _name_is_sensitive(words: list[str], squashed: str, value: str) -> bool:
+    if set(words) & SENSITIVE_VALUE_WORDS:
+        return True
+    if any(phrase in squashed for phrase in SENSITIVE_VALUE_PHRASES):
+        return True
+    if any(
+        squashed.endswith(ending) and not squashed.removesuffix(ending).endswith("nameon")
+        for ending in SENSITIVE_VALUE_ENDINGS
+    ):
+        return True
+    pairs = list(zip(words, words[1:]))
+    if any(
+        pair in pairs for pair in (("tax", "id"), ("national", "insurance"), ("date", "of"), ("two", "factor"))
+    ) and not (("date", "of") in pairs and "birth" not in words):
+        return True
+    if "license" in words and ("driver" in words or "drivers" in words or "driving" in words):
+        return True
+    # A seed phrase field, not the keyboard sense of mnemonic ("Alt+F").
+    if "mnemonic" in words and len(value.split()) >= 3:
+        return True
+    digits = value.replace(" ", "").replace("-", "")
+    short_code = digits.isascii() and digits.isdigit() and 4 <= len(digits) <= 8
+    # A PIN field holding digits, not "Pin to top", "Pin name" or a map pin.
+    if short_code and words in (["pin"], ["pin", "code"], ["pin", "number"], ["enter", "pin"], ["your", "pin"]):
+        return True
+    # A bare "Code" or "Enter the 6-digit code we sent you" holding a short
+    # numeric code, not a promo, coupon, area or postal code.
+    if (
+        short_code
+        and "code" in words
+        and not set(words) & {"promo", "coupon", "area", "postal", "zip", "country", "discount"}
+    ):
+        return True
+    return False
+
+
+def sensitive_value(el: dict) -> bool:
+    """True when `el`'s value is a filled secret a plain field is holding."""
+    value = el.get("value")
+    if not isinstance(value, str) or not value.strip():
+        return False
+    value = value.strip()
+    own_names = [el[k] for k in _OWN_NAME_KEYS if isinstance(el.get(k), str) and el[k].strip()]
+    names = own_names
+    if not names and isinstance(el.get("ancestor"), str) and el["ancestor"].strip():
+        names = [el["ancestor"]]
+    named = [(_words(name), _squash(name)) for name in names]
+    if _ssn_shaped(value) or _iban_shaped(value):
+        return True
+    # The ordinary-number skip reads only the element's own name: a
+    # section heading like "Booking details" must not turn the card
+    # rule off for every unnamed field under it.
+    ordinary = any(set(_words(name)) & ORDINARY_NUMBER_WORDS for name in own_names)
+    if not ordinary and _card_shaped(value):
+        return True
+    return any(_name_is_sensitive(words, squashed, value) for words, squashed in named)
+
+
+def without_sensitive_value(el: dict) -> dict:
+    """`el` with a sensitive filled value dropped, name and frame kept.
+    A secure-role element loses every text key, as in the table: an
+    `ax.query` result must not carry a password value to Live matching
+    just because a client sent one."""
+    if el.get("role") in SECURE_ROLES:
+        return {k: v for k, v in el.items() if k not in TEXT_KEYS}
+    if sensitive_value(el):
+        return {k: v for k, v in el.items() if k != "value"}
+    return dict(el)
+
+
 # layer: the open menu, popover, sheet or dialog an element sits in. The
 # client lists those elements first; the prompt marks them, so the model
 # targets what is on top instead of a control behind it with the same name.
@@ -196,6 +453,7 @@ def parse_table(data: dict) -> ElementTable:
             v = _clean_text(e.get(k))
             if v:
                 el[k] = v
+        el = without_sensitive_value(el)
         if e.get("enabled") is False:
             el["enabled"] = False
         if e.get("layer") in LAYERS:

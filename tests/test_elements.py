@@ -13,7 +13,7 @@ import pytest
 from freefall.brain.prompt import build_context, system_prompt
 from freefall.commands import Command, LineParser, Rejected, describe_command, parse_line
 from freefall.config import Config
-from freefall.elements import ElementStore, ElementTable, parse_table
+from freefall.elements import ElementStore, ElementTable, parse_table, without_sensitive_value
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
@@ -127,6 +127,121 @@ def test_table_privacy_and_validation():
             parse_table(bad)
     many = parse_table(dict(payload(), elements=[dict(FIELD, n=i) for i in range(1, 200)]))
     assert len(many) == 150 and many.truncated
+
+
+def test_sensitive_filled_values_never_reach_the_table():
+    # A filled card, code or identity field is a plain text field, so the
+    # password role rule does not cover it. Name and frame stay so the model
+    # can still act and the gate can still ask. The value does not.
+    cases = [
+        ("Card number", "4111 1111 1111 1111"),
+        ("cardNumber", "4111111111111111"),
+        ("CVV", "123"),
+        ("Verification code", "123456"),
+        ("One-time code", "123456"),
+        ("PIN", "1234"),
+        ("Social Security number", "123-45-6789"),
+        ("IBAN", "GB29 NWBK 6016 1331 9268 19"),
+        ("Seed phrase", "legal winner thank year wave sausage worth useful legal winner thank yellow"),
+        ("Medical record number", "MRN-123456"),
+        ("Number", "4111 1111 1111 1111"),  # card shape, whatever the name
+        ("Number", "123-45-6789"),  # SSN shape, whatever the name
+    ]
+    for title, value in cases:
+        el = dict(n=1, role="AXTextField", title=title, value=value, x=4, y=10, w=80, h=16)
+        t = table(el)
+        assert t.get(1)["title"] == title and "value" not in t.get(1), title
+        assert value not in " ".join(t.lines()) and value not in t.state_text(), title
+        assert "value" not in without_sensitive_value(el), title
+    # Ordinary filled fields keep their value: the planner needs it.
+    for title, value in [("Search", "shoes"), ("City", "Naperville"), ("Quantity", "3"), ("Pin to top", "yes")]:
+        el = dict(n=1, role="AXTextField", title=title, value=value, x=4, y=10, w=80, h=16)
+        assert table(el).get(1)["value"] == value, title
+
+
+def test_sensitive_values_hide_secrets_not_ordinary_fields():
+    # Review fuzzing: the shape rules must not hide ordinary values, the
+    # name rule must not spread from dialog or help text to every field in
+    # a payment sheet, and common secret fields must not slip through.
+    drop = [
+        ("Number", "378282246310005"),  # Amex shape
+        ("Number", "6011111111111117"),  # Discover shape
+        ("Number", "DE89 3704 0044 0532 0130 00"),  # IBAN, mod-97 valid
+        ("Code", "482913"),
+        ("2FA code", "482913"),
+        ("Enter the 6-digit code we sent you", "482913"),
+        ("Authenticator", "482913"),
+        ("Account number", "12345678"),
+        ("Tax ID", "12-3456789"),
+        ("National insurance number", "QQ123456C"),
+        ("Driver's license", "D1234567"),
+        ("Date of birth", "1990-01-01"),
+        ("Credit card", "4111111111111111"),
+        ("API key", "sk-live-abc"),
+        ("Mnemonic", "legal winner thank year wave sausage"),
+        ("Account", "DE89370400440532013000"),  # IBAN without spaces
+        ("Card", "2200000000000004"),  # Mir
+        ("Card", "8100000000000002"),  # RuPay
+        ("Card", "5060990000000008"),  # Verve
+        ("Card", "9792000000000003"),  # Troy
+        ("Card", "6362970000000003"),  # Elo
+        ("Card", "6062820000000003"),  # Hipercard
+        ("Card", "5019000000000008"),  # Dankort
+        ("OpenAI API key", "sk-live-abc"),
+        ("Personal access token", "ghp_abc"),
+        ("CVV2", "123"),
+        ("CVC2", "123"),
+        ("PIN number", "1234"),
+        ("Your PIN", "1234"),
+    ]
+    keep = [
+        ("Search", "TV 55 inch samsung"),  # IBAN-shaped free text, mod-97 fails
+        ("Address", "CA 94105 San Francisco"),
+        ("Address", "NY 10001 New York City"),
+        ("Notes", "My 12 cats are lovely"),
+        ("Order", "6356266702752"),  # Luhn-valid, no card brand
+        ("Order number", "733-8767917-1658561"),
+        ("Timestamp", "1606231409593"),
+        ("Barcode", "4061675269334"),
+        ("Tracking", "1330 2094 2178 268"),
+        ("Phone", "0044 20 7946 0958"),
+        ("IMEI", "353095051716654"),
+        ("Name on credit card", "Jane Doe"),
+        ("Credit card nickname", "Travel"),
+        ("API key name", "prod"),
+        ("Access token expiry", "2027-01-01"),
+        ("Passport number expiry", "2030-01-01"),
+        ("Mnemonic", "Alt+F"),
+        ("Pin", "Office"),
+        ("Pin name", "Home"),
+        ("Dropped pin", "Office"),
+        ("PIN PIN PIN", "1234"),
+        ("Promo code", "123456"),
+        ("Number", "١٢٣-٤٥-٦٧٨٩"),  # SSN shape needs ASCII digits
+    ]
+    for title, value in drop:
+        el = dict(role="AXTextField", title=title, value=value)
+        assert "value" not in without_sensitive_value(el), title
+    for title, value in keep:
+        el = dict(role="AXTextField", title=title, value=value)
+        assert without_sensitive_value(el)["value"] == value, title
+    # Dialog and help text never hide a neighbouring field; an ancestor
+    # counts only when the element has no name of its own.
+    sheet = "Payment details. Enter your card number, CVV and billing address."
+    for extra in ({"dialog": sheet}, {"help": "We never store your card number"}, {"ancestor": "Card number"}):
+        el = dict(role="AXTextField", title="Email", value="jane@example.com", **extra)
+        assert without_sensitive_value(el)["value"] == "jane@example.com", extra
+    el = dict(role="AXTextField", value="4111", ancestor="Card number")
+    assert "value" not in without_sensitive_value(el)
+    # An ordinary-number heading does not turn the card rule off for an
+    # unnamed field under it; the skip reads only the element's own name.
+    el = dict(role="AXTextField", value="4111111111111111", ancestor="Booking details")
+    assert "value" not in without_sensitive_value(el)
+    el = dict(role="AXTextField", title="Booking reference", value="4111111111111111")
+    assert without_sensitive_value(el)["value"] == "4111111111111111"
+    # An ax.query result for a secure role loses every text key.
+    el = dict(role="AXSecureTextField", title="Password", value="hunter2", x=4)
+    assert without_sensitive_value(el) == {"role": "AXSecureTextField", "x": 4}
 
 
 def test_prompt_lists_elements_in_the_models_space():

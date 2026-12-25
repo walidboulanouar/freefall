@@ -38,6 +38,284 @@ pub const TEXT_KEYS: &[&str] = &[
 /// Password field roles (macOS AXSecureTextField, AT-SPI password text):
 /// listed by role and frame only.
 pub const SECURE_ROLES: &[&str] = &["AXSecureTextField", "password text", "password"];
+/// A filled card, code, identity or recovery field is a plain text field,
+/// so the secure-role rule does not cover it. Its name and frame stay, but
+/// its value never reaches the planner prompt or the state text, as
+/// Python's `sensitive_value`. Only the element's own name counts, or its
+/// ancestor when it has no name of its own; help and dialog text never
+/// count, so one payment sheet cannot hide every field in it. Phrases
+/// match squashed, but a neighbouring stem ("Name on credit card", "API
+/// key name") keeps its value.
+pub const SENSITIVE_VALUE_PHRASES: &[&str] = &[
+    "cardnumber",
+    "securitycode",
+    "verificationcode",
+    "onetimecode",
+    "authenticationcode",
+    "socialsecurity",
+    "routingnumber",
+    "sortcode",
+    "seedphrase",
+    "recoveryphrase",
+    "privatekey",
+    "secretkey",
+    "medicalrecordnumber",
+    "insuranceid",
+    "accountnumber",
+];
+const SENSITIVE_VALUE_ENDINGS: &[&str] = &["creditcard", "debitcard", "apikey", "accesstoken", "passportnumber"];
+const SENSITIVE_VALUE_WORDS: &[&str] = &[
+    "otp",
+    "ssn",
+    "cvv",
+    "cvc",
+    "cvv2",
+    "cvc2",
+    "iban",
+    "authenticator",
+    "2fa",
+    "dob",
+];
+/// A long number in a field named as an ordinary number is that number.
+const ORDINARY_NUMBER_WORDS: &[&str] = &[
+    "order",
+    "tracking",
+    "phone",
+    "imei",
+    "barcode",
+    "isbn",
+    "ean",
+    "timestamp",
+    "serial",
+    "reference",
+    "invoice",
+    "confirmation",
+    "booking",
+];
+const OWN_NAME_KEYS: &[&str] = &["title", "label", "placeholder", "id"];
+
+fn squash_name(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Python's `_words`: split on punctuation and camelCase humps. A list,
+/// not a set, so "PIN PIN PIN" counts three in both brains.
+fn name_words(name: &str) -> Vec<String> {
+    let mut words = vec![];
+    let mut cur = String::new();
+    for ch in name.chars() {
+        if !ch.is_alphanumeric() {
+            if !cur.is_empty() {
+                words.push(lower(&cur));
+                cur = String::new();
+            }
+        } else if cur.chars().last().is_some_and(char::is_lowercase) && ch.is_uppercase() {
+            words.push(lower(&cur));
+            cur = ch.to_string();
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        words.push(lower(&cur));
+    }
+    words
+}
+
+fn luhn(digits: &[u32]) -> bool {
+    let mut total = 0;
+    for (i, d) in digits.iter().rev().enumerate() {
+        let mut d = *d;
+        if i % 2 == 1 {
+            d = if d > 4 { d * 2 - 9 } else { d * 2 };
+        }
+        total += d;
+    }
+    total % 10 == 0
+}
+
+/// A known card brand's IIN prefix at that brand's length. Luhn alone
+/// passes about one in ten long numbers, so the shape needs the prefix.
+fn card_brand(digits: &str) -> bool {
+    let n = digits.len();
+    let p = |k: usize| digits[..k].parse::<u32>().unwrap_or(0);
+    let (p2, p3, p4, p6) = (p(2), p(3), p(4), p(6));
+    (digits.starts_with('4') && [13, 16, 19].contains(&n)) // Visa
+        || ((51..=55).contains(&p2) || (2221..=2720).contains(&p4)) && n == 16 // Mastercard
+        || [34, 37].contains(&p2) && n == 15 // Amex
+        || (p4 == 6011 || p2 == 65 || (644..=649).contains(&p3) || (622126..=622925).contains(&p6))
+            && [16, 19].contains(&n) // Discover
+        || ((300..=305).contains(&p3) || [36, 38, 39].contains(&p2)) && [14, 16].contains(&n) // Diners
+        || p2 == 35 && (16..=19).contains(&n) // JCB (a 15-digit IMEI starting 35 stays)
+        || p2 == 62 && (16..=19).contains(&n) // UnionPay
+        || [5018, 5019, 5020, 5038, 5893, 6304, 6759, 6761, 6762, 6763].contains(&p4)
+            && (13..=19).contains(&n) // Maestro and Dankort (5019)
+        || (2200..=2204).contains(&p4) && n == 16 // Mir
+        || ([60, 65, 81, 82].contains(&p2) || p3 == 508) && n == 16 // RuPay
+        || ((506099..=506198).contains(&p6) || (650002..=650027).contains(&p6))
+            && [16, 19].contains(&n) // Verve
+        || p4 == 9792 && n == 16 // Troy
+        || [
+            401178, 401179, 431274, 438935, 451416, 457393, 457631, 457632, 504175, 627780,
+            636297, 636368,
+        ]
+        .contains(&p6)
+            && n == 16 // Elo
+        || ((506699..=506778).contains(&p6) || (509000..=509999).contains(&p6)) && n == 16 // Elo
+        || ((650031..=650051).contains(&p6)
+            || (650405..=650439).contains(&p6)
+            || (650485..=650598).contains(&p6))
+            && n == 16 // Elo
+        || ((650700..=650727).contains(&p6) || (650901..=650920).contains(&p6)) && n == 16 // Elo
+        || ((651652..=651679).contains(&p6)
+            || (655000..=655019).contains(&p6)
+            || (655021..=655058).contains(&p6))
+            && n == 16 // Elo
+        || (p6 == 606282 || p4 == 3841) && [16, 19].contains(&n) // Hipercard
+}
+
+fn card_shaped(value: &str) -> bool {
+    if !value.chars().all(|c| c.is_ascii_digit() || c == ' ' || c == '-') {
+        return false;
+    }
+    let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+    let nums: Vec<u32> = digits.chars().filter_map(|c| c.to_digit(10)).collect();
+    (13..=19).contains(&digits.len()) && card_brand(&digits) && luhn(&nums)
+}
+
+fn ssn_shaped(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('-').collect();
+    parts.len() == 3
+        && [3, 2, 4]
+            .iter()
+            .zip(&parts)
+            .all(|(n, p)| p.len() == *n && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// ISO 13616: country, check digits, and the mod-97 test. Printed IBANs
+/// group by four; any other spacing is free text, not an IBAN.
+fn iban_shaped(value: &str) -> bool {
+    let groups: Vec<&str> = value.split(' ').collect();
+    if groups.len() > 1
+        && (!groups[..groups.len() - 1].iter().all(|g| g.len() == 4)
+            || !(1..=4).contains(&groups[groups.len() - 1].len()))
+    {
+        return false;
+    }
+    let compact: String = groups.concat().to_uppercase();
+    if !(compact.is_ascii()
+        && compact.chars().all(|c| c.is_ascii_alphanumeric())
+        && (15..=34).contains(&compact.len())
+        && compact[..2].chars().all(|c| c.is_ascii_alphabetic())
+        && compact[2..4].chars().all(|c| c.is_ascii_digit()))
+    {
+        return false;
+    }
+    let rearranged = format!("{}{}", &compact[4..], &compact[..4]);
+    let mut remainder = 0u32;
+    for ch in rearranged.chars() {
+        let n = ch.to_digit(10).unwrap_or_else(|| ch as u32 - 55); // A=10 .. Z=35
+        remainder = (remainder * if n < 10 { 10 } else { 100 } + n) % 97;
+    }
+    remainder == 1
+}
+
+fn name_is_sensitive(words: &[String], squashed: &str, value: &str) -> bool {
+    let has = |w: &str| words.iter().any(|x| x == w);
+    if words.iter().any(|w| SENSITIVE_VALUE_WORDS.contains(&w.as_str())) {
+        return true;
+    }
+    if SENSITIVE_VALUE_PHRASES.iter().any(|p| squashed.contains(p)) {
+        return true;
+    }
+    if SENSITIVE_VALUE_ENDINGS
+        .iter()
+        .any(|e| squashed.strip_suffix(e).is_some_and(|pre| !pre.ends_with("nameon")))
+    {
+        return true;
+    }
+    let pair = |a: &str, b: &str| words.windows(2).any(|w| w[0] == a && w[1] == b);
+    if pair("tax", "id")
+        || pair("national", "insurance")
+        || pair("two", "factor")
+        || (pair("date", "of") && has("birth"))
+    {
+        return true;
+    }
+    if has("license") && (has("driver") || has("drivers") || has("driving")) {
+        return true;
+    }
+    // A seed phrase field, not the keyboard sense of mnemonic ("Alt+F").
+    if has("mnemonic") && value.split_whitespace().count() >= 3 {
+        return true;
+    }
+    let digits: String = value.chars().filter(|c| *c != ' ' && *c != '-').collect();
+    let short_code = digits.chars().all(|c| c.is_ascii_digit()) && (4..=8).contains(&digits.len());
+    let words_ref: Vec<&str> = words.iter().map(String::as_str).collect();
+    // A PIN field holding digits, not "Pin to top", "Pin name" or a map pin.
+    if short_code
+        && matches!(
+            words_ref.as_slice(),
+            ["pin"] | ["pin", "code"] | ["pin", "number"] | ["enter", "pin"] | ["your", "pin"]
+        )
+    {
+        return true;
+    }
+    // A bare "Code" holding a short numeric code, not a promo or area code.
+    short_code
+        && has("code")
+        && !["promo", "coupon", "area", "postal", "zip", "country", "discount"]
+            .iter()
+            .any(|w| has(w))
+}
+
+/// Python's `sensitive_value`: a filled secret a plain field is holding.
+pub fn sensitive_value(el: &Map<String, Value>) -> bool {
+    let Some(value) = el.get("value").and_then(Value::as_str) else {
+        return false;
+    };
+    let value = value.trim();
+    if value.is_empty() {
+        return false;
+    }
+    let own_names: Vec<&str> = OWN_NAME_KEYS
+        .iter()
+        .filter_map(|k| el.get(*k).and_then(Value::as_str))
+        .filter(|n| !n.trim().is_empty())
+        .collect();
+    let mut names: Vec<&str> = OWN_NAME_KEYS
+        .iter()
+        .filter_map(|k| el.get(*k).and_then(Value::as_str))
+        .filter(|n| !n.trim().is_empty())
+        .collect();
+    if names.is_empty()
+        && let Some(ancestor) = el.get("ancestor").and_then(Value::as_str)
+        && !ancestor.trim().is_empty()
+    {
+        names.push(ancestor);
+    }
+    let named: Vec<(Vec<String>, String)> = names.iter().map(|n| (name_words(n), squash_name(n))).collect();
+    if ssn_shaped(value) || iban_shaped(value) {
+        return true;
+    }
+    // The ordinary-number skip reads only the element's own name: a
+    // section heading like "Booking details" must not turn the card
+    // rule off for every unnamed field under it.
+    let ordinary = own_names.iter().any(|name| {
+        name_words(name)
+            .iter()
+            .any(|w| ORDINARY_NUMBER_WORDS.contains(&w.as_str()))
+    });
+    if !ordinary && card_shaped(value) {
+        return true;
+    }
+    named
+        .iter()
+        .any(|(words, squashed)| name_is_sensitive(words, squashed, value))
+}
 /// The open menu, popover, sheet or dialog an element sits in.
 pub const LAYERS: &[&str] = &["menu", "popover", "sheet", "dialog"];
 
@@ -235,6 +513,9 @@ pub fn parse_table(data: &Map<String, Value>) -> Result<ElementTable, &'static s
                 el.insert((*k).into(), Value::String(v));
             }
         }
+        if sensitive_value(&el) {
+            el.remove("value");
+        }
         if e.get("enabled") == Some(&Value::Bool(false)) {
             el.insert("enabled".into(), Value::Bool(false));
         }
@@ -378,6 +659,113 @@ mod tests {
             d.insert(k.into(), v);
             assert_eq!(parse_table(&d), Err(why), "{k}");
         }
+    }
+
+    #[test]
+    fn sensitive_filled_values_never_reach_the_table() {
+        for (title, value) in [
+            ("Card number", "4111 1111 1111 1111"),
+            ("Verification code", "123456"),
+            ("Social Security number", "123-45-6789"),
+            ("Number", "4111 1111 1111 1111"),
+        ] {
+            let t = parse_table(&obj(json!({
+                "table": "t1", "frame_seq": 3, "frame": [400, 300],
+                "elements": [
+                    {"n": 1, "role": "AXTextField", "title": title, "value": value,
+                     "x": 10, "y": 10, "w": 80, "h": 20},
+                ],
+            })))
+            .unwrap();
+            let el = t.get(1).unwrap();
+            assert_eq!(el["title"], title, "{title}");
+            assert!(!el.contains_key("value"), "{title}: {el:?}");
+            assert!(!t.lines("pixels", MAX_ELEMENTS).join(" ").contains(value), "{title}");
+            assert!(!t.state_text(40).contains(value), "{title}");
+        }
+        let t = parse_table(&obj(json!({
+            "table": "t1", "frame_seq": 3, "frame": [400, 300],
+            "elements": [
+                {"n": 1, "role": "AXTextField", "title": "Search", "value": "shoes",
+                 "x": 10, "y": 10, "w": 80, "h": 20},
+            ],
+        })))
+        .unwrap();
+        assert_eq!(t.get(1).unwrap()["value"], "shoes");
+    }
+
+    #[test]
+    fn sensitive_values_hide_secrets_not_ordinary_fields() {
+        // The review cases, same verdicts as Python.
+        for (title, value) in [
+            ("Number", "378282246310005"),
+            ("Number", "DE89 3704 0044 0532 0130 00"),
+            ("Code", "482913"),
+            ("2FA code", "482913"),
+            ("Enter the 6-digit code we sent you", "482913"),
+            ("Authenticator", "482913"),
+            ("Account number", "12345678"),
+            ("Tax ID", "12-3456789"),
+            ("National insurance number", "QQ123456C"),
+            ("Driver's license", "D1234567"),
+            ("Date of birth", "1990-01-01"),
+            ("Credit card", "4111111111111111"),
+            ("API key", "sk-live-abc"),
+            ("Mnemonic", "legal winner thank year wave sausage"),
+            ("Account", "DE89370400440532013000"),
+            ("Card", "2200000000000004"),
+            ("Card", "8100000000000002"),
+            ("Card", "5060990000000008"),
+            ("Card", "9792000000000003"),
+            ("Card", "6362970000000003"),
+            ("Card", "6062820000000003"),
+            ("Card", "5019000000000008"),
+            ("OpenAI API key", "sk-live-abc"),
+            ("Personal access token", "ghp_abc"),
+            ("CVV2", "123"),
+            ("CVC2", "123"),
+            ("PIN number", "1234"),
+            ("Your PIN", "1234"),
+        ] {
+            let el = obj(json!({"title": title, "value": value}));
+            assert!(sensitive_value(&el), "{title}");
+        }
+        for (title, value) in [
+            ("Search", "TV 55 inch samsung"),
+            ("Address", "CA 94105 San Francisco"),
+            ("Notes", "My 12 cats are lovely"),
+            ("Order", "6356266702752"),
+            ("Timestamp", "1606231409593"),
+            ("Barcode", "4061675269334"),
+            ("Tracking", "1330 2094 2178 268"),
+            ("IMEI", "353095051716654"),
+            ("Name on credit card", "Jane Doe"),
+            ("Credit card nickname", "Travel"),
+            ("API key name", "prod"),
+            ("Access token expiry", "2027-01-01"),
+            ("Mnemonic", "Alt+F"),
+            ("Pin", "Office"),
+            ("Pin name", "Home"),
+            ("PIN PIN PIN", "1234"),
+            ("Promo code", "123456"),
+            ("Number", "١٢٣-٤٥-٦٧٨٩"),
+        ] {
+            let el = obj(json!({"title": title, "value": value}));
+            assert!(!sensitive_value(&el), "{title}");
+        }
+        let el = obj(json!({
+            "title": "Email", "value": "jane@example.com",
+            "dialog": "Payment details. Enter your card number, CVV and billing address.",
+        }));
+        assert!(!sensitive_value(&el));
+        let el = obj(json!({"value": "4111", "ancestor": "Card number"}));
+        assert!(sensitive_value(&el));
+        // An ordinary-number heading does not turn the card rule off for
+        // an unnamed field under it.
+        let el = obj(json!({"value": "4111111111111111", "ancestor": "Booking details"}));
+        assert!(sensitive_value(&el));
+        let el = obj(json!({"title": "Booking reference", "value": "4111111111111111"}));
+        assert!(!sensitive_value(&el));
     }
 
     #[test]
