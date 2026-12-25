@@ -21,7 +21,7 @@ from ..providers.gemini_live import (
 from ..providers.gemini import stream_error_text
 from ..redact import redact
 from ..types import Frame, ToolSpec
-from .base import LiveEvent, Usage, resample_pcm16
+from .base import LiveEvent, Usage, resample_pcm16, with_now
 
 
 def usage_from(meta: dict[str, Any]) -> Usage:
@@ -92,7 +92,7 @@ class GeminiLiveBackend:
             api_key=self._key,
             base_url=self.base_url,
             config=self.config,
-            system_instruction=system,
+            system_instruction=lambda: with_now(system),  # sent again with every new connection
             tools=tools,
         )
         await self.session.connect()
