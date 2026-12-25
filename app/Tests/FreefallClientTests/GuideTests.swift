@@ -248,6 +248,29 @@ final class FakeSink: PCMSink {
         while !cond() && Date() < end { try? await Task.sleep(nanoseconds: 10_000_000) }
     }
 
+    /// Only a guard against a hang: the stop tests wait for the line to end,
+    /// never for a fixed time, so a loaded runner just makes them slower.
+    static let lineEndTimeout: Double = 30
+
+    /// Called from a sink holding a chunk: blocks until `stop` has ended
+    /// `line`, and returns whether it did before `lineEndTimeout`.
+    static func holdUntilEnded(_ tts: OpenAISpeech?, line: Int) -> Bool {
+        let end = Date().addingTimeInterval(lineEndTimeout)
+        while tts?.current(line) ?? true {
+            if Date() >= end { return false }
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+        return true
+    }
+
+    /// Runs the stop side of a stop test on a thread of its own. The held
+    /// sink blocks the worker's thread until `stop` has run; queued on a GCD
+    /// global queue instead, `stop` can wait for a pool thread that a busy
+    /// runner only frees once the hold gives up.
+    static func onOwnThread(_ body: @escaping @Sendable () -> Void) {
+        Thread(block: body).start()
+    }
+
     @Test func cloudVoiceStreamsAndStartsOnTheFirstChunk() async throws {
         let sink = FakeSink()
         let reqs = Box<[URLRequest]>([])
@@ -285,11 +308,9 @@ final class FakeSink: PCMSink {
                 lock.lock(); let first = !held; held = true; lock.unlock()
                 if first {
                     // Hold the first chunk until `stop` has ended the line, so
-                    // under load the second old chunk cannot reach the sink first.
+                    // the second old chunk cannot reach the sink first.
                     entered.signal()
-                    let deadline = Date().addingTimeInterval(2)
-                    while tts?.current(0) ?? false, Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
-                    Thread.sleep(forTimeInterval: 0.05)
+                    _ = GuideTests.holdUntilEnded(tts, line: 0)
                 }
                 add("play \(pcm.first ?? 0)")
             }
@@ -305,14 +326,14 @@ final class FakeSink: PCMSink {
         sink.tts = tts
         tts.speak("old")
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global().async {
+            GuideTests.onOwnThread {
                 sink.entered.wait()
                 tts.stop()
                 tts.speak("new")
                 done.resume()
             }
         }
-        await waitUntil { sink.events.contains("play 2") }
+        await waitUntil({ sink.events.contains("play 2") }, timeout: Self.lineEndTimeout)
         try? await Task.sleep(nanoseconds: 300_000_000)
         #expect(sink.events == ["play 1", "flush", "play 2"])
     }
@@ -323,7 +344,6 @@ final class FakeSink: PCMSink {
     @Test func stopEndsTheLineWhileAChunkIsStillPlaying() async {
         final class HeldSink: PCMSink {
             let entered = DispatchSemaphore(value: 0)
-            let stopping = DispatchSemaphore(value: 0)
             weak var tts: OpenAISpeech?
             private let lock = NSLock()
             private var log: [String] = []
@@ -334,11 +354,10 @@ final class FakeSink: PCMSink {
                 let first = events.isEmpty
                 if first {
                     entered.signal()
-                    _ = stopping.wait(timeout: .now() + 2)
-                    // Time for `stop` to end the line, if it does so before it waits.
-                    Thread.sleep(forTimeInterval: 0.1)
-                    let current = tts?.current(0) ?? true
-                    lock.lock(); ended = !current; lock.unlock()
+                    // `stop` waits for this chunk, so the line ends here only
+                    // if `stop` ends it before it waits.
+                    let ended = GuideTests.holdUntilEnded(tts, line: 0)
+                    lock.lock(); self.ended = ended; lock.unlock()
                 }
                 lock.lock(); log.append("play \(pcm.first ?? 0)"); lock.unlock()
             }
@@ -351,9 +370,8 @@ final class FakeSink: PCMSink {
         sink.tts = tts
         tts.speak("old")
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global().async {
+            GuideTests.onOwnThread {
                 sink.entered.wait()
-                sink.stopping.signal()
                 tts.stop()
                 done.resume()
             }

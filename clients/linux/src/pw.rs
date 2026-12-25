@@ -130,10 +130,7 @@ fn read_buffer(d: &mut spa::buffer::Data, offset: usize, len: usize, linear: boo
             let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
             copy_from_fd(borrowed, start, len).ok_or(Skip::ShortBuffer)
         }
-        spa::buffer::DataType::DmaBuf if linear => {
-            let max = d.as_raw().maxsize as usize;
-            read_dmabuf(d.fd(), offset, len, max).ok_or(Skip::ShortBuffer)
-        }
+        spa::buffer::DataType::DmaBuf if linear => read_dmabuf(d.fd(), offset, len).ok_or(Skip::ShortBuffer),
         _ => Err(Skip::NotMapped),
     }
 }
@@ -141,9 +138,13 @@ fn read_buffer(d: &mut spa::buffer::Data, offset: usize, len: usize, linear: boo
 /// Copies `len` bytes at `offset` out of a DMA-BUF, mapped read-only and
 /// bracketed by `DMA_BUF_IOCTL_SYNC` so the GPU's writes are visible.
 /// `PW_STREAM_FLAG_MAP_BUFFERS` maps no DMA-BUF, so `Data::data` is `None`
-/// for them. `max` is the buffer's size as PipeWire gives it (0: unknown).
-/// From public #1496 by pdl-clay.
-fn read_dmabuf(fd: i32, offset: usize, len: usize, max: usize) -> Option<Vec<u8>> {
+/// for them. PipeWire's `maxsize` is not a bound for a DMA-BUF (niri sets
+/// it to 1), so it is ignored: the bound is the size the buffer itself
+/// reports through `lseek(SEEK_END)`. Where that fails, the kernel still
+/// refuses a mapping past the buffer's real end.
+/// https://docs.pipewire.org/page_dma_buf.html
+/// From public #1496 by pdl-clay; maxsize ignored from public #1857 by sx4im.
+fn read_dmabuf(fd: i32, offset: usize, len: usize) -> Option<Vec<u8>> {
     const PROT_READ: i32 = 1;
     const MAP_SHARED: i32 = 1;
     const MAP_FAILED: *mut std::ffi::c_void = !0usize as *mut std::ffi::c_void;
@@ -167,10 +168,18 @@ fn read_dmabuf(fd: i32, offset: usize, len: usize, max: usize) -> Option<Vec<u8>
         ) -> *mut std::ffi::c_void;
         fn munmap(addr: *mut std::ffi::c_void, length: usize) -> i32;
         fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
+        fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
     }
+    const SEEK_END: i32 = 2;
 
     let map_len = offset.checked_add(len)?;
-    if fd < 0 || len == 0 || (max > 0 && map_len > max) {
+    if fd < 0 || len == 0 {
+        return None;
+    }
+    // SAFETY: lseek only reads the descriptor's size; a DMA-BUF's position
+    // means nothing and mmap below does not use it.
+    let size = unsafe { lseek(fd, 0, SEEK_END) };
+    if size >= 0 && u64::try_from(map_len).ok()? > size as u64 {
         return None;
     }
     // SAFETY: fd is the buffer's descriptor, valid while process() runs.
@@ -738,13 +747,14 @@ mod tests {
         file.write_all(&bytes).unwrap();
         let file = std::fs::File::open(&path).unwrap();
         let fd = file.as_raw_fd();
-        assert_eq!(read_dmabuf(fd, 10, 20, 8192).unwrap(), bytes[10..30]);
-        assert_eq!(read_dmabuf(fd, 4096, 4096, 0).unwrap(), bytes[4096..]);
-        // Past the buffer's size, empty, or no descriptor: nothing is mapped.
-        assert_eq!(read_dmabuf(fd, 4096, 4097, 8192), None);
-        assert_eq!(read_dmabuf(fd, 0, 0, 8192), None);
-        assert_eq!(read_dmabuf(-1, 0, 4, 8192), None);
-        assert_eq!(read_dmabuf(fd, usize::MAX, 2, 0), None);
+        assert_eq!(read_dmabuf(fd, 10, 20).unwrap(), bytes[10..30]);
+        assert_eq!(read_dmabuf(fd, 4096, 4096).unwrap(), bytes[4096..]);
+        // Past the buffer's own size, empty, no descriptor, or overflowing:
+        // nothing is mapped.
+        assert_eq!(read_dmabuf(fd, 4096, 4097), None);
+        assert_eq!(read_dmabuf(fd, 0, 0), None);
+        assert_eq!(read_dmabuf(-1, 0, 4), None);
+        assert_eq!(read_dmabuf(fd, usize::MAX, 2), None);
         let _ = std::fs::remove_file(&path);
     }
 

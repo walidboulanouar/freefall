@@ -167,6 +167,75 @@ def test_home_and_alternatives_link_the_opensky_page():
     assert 'href="../freefall-vs-opensky/"' in main
 
 
+# Another open-source project is also named Freefall. AI answers mixed the two up and
+# gave its install steps (rpm, deb, AUR, winget) as ours, so the pages name our repo.
+OTHER_FREEFALL = "github.com/colonelpanic8/freefall"
+OUR_REPO = r"github\.com/(?:\{\{REPO_SLUG\}\}|[\w.-]+/[\w.-]+)"
+OPEN_SOURCE_LINUX = f"open-source-{VENDOR}-alternative-linux/"
+# One page per keyword: this one owns "<vendor> alternative for Linux" (title, H1, steps,
+# X11 and Wayland table); OPEN_SOURCE_LINUX only tells the two projects apart.
+LINUX_OWNER = f"openai-{VENDOR}-alternative-linux/"
+
+
+def test_linux_page_tells_the_two_freefall_projects_apart():
+    text = (SITE / OPEN_SOURCE_LINUX / "index.html").read_text(encoding="utf-8")
+    first = re.search(r"<p[^>]*>(.*?)</p>", text.split("</h1>", 1)[1], re.S).group(1)
+    assert re.search(r">" + OUR_REPO + r"</a>", first) and f'href="https://{OTHER_FREEFALL}"' in first
+    section = text.split('id="two-projects"', 1)[1].split("</section>", 1)[0]
+    assert "We do not maintain" in section
+    # Name, licence, language, platforms and install path, for both projects.
+    rows = re.findall(r"<tr><th>([^<]+)</th>", section)
+    assert rows == ["What it is", "License", "Language", "Platforms", "Latest release", "Linux install", "Website"]
+    assert "Freefall-linux-x86_64.AppImage" in section and "AUR" in section and "winget" in section
+
+
+def test_llms_txt_and_home_faq_name_our_repo_and_the_other_freefall():
+    llms = (SITE / "llms.txt").read_text(encoding="utf-8")
+    line = next(x for x in llms.splitlines() if OTHER_FREEFALL in x)
+    assert re.search("this Freefall is " + OUR_REPO, line) and "separate project" in line
+    home = main_of((SITE / "index.html").read_text(encoding="utf-8"))
+    faq = home.split('class="faq"', 1)[1].split("</section>", 1)[0]
+    answer = faq.split("<h3>Which GitHub repository is Freefall?</h3>", 1)[1].split("</p>", 1)[0]
+    assert re.search(OUR_REPO, answer) and OTHER_FREEFALL in answer and "separate project" in answer
+
+
+def test_home_alternatives_and_linux_pages_link_the_open_source_linux_page():
+    home = main_of((SITE / "index.html").read_text(encoding="utf-8"))
+    assert f'href="{OPEN_SOURCE_LINUX}"' in home
+    for rel in (f"best-openai-{VENDOR}-alternatives/index.html", f"openai-{VENDOR}-alternative-linux/index.html"):
+        assert f'href="../{OPEN_SOURCE_LINUX}"' in main_of((SITE / rel).read_text(encoding="utf-8")), rel
+
+
+def test_one_linux_page_owns_the_keyword_and_the_other_links_to_it():
+    owner = (SITE / LINUX_OWNER / "index.html").read_text(encoding="utf-8")
+    other = (SITE / OPEN_SOURCE_LINUX / "index.html").read_text(encoding="utf-8")
+    title = re.compile(r"<title>(.*?)</title>")
+    h1 = re.compile(r"<h1>(.*?)</h1>")
+    keyword = f"{VENDOR.capitalize()} alternative for Linux"
+    assert keyword in title.search(owner).group(1)
+    assert keyword in h1.search(owner).group(1)
+    for pattern in (title, h1):
+        assert "alternative for Linux" not in pattern.search(other).group(1)
+    # The steps and the table live on the owner only; the other page links to them.
+    for marker in ('id="install"', 'id="x11-wayland"', "<th>One-key stop</th>", "freefall client --fake"):
+        assert marker in owner and marker not in other, marker
+    assert f'href="../{LINUX_OWNER}"' in main_of(other)
+    assert f'href="../{LINUX_OWNER}#install"' in main_of(other)
+    # Each page is its own canonical: two intents, two indexable URLs.
+    assert canonical(SITE / LINUX_OWNER / "index.html").endswith("/" + LINUX_OWNER)
+    assert canonical(SITE / OPEN_SOURCE_LINUX / "index.html").endswith("/" + OPEN_SOURCE_LINUX)
+    home = main_of((SITE / "index.html").read_text(encoding="utf-8"))
+    assert f'href="{LINUX_OWNER}#install"' in home and f'href="{OPEN_SOURCE_LINUX}#install"' not in home
+
+
+def test_linux_owner_says_how_the_client_picks_x11_or_wayland():
+    """clients/linux/src/display.rs: XDG_SESSION_TYPE=x11 alone picks X11, without DISPLAY."""
+    owner = (SITE / LINUX_OWNER / "index.html").read_text(encoding="utf-8")
+    section = owner.split('id="x11-wayland"', 1)[1].split("<table", 1)[0]
+    assert "<code>XDG_SESSION_TYPE</code> is <code>x11</code>, even if <code>DISPLAY</code> is not set" in section
+    assert "Wayland wins" in section
+
+
 def test_vs_opensky_dates_the_safety_changes_since_22_dec():
     text = (SITE / "freefall-vs-opensky/index.html").read_text(encoding="utf-8")
     section = text.split('id="since-22-dec"', 1)[1].split("<h2", 1)[0]
