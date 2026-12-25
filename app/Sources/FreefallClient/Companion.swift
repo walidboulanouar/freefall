@@ -89,11 +89,17 @@ public enum LoginItemState: Equatable { case off, on, needsApproval, unavailable
 public final class MainAppLoginItem: LoginItemService {
     public init() {}
     public var state: LoginItemState {
-        switch SMAppService.mainApp.status {
+        Self.state(for: SMAppService.mainApp.status, inAppBundle: Bundle.main.bundleURL.pathExtension == "app")
+    }
+
+    /// macOS also reports notFound for an app bundle that was never registered,
+    /// so notFound means unavailable only outside a bundle (`swift run`).
+    static func state(for status: SMAppService.Status, inAppBundle: Bool) -> LoginItemState {
+        switch status {
         case .enabled: return .on
         case .requiresApproval: return .needsApproval
         case .notRegistered: return .off
-        case .notFound: return .unavailable
+        case .notFound: return inAppBundle ? .off : .unavailable
         @unknown default: return .off
         }
     }
