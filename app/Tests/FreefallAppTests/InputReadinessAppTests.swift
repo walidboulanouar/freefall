@@ -20,7 +20,10 @@ private final class CountingMic: MicrophoneStreaming {
 private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = CountingMic())
     -> (AppState, () -> [InputReadiness.Status]) {
     KeychainStore.service = "ai.freefall.input-readiness-tests"
-    let suite = "ai.freefall.app.input-readiness-tests"
+    // Each test gets its own defaults: Swift Testing interleaves main-actor
+    // tests while an async test sleeps, and a shared suite lets another test
+    // clear settings such as handsFreeProviderAudio underneath it.
+    let suite = "ai.freefall.app.input-readiness-tests.\(UUID().uuidString)"
     let store = UserDefaults(suiteName: suite)!
     store.removePersistentDomain(forName: suite)
     // A real in-progress task in persisted history makes the test mic busy.
