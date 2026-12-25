@@ -435,6 +435,10 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; for a password field, click it, then type "
     '(type "text", not type #N); if it really needs focus, say so with say and ask the user to switch to Drive '
     "mode.",
+    "login_not_found": "no saved login has that name. Ask the user to save it in Settings > Privacy > Saved logins, or let them fill it.",
+    "login_scope_mismatch": "the saved login does not match this app's code signature or the page's real URL. Let the user take over.",
+    "login_fields_not_found": "a username and password field in the same form were not found in the app. Let the user take over.",
+    "login_fill_failed": "the app refused the saved login fill. Let the user take over.",
     # Windows, Background mode: refused before anything was sent to the app.
     "element_no_press": "that control has no press action, so nothing was pressed. Click it by its position, use "
     "another listed element that leads to the same place, or say so with say.",
