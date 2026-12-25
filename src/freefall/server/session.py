@@ -872,6 +872,9 @@ class Session:
         try:
             failure = None
             text = transcript
+            if text is None:
+                if early is not None or heard_speech(pcm, 24000):
+                    await self.label("Transcribing")
             if text is None and early is not None:
                 # Started in the pause before release; None when they spoke
                 # again after it, or it failed: then transcribe it all.
@@ -885,6 +888,7 @@ class Session:
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
             if not text:
+                await self.label("Listening")
                 await self.emit("error", code="audio", message="No speech heard")
                 return
             failure = "Speech recognized. Task did not start."
@@ -893,8 +897,11 @@ class Session:
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
+                await self.label("Listening")
                 return
-            if not self.guard_tripped():
+            if self.guard_tripped():
+                await self.label("Listening")
+            else:
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
             await self.audio_error(
