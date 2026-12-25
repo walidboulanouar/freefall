@@ -27,6 +27,10 @@ file name, and why each did not count); titles can name your files, so edit
 them before sharing that list.
 Esc twice stops everything.
 
+For example, if the selected Notepad instance has two visible windows on the
+captured display, both are shared. Selecting a tab does not limit what is
+shared to that tab.
+
 Command results and replies go to stdout. The exit status is 0 when the task
 is done, when you stopped it with Esc twice, or when there was no `--text`
 (a connection check); 1 when the brain stopped the task, `--seconds` ran out

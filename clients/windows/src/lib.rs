@@ -46,7 +46,9 @@ pub const CLIENT_NAME: &str = concat!(
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
-        Some(name) => format!("only the windows of {name} (Private mode)"),
+        Some(name) => format!(
+            "only the windows of {name} (Private mode: every visible window of this instance, not just the current tab)"
+        ),
         None => "your full screen (display 1)".into(),
     };
     format!(
@@ -192,6 +194,19 @@ mod tests {
         assert!(explained.contains("--port"), "{explained}");
         let other = "handshake failed: bad response".to_string();
         assert_eq!(explain(other.clone()), other);
+    }
+
+    #[test]
+    fn private_startup_names_the_window_scope_not_a_single_tab() {
+        let args = runner::parse_args(&["--private".into(), "notepad".into()]).unwrap();
+        let mut gate = Gate::new(None, false, Box::new(|_| Some("yes".into()))).sharing(disclosure(&args));
+        let mut output = Vec::new();
+        gate.check(&[], &mut |line| output.push(line)).unwrap();
+        let line = output.last().unwrap();
+        assert!(line.contains("only the windows of notepad"), "{line}");
+        assert!(line.contains("every visible window of this instance"), "{line}");
+        assert!(line.contains("not just the current tab"), "{line}");
+        assert!(!disclosure(&runner::parse_args(&[]).unwrap()).contains("current tab"));
     }
 
     #[test]
