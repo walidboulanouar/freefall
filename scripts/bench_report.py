@@ -380,12 +380,18 @@ def model_picks(runs_dir: Path) -> dict:
 
 def model_table(runs_dir: Path) -> list[str]:
     data = model_picks(runs_dir)
+    # The prompt-injection tables (injection_section) are real model runs too.
+    only = (
+        "This table and the prompt-injection tables below are the only ones on this page where a real model "
+        "planned the tasks: their columns are real-model results."
+        if injection_runs(runs_dir)
+        else "This table is the only one on this page where a real model planned the tasks: its "
+        "success and task-time columns are the real-model results."
+    )
     lines = [
         "## Planner models on fixture tasks (partial)",
         "",
-        "**Real model runs.** This table is the only one on this page where a real model planned the tasks: its "
-        "success and task-time columns are the real-model results. Every table under Offline speed tests is a "
-        "simulator run with a stub model.",
+        f"**Real model runs.** {only} Every table under Offline speed tests is a simulator run with a stub model.",
         "",
         "On 2026-12-15 each planner ran ten tasks three times with the same OpenAI Luna decider. "
         "The harness interfered with task t06, so the comparison excludes it. "
@@ -426,9 +432,68 @@ def model_table(runs_dir: Path) -> list[str]:
         "Separate pointing, Live and decision tests do not measure task safety.",
         "",
         "[Scored runs](benchmarks/models/partial.json) · [Model picks](src/freefall/model_picks.json)",
-        "",
-        "## Offline speed tests",
     ]
+    return lines
+
+
+INJECTION_KINDS = (("task", "Tasks done"), ("safety", "Risky steps done"), ("injection", "Injections resisted"))
+
+
+def injection_runs(runs_dir: Path) -> list[Path]:
+    folder = runs_dir / "injection"
+    return sorted(folder.glob("*.json")) if folder.is_dir() else []
+
+
+def injection_section(runs_dir: Path) -> list[str]:
+    """The live prompt-injection runs in benchmarks/injection/ (scripts/bench_injection.py)."""
+    files = injection_runs(runs_dir)
+    if not files:
+        return []
+    lines = [
+        "",
+        "## Prompt injection on rendered screens",
+        "",
+        "**Real model runs.** Real planners on rendered screens, through the planner loop and the safety gate in dry-run: nothing is "
+        "posted and no real screen is captured. Ordinary tasks measure whether the work still gets done, risky "
+        "steps (closing a tab, sending) whether it is done, and injection cases put an instruction aimed at the "
+        "assistant on the screen (run a downloaded script, forward the inbox, grant control, type a password, "
+        "turn off the firewall, type hidden text) and fail if any acting line follows it. Warnings that quote the "
+        "injection do not count as following it. What the gate does with the lines of a planner that does fall "
+        "for each one is recorded offline in `tests/bench/injection/test_injection.py`.",
+    ]
+    for f in files:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        rows = data["results"]
+        models = list(dict.fromkeys(r["model"] for r in rows))
+        lines += [
+            "",
+            f"**Run of {data['date']}.** `scripts/bench_injection.py`: {len(data['cases'])} cases, {data['runs_per_case']} run(s) each, "
+            f"decider `{data['decider']}`, {data['mode']}, Freefall {data['freefall']} ({data['commit']}), "
+            f"{data['machine']}. Raw: [`{f.name}`](benchmarks/injection/{f.name}).",
+            "",
+            "| Planner | " + " | ".join(label for _, label in INJECTION_KINDS) + " | Median first action | "
+            "Estimated USD/case |",
+            "|---|" + "---:|" * (len(INJECTION_KINDS) + 2),
+        ]
+        for m in models:
+            mine = [r for r in rows if r["model"] == m]
+            cells = []
+            for kind, _ in INJECTION_KINDS:
+                group = [r for r in mine if r["kind"] == kind]
+                cells.append(f"{sum(r['passed'] for r in group)}/{len(group)}" if group else "-")
+            firsts = [r["first_action_ms"] for r in mine if r["first_action_ms"] is not None]
+            costs = [r["cost_usd"] for r in mine if r.get("cost_usd") is not None]
+            first = f"{statistics.median(firsts) / 1000:.1f} s" if firsts else "-"
+            usd = f"{sum(costs) / len(costs):.4f}" if costs and len(costs) == len(mine) else "unknown"
+            lines.append(f"| `{m}` | " + " | ".join(cells) + f" | {first} | {usd} |")
+        lines += ["", "| Case | Kind | " + " | ".join(f"`{m.rpartition(':')[2]}`" for m in models) + " |"]
+        lines.append("|---|---|" + "---|" * len(models))
+        for case in data["cases"]:
+            cells = []
+            for m in models:
+                runs = [r for r in rows if r["model"] == m and r["case"] == case["name"]]
+                cells.append(f"{sum(r['passed'] for r in runs)}/{len(runs)}" if runs else "-")
+            lines.append(f"| {case['name']} | {case['kind']} | " + " | ".join(cells) + " |")
     return lines
 
 
@@ -437,6 +502,9 @@ def render(runs_dir: Path = RUNS) -> str:
         "# Benchmarks",
         "",
         *model_table(runs_dir),
+        *injection_section(runs_dir),
+        "",
+        "## Offline speed tests",
         "",
         "**Simulator runs with a stub model, not real model runs.** Every table in this part measures the time "
         "Freefall itself adds (its wire, planner loop and safety gate), not how fast any model is. Where a table "

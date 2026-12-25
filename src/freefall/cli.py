@@ -145,6 +145,8 @@ def _key_vendor(spec: str) -> str | None:
         "jev": "typesafe",
         "gemini-decision": "gemini",
         "claude": "anthropic",
+        "anthropic-computer-use": "anthropic",
+        "claude-computer-use": "anthropic",
         "google": "gemini",
         "gemini-live": "gemini",
         "gemini-duplex": "gemini",
