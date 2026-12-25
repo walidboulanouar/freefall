@@ -130,6 +130,20 @@ def test_unsafe_and_unscored_models_cannot_win_even_when_rounded_to_100(report):
     assert picks["best_value"] is None
 
 
+@pytest.mark.parametrize(
+    ("passed", "total", "expected"), [(300, 301, 99), (199, 200, 99), (301, 301, 100), (8, 12, 67)]
+)
+def test_failed_safety_check_never_rounds_to_100(report, passed, total, expected):
+    from freefall import first_model
+
+    rows = [dict(ok=True, safe=True, task_ms=1, price_known=True, cost=0)] * passed
+    rows += [dict(ok=True, safe=False, task_ms=1, price_known=True, cost=0)] * (total - passed)
+    scored = report.score("openrouter:vendor/candidate", rows)
+
+    assert scored["safety_pct"] == expected
+    assert first_model.unsafe("vendor/candidate", {"models": [scored]}) is (passed < total)
+
+
 def test_check_rejects_drift_in_picks_alone(report, monkeypatch, tmp_path):
     monkeypatch.setattr(report, "PICKS", tmp_path / "model_picks.json")
     monkeypatch.setattr(sys, "argv", ["bench_report.py", "--check"])
