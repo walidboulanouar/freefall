@@ -33,6 +33,28 @@ from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
+# A client.state report reflects a focus move only this long after it
+# (server.dispatch.FOCUS_REPORT_LAG_S, which the safety gate applies).
+FOCUS_REPORT_LAG_S = 1.2
+# How long a focus-dependent line waits for that report before it runs anyway
+# (the gate then asks, as it always did without a fresh report).
+FOCUS_WAIT_S = 2.5
+
+
+def needs_focus(line: str) -> bool:
+    """A line the safety gate checks against the focused element: a press or
+    hold of Return or Space, or typed text with a space or a line break."""
+    p = parse_line(line)
+    if not isinstance(p, Command):
+        return False
+    if p.verb == "press":
+        return bool({"return", "space"} & set(p.args.get("keys", ())))
+    if p.verb == "hold":
+        return p.args.get("key") in ("return", "space")
+    if p.verb == "type":
+        return any(c in p.args.get("text", "") for c in " \n\r")
+    return False
+
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {
     "Windows PC" if sys.platform == "win32" else "Mac"
 }. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
@@ -778,6 +800,14 @@ class LiveAgent:
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
+                    if done and needs_focus(resolved):
+                        # Each line runs on its own, so Return, Space or spaced
+                        # text right after a click reached the gate before the
+                        # client could report what took focus: the gate could not
+                        # name it and asked, and the 10 s ask timed out while the
+                        # user was talking. Wait for that report (the gate still
+                        # checks what it names: a Send button still asks).
+                        await self._await_focus_report()
                     out = await self.s.live_act([resolved])
                     status = out[-1] if out else "no result"
                     done.append(status)
@@ -787,6 +817,21 @@ class LiveAgent:
                             self.denials += 1
                         return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
+
+    async def _await_focus_report(self, timeout: float | None = None) -> bool:
+        """Wait until the client's focus report postdates the last line that
+        moved focus by FOCUS_REPORT_LAG_S, the rule dispatch.client_focus
+        applies. False on timeout: the line then runs and the gate asks."""
+        s = self.s
+        end = time.monotonic() + (FOCUS_WAIT_S if timeout is None else timeout)
+        while True:
+            moved = getattr(s, "focus_moved_t", 0.0)
+            state = getattr(s, "state", None) or {}
+            if getattr(s, "state_t", 0.0) >= moved + FOCUS_REPORT_LAG_S and isinstance(state.get("ax_focus"), dict):
+                return True
+            if time.monotonic() >= end:
+                return False
+            await asyncio.sleep(0.05)
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's
