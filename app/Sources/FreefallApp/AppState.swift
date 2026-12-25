@@ -316,6 +316,7 @@ final class AppState: ObservableObject {
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
+            if companion.talkVolumeLimit != oldValue.talkVolumeLimit { outputDucking.end() }
             if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
                 shortcutsChanged?()
             }
@@ -346,6 +347,7 @@ final class AppState: ObservableObject {
     private var reconnectWork: DispatchWorkItem?
     let memory: MemoryStore
     let loginItem: LaunchAtLogin
+    var outputDucking = OutputDucking()
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
@@ -998,6 +1000,10 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        s.events.escape = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.outputDucking.end()
+        }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
@@ -1052,6 +1058,7 @@ final class AppState: ObservableObject {
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
+            self.outputDucking.end()
             self.status = .unreachable(why)
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
@@ -1234,6 +1241,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        outputDucking.end()
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
@@ -1279,6 +1287,7 @@ final class AppState: ObservableObject {
     }
 
     private func endAudioCapture() {
+        outputDucking.end()
         stopAudioWatch?()
         stopAudioWatch = nil
         audioWarningShowing = false
@@ -1418,6 +1427,7 @@ final class AppState: ObservableObject {
         beginAudioCapture(requiresLive: false)
         do {
             try mic.start()
+            outputDucking.begin(limit: companion.talkVolumeLimit)
             listening = true
             overlay.model.set(state: .listening)
         } catch {
