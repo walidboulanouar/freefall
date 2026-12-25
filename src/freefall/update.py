@@ -481,9 +481,14 @@ def download(
         raise UpdateError(found["message"])
     a = found.asset
     out_dir = Path(to_dir)
-    out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     final = out_dir / a.name
-    fd, part = tempfile.mkstemp(prefix=".download-", suffix=".part", dir=out_dir)
+    try:
+        out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, part = tempfile.mkstemp(prefix=".download-", suffix=".part", dir=out_dir)
+    except OSError as exc:
+        raise UpdateError(
+            f"The download folder {out_dir} could not be prepared: {exc.strerror or exc}."
+        ) from None
     ok = False
     try:
         digest = hashlib.sha256()
@@ -505,7 +510,12 @@ def download(
                             "The download was larger than the signed manifest says, so it was refused and deleted."
                         )
                     digest.update(chunk)
-                    fh.write(chunk)
+                    try:
+                        fh.write(chunk)
+                    except OSError as exc:
+                        raise UpdateError(
+                            f"The download could not be written to {out_dir}: {exc.strerror or exc}."
+                        ) from None
                     if progress:
                         progress(got, a.size)
         finally:
@@ -516,7 +526,12 @@ def download(
             raise UpdateError(
                 "The download does not match the signed manifest (SHA-256), so it was refused and deleted."
             )
-        os.replace(part, final)
+        try:
+            os.replace(part, final)
+        except OSError as exc:
+            raise UpdateError(
+                f"The verified download could not be moved into {out_dir}: {exc.strerror or exc}."
+            ) from None
         ok = True
     finally:
         if fd >= 0:

@@ -444,3 +444,19 @@ def test_check_makes_no_request_without_being_called(monkeypatch):
     build_parser().parse_args(["doctor"])
     assert calls == []
     assert os.environ.get(update.TEST_FEED_ENV) is None
+
+
+def test_unwritable_download_folder_reports_an_error_not_a_crash(gh, feed_dir, key, tmp_path, monkeypatch, capsys):
+    """A folder the OS refuses to create is an answer, not a traceback: --json stays parseable."""
+    priv, keys = key
+    release(feed_dir, "0.3.0", priv)
+    monkeypatch.setenv(update.TEST_FEED_ENV, gh.base)
+    monkeypatch.setenv(update.TEST_KEYS_ENV, str(keys))
+    with pytest.raises(UpdateError) as exc:
+        update.download("0.2.0", Path("/dev/null") / "dl", "macos-arm64", feed(gh, keys))
+    assert "could not be prepared" in str(exc.value)
+
+    monkeypatch.setattr(update.tempfile, "mkstemp", Mock(side_effect=OSError(28, "No space left on device")))
+    assert main(["update", "download", "--to", str(tmp_path / "dl"), "--current", "0.2.0", "--platform", "macos-arm64", "--json"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "error" and "No space left on device" in out["error"]
