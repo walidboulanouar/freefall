@@ -208,10 +208,10 @@ impl Portal {
             o
         };
         let token = self.token();
-        if self
-            .request(SC, "SelectSources", &token, &(&handle, sources(&token, true)))
-            .is_err()
-        {
+        if let Err(err) = self.request(SC, "SelectSources", &token, &(&handle, sources(&token, true))) {
+            if !portal::retry_select_sources(&err) {
+                return Err(err);
+            }
             // Some backends do not offer an embedded cursor: ask without it.
             let token = self.token();
             self.request(SC, "SelectSources", &token, &(&handle, sources(&token, false)))?;
