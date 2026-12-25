@@ -40,6 +40,8 @@ pub enum Skip {
     ShortBuffer,
     /// The compositor marked the buffer as corrupted.
     Corrupted,
+    /// An empty chunk represents neutral pixels, regardless of its contents.
+    Empty,
     /// Private mode: the picked window's frame was all black (not drawn yet).
     Undrawn,
 }
@@ -53,6 +55,7 @@ impl Skip {
             }
             Skip::ShortBuffer => "the compositor sent buffers smaller than the negotiated frame size",
             Skip::Corrupted => "the compositor marked every buffer as corrupted",
+            Skip::Empty => "the compositor sent an empty frame",
             Skip::Undrawn => {
                 "the picked window has not been drawn yet (every frame was black), so Private mode sent nothing"
             }
@@ -124,6 +127,9 @@ impl FrameSlot {
         if let Ok(mut s) = self.state.lock()
             && s.error.is_none()
         {
+            if why == Skip::Empty {
+                s.frame = None;
+            }
             s.skipped = Some(why);
         }
     }
@@ -308,6 +314,17 @@ mod tests {
             let err = slot.wait_frame(Duration::from_millis(20)).unwrap_err();
             assert!(err.contains(expected), "{skip:?}: {err}");
         }
+    }
+
+    #[test]
+    fn an_empty_chunk_replaces_old_pixels_until_a_new_frame_arrives() {
+        let slot = FrameSlot::private();
+        slot.put(sample_frame(2, 1));
+        slot.skip(Skip::Empty);
+        assert_eq!(slot.latest_size().unwrap(), None);
+        assert!(slot.wait_frame(Duration::ZERO).unwrap_err().contains("empty frame"));
+        slot.put(sample_frame(1, 2));
+        assert_eq!(slot.wait_frame(Duration::ZERO).unwrap(), sample_frame(1, 2));
     }
 
     #[test]

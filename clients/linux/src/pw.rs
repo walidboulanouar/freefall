@@ -349,6 +349,33 @@ struct Negotiated {
     linear: bool,
 }
 
+/// Validate the layout before reading pixels from any buffer type.
+fn frame_layout(
+    [w, h]: [u32; 2],
+    stride: i32,
+    size: usize,
+    flags: spa::buffer::ChunkFlags,
+) -> Result<(usize, usize), Skip> {
+    if flags.contains(spa::buffer::ChunkFlags::CORRUPTED) {
+        return Err(Skip::Corrupted);
+    }
+    // libspa's ChunkFlags only names CORRUPTED, but retains the other bits.
+    if flags.bits() & spa::sys::SPA_CHUNK_FLAG_EMPTY as i32 != 0 {
+        return Err(Skip::Empty);
+    }
+    // Only zero means packed rows. We cannot read a bottom-up image forwards.
+    let stride = if stride == 0 {
+        (w as usize).checked_mul(4).ok_or(Skip::ShortBuffer)?
+    } else {
+        usize::try_from(stride).map_err(|_| Skip::ShortBuffer)?
+    };
+    let need = pixels::frame_bytes(w as usize, h as usize, stride).ok_or(Skip::ShortBuffer)?;
+    if size < need {
+        return Err(Skip::ShortBuffer);
+    }
+    Ok((stride, need))
+}
+
 impl PipeWireFrames {
     /// `private`: the stream is a Private-mode window, so frames that are not
     /// drawn yet are dropped ([`FrameSlot::private`]).
@@ -438,9 +465,13 @@ impl PipeWireFrames {
                                 .fail("the compositor ended the screen-capture stream; run again to pick a new source");
                             state_quit.quit();
                         }
-                        StreamState::Connecting | StreamState::Paused | StreamState::Streaming => {
+                        StreamState::Paused => {
+                            // A source can pause without losing its negotiated format.
+                            // Wait for fresh pixels when it resumes.
                             n.active = true;
+                            state_slot.clear_frame();
                         }
+                        StreamState::Connecting | StreamState::Streaming => n.active = true,
                         StreamState::Unconnected => {}
                     })
                     .param_changed(move |stream, n, id, param| {
@@ -495,36 +526,16 @@ impl PipeWireFrames {
                             proc_slot.skip(Skip::ShortBuffer);
                             return;
                         };
-                        let (offset, size, stride, corrupted) = {
-                            let c = d.chunk();
-                            (
-                                c.offset() as usize,
-                                c.size() as usize,
-                                c.stride(),
-                                c.flags().contains(spa::buffer::ChunkFlags::CORRUPTED),
-                            )
-                        };
-                        if corrupted {
-                            proc_slot.skip(Skip::Corrupted);
-                            return;
-                        }
+                        let c = d.chunk();
+                        let offset = c.offset() as usize;
                         let [w, h] = n.size;
-                        let Some(stride) = (if stride > 0 {
-                            Some(stride as usize)
-                        } else {
-                            (w as usize).checked_mul(4)
-                        }) else {
-                            proc_slot.skip(Skip::ShortBuffer);
-                            return;
+                        let (stride, need) = match frame_layout(n.size, c.stride(), c.size() as usize, c.flags()) {
+                            Ok(layout) => layout,
+                            Err(why) => {
+                                proc_slot.skip(why);
+                                return;
+                            }
                         };
-                        let Some(need) = pixels::frame_bytes(w as usize, h as usize, stride) else {
-                            proc_slot.skip(Skip::ShortBuffer);
-                            return;
-                        };
-                        if size < need {
-                            proc_slot.skip(Skip::ShortBuffer);
-                            return;
-                        }
                         match read_buffer(d, offset, need, n.linear) {
                             Ok(data) => proc_slot.put(RawFrame {
                                 width: w,
@@ -617,6 +628,24 @@ mod tests {
     use spa::param::format::FormatProperties;
     use spa::pod::deserialize::PodDeserializer;
     use spa::pod::{Property, PropertyFlags, Value};
+
+    #[test]
+    fn empty_chunks_are_not_pixels_even_when_the_size_is_enough() {
+        use spa::buffer::ChunkFlags;
+        let empty = ChunkFlags::from_bits_retain(spa::sys::SPA_CHUNK_FLAG_EMPTY as i32);
+        assert_eq!(frame_layout([2, 2], 8, 16, empty), Err(Skip::Empty));
+        assert_eq!(frame_layout([2, 2], 8, 16, ChunkFlags::CORRUPTED), Err(Skip::Corrupted));
+    }
+
+    #[test]
+    fn a_negative_stride_is_not_a_tightly_packed_frame() {
+        let rows = |stride, size| frame_layout([2, 2], stride, size, spa::buffer::ChunkFlags::empty());
+        assert_eq!(rows(-8, 16), Err(Skip::ShortBuffer));
+        assert_eq!(rows(4, 16), Err(Skip::ShortBuffer));
+        assert_eq!(rows(0, 16), Ok((8, 16)));
+        assert_eq!(rows(12, 20), Ok((12, 20)));
+        assert_eq!(rows(12, 19), Err(Skip::ShortBuffer));
+    }
 
     #[test]
     fn copies_fd_ranges_safely_without_closing_descriptor() {
