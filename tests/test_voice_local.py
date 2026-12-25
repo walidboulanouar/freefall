@@ -20,6 +20,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from brain_host import as_brain_host
 
 from freefall.audio import write_wav
 from freefall.audio.local_speech import LocalSpeechError
@@ -243,6 +244,7 @@ def test_cleartext_override_never_lets_local_stt_leave_the_mac(monkeypatch):
 
 
 def test_run_with_a_remote_local_stt_url_exits_with_a_plain_message(tmp_path, monkeypatch):
+    as_brain_host(monkeypatch, "macos")
     monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", "http://203.0.113.7:8178/v1")
     _fake_capture(monkeypatch)
     conf = tmp_path / "c.toml"
@@ -524,6 +526,7 @@ def _fake_capture(monkeypatch):
 def test_voice_file_with_whisper_local_runs_offline(offline, whisper, tmp_path, monkeypatch, capsys):
     """Done check 1: networking to anything but loopback blocked, `freefall run
     --voice-file` with the local speech-to-text spec transcribes a `say` WAV."""
+    as_brain_host(monkeypatch, "macos")
     wav = say_wav("Open a new tab", tmp_path / "request.wav")
     whisper.text = "Open a new tab."
     script = tmp_path / "script.txt"
