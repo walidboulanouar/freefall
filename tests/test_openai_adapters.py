@@ -262,3 +262,25 @@ class AdapterTests(IsolatedAsyncioTestCase):
             stream = OpenAIResponses(api_key="fake-test-key").stream([Message("user", "Hello")])
             with self.assertRaisesRegex(ProviderError, "HTTP 503"):
                 await anext(stream)
+
+    async def test_responses_multiline_sse_and_keepalive(self):
+        payload = (
+            b"data:\n\n"
+            b'data: {"type":"response.output_text.delta",\n'
+            b'data: \t"delta":"two"}\n\n'
+            b"data:\t\n"
+            b'data: {"type":"response.completed","response":{"usage":{"input_tokens":3,"output_tokens":1}}}\n\n'
+        )
+        with mock_http(lambda _: httpx.Response(200, content=payload)):
+            chunks = [x async for x in OpenAIResponses(api_key="test").stream([Message("user", "Hi")])]
+        self.assertEqual(chunks, ["two"])
+
+    async def test_responses_truncated_mid_object_fails(self):
+        for payload in (
+            b'data: {not json\ndata: "more"\n\n',
+            b'data: {"type":"response.output_text.delta",\n',
+        ):
+            with mock_http(lambda _, payload=payload: httpx.Response(200, content=payload)):
+                stream = OpenAIResponses(api_key="test").stream([Message("user", "Hi")])
+                with self.assertRaisesRegex(ProviderError, "not valid JSON"):
+                    await anext(stream)
