@@ -298,6 +298,8 @@ def install(
     its hash matched, so a stopped download never looks installed."""
     import httpx  # only a download needs it; the brain imports this module at start
 
+    from ..system_proxy import sync_client
+
     model = MODELS[spec]
     folder = model_dir(spec)
     try:
@@ -316,7 +318,7 @@ def install(
             if why := ca_problem():
                 raise LocalSpeechError(why)
             try:
-                client = httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+                client = sync_client(follow_redirects=True, timeout=httpx.Timeout(30.0))
             except OSError as exc:  # ssl.SSLError too: a CA file it cannot read
                 raise LocalSpeechError(
                     f"Cannot load the CA certificates for the download ({type(exc).__name__}). "
@@ -376,8 +378,9 @@ def install(
                         if ok := save(resp.iter_bytes(CHUNK)):
                             break
             except httpx.HTTPError as exc:
+                proxy = f" {exc}" if "proxy in " in str(exc) else ""
                 raise LocalSpeechError(
-                    f"Download failed ({type(exc).__name__}). Check your connection and try again."
+                    f"Download failed ({type(exc).__name__}).{proxy} Check your connection and try again."
                 ) from exc
             if not ok and gone == len(revisions):
                 raise LocalSpeechError(

@@ -10,6 +10,7 @@ import httpx
 
 from ..config import _is_loopback
 from ..redact import redact_provider_text
+from ..system_proxy import async_client
 from .base import ProviderError, StreamTiming, parse_retry_after
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
@@ -61,12 +62,11 @@ def client(base_url: str = "") -> httpx.AsyncClient:
     entry = _clients.get(base_url)
     if entry is None or entry[0] is not loop or entry[1].is_closed:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
-        c = httpx.AsyncClient(
-            timeout=timeout_for(base_url),
-            headers={"user-agent": USER_AGENT},
-            trust_env=not _is_loopback(httpx.URL(base_url).host),
-            limits=LIMITS,
-        )
+        options = dict(timeout=timeout_for(base_url), headers={"user-agent": USER_AGENT}, limits=LIMITS)
+        if _is_loopback(httpx.URL(base_url).host):
+            c = httpx.AsyncClient(trust_env=False, **options)
+        else:
+            c = async_client(**options)
         _clients[base_url] = (loop, c)
     else:
         c = entry[1]
