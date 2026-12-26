@@ -249,7 +249,7 @@ public final class Executor {
         return (Double(p.x), Double(p.y))
     }
 
-    /// The frontmost app's pid: where drive-mode key events land.
+    /// The frontmost app receives Drive keys and is the last fallback in Background mode.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
     /// Asks macOS to bring a process to the front. The accessibility request
     /// is the fallback: macOS may decline `activate` from an app that is not
@@ -1356,9 +1356,15 @@ public final class Executor {
                     launchingPath = path
                 }
             case .link(let url, let browser):
-                // A following key must not go to the app used before the link.
-                lastPID = (browser ?? defaultHandler(url)).flatMap { runningPID($0.path) }
-            case .folder: break
+                let path = (browser ?? defaultHandler(url))?.path
+                if let path, let pid = runningPID(path) {
+                    lastPID = pid
+                } else {
+                    lastPID = nil
+                    launchingPath = path
+                }
+            case .folder:
+                break
             }
         }
         var observed = ["open": kind]
@@ -1400,7 +1406,18 @@ public final class Executor {
     /// The running process for an app bundle path. Replaceable in tests.
     public var runningPID: (String) -> pid_t? = { path in
         let url = URL(fileURLWithPath: path).standardizedFileURL
-        return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url }?.processIdentifier
+        let apps = NSWorkspace.shared.runningApplications.compactMap { app in
+            app.bundleURL.map { ($0.standardizedFileURL.path, app.processIdentifier) }
+        }
+        return Executor.matchingPID(for: url.path, resolvedPath: url.resolvingSymlinksInPath().path, in: apps)
+    }
+
+    static func matchingPID(for path: String, resolvedPath: String, in apps: [(path: String, pid: pid_t)]) -> pid_t? {
+        // Safari can be a symlink into a Cryptex. Compare paths because resolving
+        // the link can drop the trailing slash on a directory URL.
+        let exact = apps.filter { $0.path == path }
+        let matches = exact.isEmpty ? apps.filter { $0.path == resolvedPath } : exact
+        return matches.count == 1 ? matches[0].pid : nil
     }
 
     /// The app a Background `open` launched that was not in the running list
