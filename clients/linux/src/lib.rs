@@ -341,6 +341,9 @@ mod linux {
 
     pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
         let server = display::detect(&|k| std::env::var(k).ok());
+        if server == DisplayServer::Wayland {
+            require_pipewire()?;
+        }
         let probe = ProcProbe;
         let (keys_monitor, tx) = ChannelMonitor::new();
         let mut stops = StopMethods::default();
@@ -463,6 +466,20 @@ mod linux {
         }
     }
 
+    #[cfg(not(feature = "pipewire"))]
+    pub(super) const NO_PIPEWIRE: &str =
+        "this build has no PipeWire support (Wayland capture); rebuild with --features pipewire";
+
+    #[cfg(feature = "pipewire")]
+    pub(super) fn require_pipewire() -> Result<(), String> {
+        Ok(())
+    }
+
+    #[cfg(not(feature = "pipewire"))]
+    pub(super) fn require_pipewire() -> Result<(), String> {
+        Err(NO_PIPEWIRE.into())
+    }
+
     #[cfg(feature = "pipewire")]
     fn frame_source(
         fd: zbus::zvariant::OwnedFd,
@@ -478,7 +495,7 @@ mod linux {
         _stream: &crate::portal::Stream,
         _private: bool,
     ) -> Result<Box<dyn portal_dbus::FrameSource>, String> {
-        Err("this build has no PipeWire support (Wayland capture); rebuild with --features pipewire".into())
+        Err(NO_PIPEWIRE.into())
     }
 }
 
@@ -577,6 +594,12 @@ mod tests {
         assert!(poll().is_empty());
         #[cfg(not(target_os = "linux"))]
         assert!(real_backends(Mode::DryRun, None).err().unwrap().contains("Linux only"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    #[test]
+    fn a_pipewire_build_does_not_refuse_wayland() {
+        assert!(linux::require_pipewire().is_ok());
     }
 
     use freefall_client_core::Client;
