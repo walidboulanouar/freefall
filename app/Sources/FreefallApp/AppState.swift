@@ -124,6 +124,7 @@ enum ConnectionStatus: Equatable { case off, connecting, connected, unreachable(
 struct MenuBarActivity {
     let label: BuddyState
     let microphoneOpen: Bool
+    var taskActive = false
 
     var displayLabel: BuddyState {
         guard label == .idle || label == .listening else { return label }
@@ -131,7 +132,7 @@ struct MenuBarActivity {
     }
 
     var isActive: Bool {
-        microphoneOpen || label == .thinking || label == .working || label == .waiting
+        microphoneOpen || taskActive || label == .thinking || label == .working || label == .waiting
     }
 }
 
@@ -207,6 +208,7 @@ final class AppState: ObservableObject {
     }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
+    @Published var iconOnlyWhenIdle: Bool { didSet { defaults.set(iconOnlyWhenIdle, forKey: "iconOnlyWhenIdle") } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
     /// Settings > Privacy: black out password manager windows in every frame (on by default).
@@ -548,6 +550,7 @@ final class AppState: ObservableObject {
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
+        iconOnlyWhenIdle = d.bool(forKey: "iconOnlyWhenIdle")
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         hidePasswordManagers = d.object(forKey: "hidePasswordManagers") as? Bool ?? true
@@ -695,8 +698,15 @@ final class AppState: ObservableObject {
     /// The app Private mode shares, nil when none is picked.
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
+    /// A task update can arrive before its Thinking label. Ignore unfinished history.
+    func hasActiveTask(in records: [TaskRecord]) -> Bool {
+        guard let brainSession else { return false }
+        return TaskBook.activeIndex(session: brainSession, in: records) != nil
+    }
+
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
+        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live,
+                        taskActive: status == .connected && hasActiveTask(in: tasks))
     }
 
     /// The streaming indicator line, while connected.
@@ -737,6 +747,10 @@ final class AppState: ObservableObject {
     /// since the user last agreed (nil on the first run).
     var disclosureNewLine: String? {
         consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(shownRecipients))
+    }
+
+    var showsMenuBarTitle: Bool {
+        status == .connected && (!iconOnlyWhenIdle || menuBarActivity.isActive)
     }
 
     var menuBarTitle: String {
