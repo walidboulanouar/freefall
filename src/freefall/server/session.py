@@ -465,6 +465,7 @@ class Session:
         self.connecting = None  # model server connections being opened (warm_connections)
         self.display = 0
         self.live = None
+        self._live_brain = None  # brain of the last live_act: its screen_moved judges that act
         # Live start attempts so far: a late stop of an older Live reports its
         # end only when no newer attempt came since (live_stop, public #1374).
         self.live_starts = 0
@@ -2189,9 +2190,18 @@ class Session:
                 return [self.held_message()]
             await self.fresh()
             try:
-                return await self.brain().raw(lines)
+                self._live_brain = self.brain()
+                return await self._live_brain.raw(lines)
             finally:
                 await self.label("Listening")
+
+    async def live_screen_moved(self):
+        """Did the screen move after the last live_act line? The brain that
+        ran it judges by frame capture time (SessionBrain.screen_moved, the
+        instant-scroll check): True moved, False newer frames none changed,
+        None no newer frame to tell from."""
+        brain = getattr(self, "_live_brain", None)
+        return await brain.screen_moved() if brain is not None else None
 
     async def insert_answer(self, text):
         """Type an answer Freefall gave into the focused field: one `type`

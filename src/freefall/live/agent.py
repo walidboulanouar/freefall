@@ -33,7 +33,7 @@ from ..redact import describe_error
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .echo import TranscriptEcho
-from .resolve import Found, Resolver
+from .resolve import TEXT_ROLES, Found, Resolver
 
 _DEFAULT_TURN = "Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates."
 _SPOKEN_TURN = (
@@ -50,9 +50,10 @@ LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
-    click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
+    click @"target"    double @"target"    move @"target"    scroll down    scroll up
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
+  scroll down / scroll up scrolls the page about 600 px. Use scroll @"target" 0 600 only for a specific pane or list; DY is in pixels, positive down.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.{
     ""
     if sys.platform == "win32"
@@ -151,6 +152,16 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
+# A bare `scroll down` / `scroll up` aims at the page centre, this far
+# (public #3026: a named target can resolve to the browser tab, whose title
+# shares the page's words, and the old prompt example scrolled 5 px).
+SCROLL_PX = 600
+_SCROLL_BARE = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)?scroll\s+(down|up)$", re.I)
+# A scroll aimed at one of these moves nothing the user means: a tab or
+# toolbar does not scroll the page, and a single-line text field scrolls
+# its own text. Such a target is redirected to the page centre instead.
+# A text area scrolls, so it keeps its own point.
+NON_SCROLL_ROLES = (TEXT_ROLES - {"AXTextArea"}) | {"AXTab", "AXToolbar"}
 
 
 @dataclass
@@ -773,8 +784,18 @@ class LiveAgent:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
+        frame = self.s.ring.newest()
         resolved = line
-        if verb in REF_VERBS and REF.search(resolved):
+        # Coordinates this module chose itself (a bare scroll, a redirected
+        # scroll target, a resolved ref) are grounded; the raw-coordinate
+        # check below is for points the model wrote itself.
+        grounded_scroll = False
+        bare = _SCROLL_BARE.match(line.strip())
+        if bare and frame is not None:
+            dy = SCROLL_PX if bare.group(1).lower() == "down" else -SCROLL_PX
+            resolved = f"scroll {frame.width // 2} {frame.height // 2} 0 {dy}"
+            grounded_scroll = True
+        elif verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []
             pos = 0
             target_at = len(line) - len(line[m_verb.end() :].lstrip())
@@ -792,17 +813,27 @@ class LiveAgent:
                     f = self.refs.get(m.group(3))
                     if f is None:
                         return None, f"unknown ref {m.group(3)}"
+                if verb == "scroll" and m.start() == target_at:
+                    # Only a point this module wrote itself is grounded: a
+                    # model-written "scroll 500 300 @x" keeps its raw point,
+                    # so the raw-coordinate guard below still refuses it.
+                    grounded_scroll = True
+                    if f.role in NON_SCROLL_ROLES and frame is not None:
+                        # The description matched the tab/toolbar/field, not
+                        # the page: scroll the page centre instead.
+                        parts.append(f"{frame.width // 2} {frame.height // 2}")
+                        pos = m.end()
+                        continue
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])
             resolved = "".join(parts)
-        frame = self.s.ring.newest()
         p = parse_line(resolved, width=frame.width if frame else None, height=frame.height if frame else None)
         if isinstance(p, Rejected):
             return None, f"bad line {line!r}: {p.reason}"
         if p is None:
             return None, f"not a command: {line!r}"
-        if p.verb in POINTER:
+        if p.verb in POINTER and not (p.verb == "scroll" and grounded_scroll):
             pts = (
                 [(p.args["x1"], p.args["y1"]), (p.args["x2"], p.args["y2"])]
                 if p.verb == "drag"
@@ -848,6 +879,13 @@ class LiveAgent:
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
+                    # A scroll the client accepted can still move nothing
+                    # (the point is over a tab, or the page is at its end):
+                    # it counts only when the screen shows it, as an instant
+                    # scroll already requires (public #3026). The parsed
+                    # verb decides, so aliases and spacing agree.
+                    parsed = parse_line(resolved)
+                    is_scroll = isinstance(parsed, Command) and parsed.verb == "scroll"
                     out = await self.s.live_act([resolved])
                     status = out[-1] if out else "no result"
                     done.append(status)
@@ -856,6 +894,19 @@ class LiveAgent:
                         if act_denied(status):
                             self.denials += 1
                         return {"ok": False, "done": done, "error": status}
+                    if is_scroll and getattr(self.s, "mode", None) not in (None, "dry-run", "guide"):
+                        # The brain's own check, as an instant scroll uses:
+                        # frames are judged by when they were captured, so a
+                        # late pre-scroll frame does not count as moved and
+                        # a result frame that beat the ack does.
+                        moved = await self.s.live_screen_moved()
+                        if moved is not True:
+                            error = (
+                                "scroll sent, but nothing on screen moved"
+                                if moved is False
+                                else "scroll sent, but no new screen frame came to check that anything moved"
+                            )
+                            return {"ok": False, "done": done, "error": error}
         return {"ok": True, "done": done}
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
