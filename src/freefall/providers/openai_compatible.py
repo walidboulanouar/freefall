@@ -3,7 +3,7 @@ server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 
 from __future__ import annotations
 
-from typing import AsyncIterator, Sequence
+from typing import Any, AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
 from ..commands import model_space
@@ -25,6 +25,33 @@ def _requires_unit_temperature(model: str) -> bool:
     # on OpenRouter) answer HTTP 400 "only 1 is allowed" to any other value.
     leaf = model.rsplit("/", 1)[-1].lower()
     return leaf.startswith("kimi-")
+
+
+def stream_error_text(err: Any, limit: int = 200) -> str:
+    """Scrubbed error text for a Chat Completions SSE `error` payload."""
+    if isinstance(err, dict):
+        raw = err.get("message")
+        if isinstance(raw, str) and raw.strip():
+            msg = raw
+        else:
+            label = next(
+                (
+                    text
+                    for k in ("code", "type")
+                    if (v := err.get(k)) is not None
+                    and not isinstance(v, (bool, dict, list))
+                    and (text := str(v).strip())
+                ),
+                "",
+            )
+            if raw is not None and not isinstance(raw, str):
+                detail = str(raw)
+                msg = f"{label} ({detail})" if label and label not in detail else detail
+            else:
+                msg = label or (raw if isinstance(raw, str) else str(err))
+    else:
+        msg = str(err)
+    return redact_provider_text(msg)[:limit]
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -110,9 +137,7 @@ class OpenAICompatibleProvider:
             model_spec=self.name,
         ):
             if "error" in ev:
-                err = ev["error"]
-                msg = err.get("message", "") if isinstance(err, dict) else str(err)
-                raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
+                raise ProviderError(f"{self.vendor} error: {stream_error_text(ev['error'])}")
             for choice in ev.get("choices") or []:
                 text = (choice.get("delta") or {}).get("content")
                 if text:
