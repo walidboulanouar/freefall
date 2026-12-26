@@ -124,6 +124,10 @@ _V1_APPROVALS = {"execCommandApproval", "applyPatchApproval"}
 _V2_APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}
 
 SIGN_IN_HINT = "Run `codex login` in Terminal and choose Sign in with ChatGPT."
+WINDOWS_INSTALL_HINT = (
+    "Freefall could not find a trusted Codex CLI in the signed Windows Store package. "
+    "Install or update the Codex app from Microsoft Store, sign in and retry."
+)
 INSTALL_HINT = (
     "Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
     "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path."
@@ -468,6 +472,63 @@ def answers_version(codex: str, timeout: float = PROBE_BUDGET, run: Callable[...
     return ok
 
 
+def _windows_system_dir() -> str:
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(32768)
+    size = ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf))
+    if not 0 < size < len(buf):
+        raise OSError("Windows system directory unavailable")
+    return buf.value
+
+
+_verified_store_cli: Path | None = None
+
+
+def _windows_codex() -> str | None:
+    """Only use the signed CLI inside the registered Store package when no trusted CLI is found."""
+    global _verified_store_cli
+    # Store installs are immutable and versioned. Rediscover after an update.
+    if _verified_store_cli and _verified_store_cli.is_file():
+        return str(_verified_store_cli)
+    try:
+        system = Path(_windows_system_dir())
+        shell = system / "WindowsPowerShell/v1.0"
+        check = """
+        $ErrorActionPreference = 'Stop'
+        $env:PSModulePath = "$PSHOME/Modules"
+        $app = Get-AppxPackage -Name OpenAI.Codex | Where-Object {
+            $_.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' -and
+            $_.SignatureKind -eq 'Store' -and $_.Status -eq 'Ok' -and -not $_.IsDevelopmentMode
+        } | Select-Object -First 1
+        if (!$app) { exit 1 }
+        $exe = Join-Path $app.InstallLocation 'app/resources/codex.exe'
+        $sig = Get-AuthenticodeSignature -LiteralPath $exe
+        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'OpenAI OpCo, LLC') {
+            exit 1
+        }
+        [Console]::OutputEncoding = [Text.Encoding]::UTF8
+        [Console]::WriteLine($exe)
+        """
+        result = subprocess.run(
+            [str(shell / "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", check],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            cwd=system,
+            env={"SystemRoot": str(system.parent), "PATH": str(system), "PSModulePath": str(shell / "Modules")},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=60,
+            check=True,
+        )
+        path = Path(result.stdout.decode("utf-8-sig").strip())
+        if path.is_absolute() and path.name == "codex.exe" and path.is_file():
+            _verified_store_cli = path
+            return str(path)
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def find_codex(
     config: Any = None,
     env: dict[str, str] | None = None,
@@ -509,7 +570,9 @@ def find_codex(
                 real.add(same)
                 found.append(exe)
     if len(found) <= 1:
-        return found[0] if found else None
+        if found:
+            return found[0]
+        return _windows_codex() if _windows() else None
     # Several installs: the first that runs, else the first (its own error
     # then tells the user what is wrong with it). All probes share one budget.
     end = time.monotonic() + PROBE_BUDGET
