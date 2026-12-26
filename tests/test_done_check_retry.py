@@ -76,7 +76,7 @@ def finish(decider, *replies, during_wait=None, **cfg):
         brain._blip_sleep = no_wait
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as c:
             _http._clients.clear()
-            _http._clients[BASE] = (asyncio.get_running_loop(), c)
+            _http._clients[asyncio.get_running_loop()] = {BASE: c}
             try:
                 result = await brain.run("save the file")
             finally:
