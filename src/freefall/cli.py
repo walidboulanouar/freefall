@@ -13,6 +13,7 @@ import sys
 import textwrap
 import time
 from contextlib import aclosing, suppress
+from functools import partial
 from pathlib import Path
 from typing import TextIO
 
@@ -407,6 +408,10 @@ def _local_server_status(r, url: str, *, ollama_model: str = "") -> str:
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     import httpx
 
+    from .redact import redact
+    from .system_proxy import async_client
+
+    remote_client = partial(httpx.AsyncClient, transport=transport) if transport else async_client
     out = []
     selected_vendor, selected_model = split_spec(cfg.provider)
     # Ollama may serve cloud models that do not appear in the local list.
@@ -415,7 +420,7 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
     async with (
         httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
-        httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
+        remote_client(timeout=0.5) as remote_c,
     ):
         for vendor in ("ollama", "lmstudio", "vllm"):
             try:
@@ -433,6 +438,10 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
             try:
                 r = await c.get(f"{url}/models", headers=headers)
                 out.append((vendor, _local_server_status(r, url, ollama_model=model)))
+            except httpx.TransportError as exc:
+                # Not on this computer: the reason may be the proxy, which the message then names.
+                why = "" if loopback else f": {redact(str(exc))}"
+                out.append((vendor, f"not running ({url}){why}"))
             except Exception:
                 out.append((vendor, f"not running ({url})"))
     return out
@@ -910,6 +919,11 @@ def cmd_doctor(args) -> int:
         src = cfg.api_key_source(vendor)
         status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
         print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
+    from .system_proxy import problems as proxy_problems
+
+    for line in proxy_problems():
+        print()
+        print_report(f"Proxy: {line} Model calls that need it will fail.", rest="  ")
     print("\nLocal OpenAI-compatible servers:")
     local = asyncio.run(_local_servers(cfg))
     for vendor, status in local:
