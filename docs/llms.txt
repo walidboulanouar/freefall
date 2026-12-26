@@ -61,3 +61,4 @@ Launched 14 Dec 2026 in the ChatGPT desktop app for macOS (Apple silicon). OpenA
 - [What leaves your computer](https://walidboulanouar.github.io/freefall/what-leaves-your-computer/): screen frames, audio and accessibility text, per role and per provider.
 - [What's new in v0.3.1](https://walidboulanouar.github.io/freefall/#whats-new): the release, dated 23 Dec 2026.
 - [Install](https://walidboulanouar.github.io/freefall/#install): Mac DMG or one-line installer, Windows MSI, Linux AppImage.
+- [Release notes](https://walidboulanouar.github.io/freefall/release-notes/): What changed in each release.
