@@ -33,7 +33,7 @@ from ..safety import egress
 from ..tasks import TaskStore, queue
 from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
-from ..elements import ElementStore
+from ..elements import ElementStore, without_secure_text
 from ..types import Frame
 
 # The task path: the safety gate's rules, the planner loop, the speech and
@@ -2021,7 +2021,9 @@ class Session:
         self.ax_frame = reply.get("frame")
         if self.frame_guard is not None:
             self.frame_guard.learn(self.ax_frame, self.ax_windows)
-        return [e for e in reply.get("elements", []) if isinstance(e, dict)]
+        # A secure field keeps its role and frame only, as in the element
+        # table: Live matching and choice questions never see its text.
+        return [without_secure_text(e) for e in reply.get("elements", []) if isinstance(e, dict)]
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard
