@@ -815,6 +815,11 @@ public final class ClientSession {
         let target = config.targetApp ?? q.app
         let bound = config.isPrivate ? capturer?.bound : nil
         let mapping = latest
+        if config.isPrivate && bound == nil {
+            send(EventType.axResult, AXResult(queryID: q.query_id, app: nil, elements: [], windows: [],
+                                              frame: mapping.map { [$0.shotW, $0.shotH] }))
+            return
+        }
         let t0 = Date()
         axWork.async { [weak self] in
             let app = AXSearch.app(target: target, bound: bound)
@@ -1001,7 +1006,10 @@ public final class ClientSession {
         let front = Apps.frontmost
         let p = Displays.pointer
         guard !busy || force else { return }
-        let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
+        let bound = config.isPrivate ? capturer?.bound : nil
+        let targetPID = config.isPrivate
+            ? bound?.pid
+            : config.targetApp.flatMap { ScreenCapturer.targetProcess($0)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
                                                hasTarget: config.isPrivate, targetPID: targetPID)
         // What Space or Return would press, for the brain's safety gate: read
@@ -1011,9 +1019,11 @@ public final class ClientSession {
         // Each read carries the last command that had run when it started
         // (`after_cmd`): the brain discards a read that a later focus-moving
         // command may have made stale, however late the read arrives.
-        if AXPermission.trusted, !readingFocus {
+        if config.isPrivate && bound == nil {
+            lastFocus = nil
+        } else if AXPermission.trusted, !readingFocus {
             readingFocus = true
-            let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
+            let app = AXSearch.app(target: config.targetApp, bound: bound)
             let after = lastRanCmd
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let f = AXSearch.focus(of: app)
