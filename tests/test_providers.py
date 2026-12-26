@@ -502,3 +502,10 @@ def test_openai_compatible_uses_unit_temperature_for_kimi_models():
     assert build_payload("kimi-k2.5", MSGS, (FRAME,), 256)["temperature"] == 1
     assert build_payload("moonshotai/kimi-k2.7-code-highspeed", MSGS, (FRAME,), 256)["temperature"] == 1
     assert build_payload("qwen/qwen3.5-9b", MSGS, (FRAME,), 256)["temperature"] == 0.2
+
+
+def test_agy_plans_with_no_key_and_no_model():
+    # agy: uses the signed-in Antigravity CLI: no API key, and the part after
+    # the colon is a thinking level, not a model.
+    assert get_provider("agy:", Config()).name == "agy:low"
+    assert get_provider("antigravity:high", Config()).name == "agy:high"
