@@ -523,6 +523,10 @@ def test_sdk_tools():
         ):
             tools = (await c.list_tools()).tools
             assert len(tools) == 9 and all(t.description and t.inputSchema for t in tools)
+            # An agent plans with its own model unless the user asks for Freefall's.
+            about = {t.name: t.description for t in tools}
+            assert "freefall_act" in about["freefall_run_task"] and "key" in about["freefall_run_task"]
+            assert 'open "App name"' in about["freefall_act"]
             assert (await c.call_tool("freefall_observe", {})).content[1].mimeType == "image/jpeg"
             assert (await c.call_tool("freefall_set_mode", {"mode": "drive"})).isError
             q = dict(name="ok", kind="predicate", instructions="Ready?")
@@ -895,3 +899,13 @@ def test_live_without_a_key_keeps_the_socket_and_says_which_key(monkeypatch):
         "Live needs a Gemini API key: add one in Settings > Models (GEMINI_API_KEY), then turn Live on again"
     )
     assert on["on"] is True
+
+
+def test_mcp_instructions_say_who_plans():
+    async def run():
+        async with client() as (_, s), create_connected_server_and_client_session(build(s)) as c:
+            text = (await c.initialize()).instructions
+            assert text.index("freefall_observe") < text.index("freefall_run_task")
+            assert "needs its own key" in text
+
+    asyncio.run(run())

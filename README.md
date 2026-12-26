@@ -392,7 +392,7 @@ cd app && ./scripts/test.sh                # use this rather than plain `swift t
 
 `freefall mcp` serves MCP over stdio. For HTTP, set `FREEFALL_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `freefall mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, use the full path from `command -v freefall`.
 
-Claude Code:
+Claude Code: on a Mac, open Settings → General → Claude Code and click **Connect**. It runs `claude mcp add --scope user freefall -- <this install's freefall> mcp`, so Claude Code (with your Claude plan) can use Freefall in every folder; **Disconnect** removes it. Freefall only runs Claude Code's own `claude mcp` commands and never opens its settings or sign-in files. Or by hand:
 
 ```bash
 claude mcp add freefall -- freefall mcp
@@ -424,6 +424,8 @@ Tools:
 | `freefall_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |
 | `freefall_stop` | Stop the planner and cancel pending commands |
 | `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
+
+An agent with its own model plans with it: `freefall_observe`, then `freefall_act`, then `freefall_observe` to check, with no planner key in Freefall. `freefall_run_task` hands the task to the model picked in Freefall's settings, which needs its own key or plan. The server says so when a client connects.
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
