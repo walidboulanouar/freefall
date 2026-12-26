@@ -164,15 +164,18 @@ import Testing
         }
     }
 
-    @Test func farApartChangesStillMakeTheSpaceBetweenThemStale() {
-        // The box around every change decides; separate areas never loosen it.
+    @Test func farApartChangesDoNotMakeTheSpaceBetweenThemStale() {
         var h = FrameHistory(staleMs: 1500)
         h.record(seq: 1, ts: 0.0, changedRect: nil)
         h.record(seq: 2, ts: 1.0, changedRect: [0, 0, 1280, 800], changedRects: [[0, 0, 40, 40], [1240, 760, 40, 40]])
-        #expect(h.isStale(seq: 1, now: 2.0, point: (640, 400)))
+        #expect(!h.isStale(seq: 1, now: 2.0, point: (640, 400)))
         #expect(h.isStale(seq: 1, now: 2.0, point: (60, 60)))
         #expect(h.isStale(seq: 1, now: 2.0, point: (1220, 740)))
+        // no target point: any change counts, as before
         #expect(h.isStale(seq: 1, now: 2.0))
+        // a later frame that changed beside the target still blocks
+        h.record(seq: 3, ts: 1.5, changedRect: [660, 420, 10, 10], changedRects: [[660, 420, 10, 10]])
+        #expect(h.isStale(seq: 1, now: 2.0, point: (640, 400)))
     }
 
     @Test func withoutSeparateRectsTheBoundingBoxStillDecides() {

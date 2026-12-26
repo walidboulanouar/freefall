@@ -35,8 +35,8 @@ import Testing
         let now = s.clock.now()
         s.frames[2] = s.latest
         s.history.record(seq: 1, ts: now - 2, changedRect: nil)
-        s.history.record(seq: 2, ts: now - 1, changedRect: [1240, 760, 20, 20],
-                         changedRects: [[1240, 760, 20, 20]])
+        s.history.record(seq: 2, ts: now - 1, changedRect: [10, 10, 1250, 770],
+                         changedRects: [[10, 10, 20, 20], [1240, 760, 20, 20]])
         var results: [ExecOutcome] = []
         s.events.commandDone = { _, out in results.append(out) }
         s.queue = [
