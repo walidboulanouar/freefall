@@ -22,6 +22,7 @@ import Testing
         let c = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { box.frames.append($0) }
         c.display = SecureFieldMaskTests.area
         c.fullDisplay = SecureFieldMaskTests.area
+        c.displays = { [SecureFieldMaskTests.area] }
         c.secureFields = { _ in .mask([]) }
         let now = c.clock.now()
         c.lastCallback = now - quiet

@@ -344,6 +344,8 @@ The on-device Canary model uses this setting for English (`en`), French (`fr`), 
 
 If screen capture cannot start, the overlay says why. Check Screen Recording for Freefall under System Settings > Privacy & Security; after granting it, quit and reopen Freefall, since macOS applies the permission only to a new launch. In Private mode, select an app and keep its window visible on the current desktop, then reconnect. Private mode never falls back to sharing your whole display.
 
+If you unplug the display Freefall is sharing, the Mac client pauses screen actions and tries to start capture again on the display with your pointer. In Private mode it still shares only the same app. Freefall also checks for a stalled capture stream, even on a still desktop. It discards actions based on the old screen. A wait already in progress can finish once its timer expires and a new frame arrives, provided no other commands are queued and no keys or mouse buttons are held. If no frame arrives within 12 seconds after the timer expires, the wait is cancelled. If the restart hangs for 10 seconds while the display is awake, Freefall reports the timeout and stops sharing. Reconnect from the app after a timeout or if you stopped sharing yourself.
+
 **Four modes.** Pick one in the popover.
 
 <p align="center">
