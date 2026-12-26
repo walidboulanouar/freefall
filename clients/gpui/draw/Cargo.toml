@@ -1,0 +1,8 @@
+[package]
+name = "freefall-gpui-draw"
+version = "0.3.1"
+edition = "2024"
+license = "MIT"
+description = "Pure-Rust x-draw overlay parser and state model for Freefall GPUI clients"
+
+[dependencies]
