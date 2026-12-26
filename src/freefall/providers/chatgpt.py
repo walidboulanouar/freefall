@@ -30,6 +30,9 @@ What Freefall does and does not do here:
 
 Each `stream()` call is one ephemeral thread with one turn: the brain sends a
 fresh system prompt and context every turn, so no history is kept in Codex.
+A step ends when the model's reply with the command lines is complete. Codex
+would then ask the model once more, only for a closing message Freefall never
+reads, so that second request is interrupted instead of waited for.
 One app-server process is shared per event loop and binary.
 """
 
@@ -56,6 +59,9 @@ from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 TOOL_NAME = "freefall_commands"
 MAX_LINES_PER_CALL = 24
 MAX_LINE_CHARS = 2000
+# config.codex_speed -> the tier id Codex takes in `thread/start`. "priority" is
+# the id its `model/list` gives the tier it names Fast.
+SERVICE_TIERS = {"fast": "priority", "standard": "default"}
 
 TOOL_DESCRIPTION = (
     "Hand Freefall the next command lines to run on the user's Mac. Each string is one command in the "
@@ -1114,6 +1120,7 @@ class ChatGPTProvider:
         codex_bin: str | None = None,
         workdir: str | None = None,
         effort: str = "low",
+        speed: str = "",
         argv: list[str] | None = None,
         transport_factory: Callable[[list[str], str | None], Transport] | None = None,
         turn_timeout_s: float = 90.0,
@@ -1123,6 +1130,7 @@ class ChatGPTProvider:
         self.codex_bin = codex_bin
         self.workdir = workdir
         self.effort = effort
+        self.speed = speed
         self._argv = argv
         self._factory = transport_factory
         self.turn_timeout_s = turn_timeout_s
@@ -1164,6 +1172,8 @@ class ChatGPTProvider:
             p["cwd"] = self.workdir
         if self.model:
             p["model"] = self.model
+        if tier := SERVICE_TIERS.get(self.speed):
+            p["serviceTier"] = tier
         return p
 
     async def stream(
@@ -1263,6 +1273,12 @@ class ChatGPTProvider:
                     last = (params.get("tokenUsage") or {}).get("last") or {}
                     self.timing.input_tokens = last.get("inputTokens", self.timing.input_tokens)
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
+                    if sent_lines:
+                        # Codex counts tokens when a model reply is complete, so
+                        # this reply's lines are all here. What is left of the
+                        # turn is a second model request for a closing message,
+                        # which took 1 to 14 s: `finally` interrupts it.
+                        break
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
                     raise ProviderError(codex_error("Codex error", err, self.model))
@@ -1292,7 +1308,8 @@ class ChatGPTProvider:
         finally:
             client.unsubscribe(thread_id)
             if turn_id and not finished and not client.closed:
-                # Stopped (Esc twice, a new utterance, an error): stop Codex too.
+                # Stopped (Esc twice, a new utterance, an error), or the lines
+                # are in and only the closing message is left: stop Codex too.
                 # Fire and forget, so cancellation is never held up.
                 try:
                     task = asyncio.ensure_future(
@@ -1321,4 +1338,5 @@ def create(model: str, config: Any) -> ChatGPTProvider:
         codex_bin=find_codex(config),
         workdir=str(data_dir / "chatgpt-workdir"),
         effort=getattr(config, "codex_effort", "low"),
+        speed=getattr(config, "codex_speed", ""),
     )
