@@ -60,21 +60,25 @@ $PreviousRustFlags = $env:RUSTFLAGS
 try {
   $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
   # Cargo may put the release in a short CARGO_TARGET_DIR or a target-specific
-  # subfolder. Only stage the executable this build reported.
-  $Client = @(
-    cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --message-format=json-render-diagnostics |
+  # subfolder. Only stage the executables this build reported.
+  $Built = @(
+    cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --bin freefall-tray --message-format=json-render-diagnostics |
       ForEach-Object { $_ | ConvertFrom-Json } |
-      Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -eq "freefall-windows" -and $_.executable } |
+      Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -in @("freefall-windows", "freefall-tray") -and $_.executable } |
       Select-Object -ExpandProperty executable
   )
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
-if ($Client.Count -ne 1) { throw "cargo did not report exactly one freefall-windows executable" }
-Copy-Item -LiteralPath $Client[0] -Destination (Join-Path $Stage "bin")
-& $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\freefall-windows.exe")
-if ($LASTEXITCODE -ne 0) { throw "the client needs a Visual C++ runtime DLL (see above)" }
+$Names = @($Built | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object)
+if (($Names -join " ") -ne "freefall-tray.exe freefall-windows.exe") { throw "cargo did not report exactly freefall-windows and freefall-tray, but: $($Names -join ' ')" }
+foreach ($Exe in $Built) {
+  Copy-Item -LiteralPath $Exe -Destination (Join-Path $Stage "bin")
+  $Name = Split-Path -Leaf $Exe
+  & $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\$Name")
+  if ($LASTEXITCODE -ne 0) { throw "$Name needs a Visual C++ runtime DLL (see above)" }
+}
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -115,6 +119,10 @@ $PsfThumbprints = @(
 $MsSigners = @{
   "2650247AC56048BC7928663C02733D25898A1D6E" = "Microsoft Windows Software Compatibility Publisher"  # embedded
   "AD714D3C4B2B794A95441375C954130E9109EF4C" = "Microsoft Windows"  # Windows system catalog
+  # The system catalog on Windows 11 builds signed under "Microsoft Windows
+  # Production PCA 2026" (chain to Microsoft Root Certificate Authority 2010);
+  # seen on 10.0.26300, where the embedded signature is still 2650247A... above.
+  "667BBA1E1F478221AA65DE4F75187A751B03A453" = "Microsoft Windows"  # Windows system catalog, PCA 2026
 }
 $MsFiles = @("vcruntime140.dll", "vcruntime140_1.dll")
 $PeFilter = { $_.Extension -in @(".exe", ".dll", ".pyd") }
@@ -248,6 +256,10 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
+# On-device speech (the local-stt extra, as in the macOS DMG): push to talk
+# transcribes here with whisper:small and friends, no hosted speech key.
+& $Python -I -B -c "import onnxruntime, onnx_asr, numpy; print('local speech ok')"
+if ($LASTEXITCODE -ne 0) { throw "the staged brain cannot import its on-device speech packages" }
 # The freefall command runs the bundled brain from the stage, as it will from Program Files.
 $Usage = & (Join-Path $Stage "bin\freefall.exe") --help | Out-String
 if ($LASTEXITCODE -ne 0 -or -not $Usage.Contains("usage")) { throw "bin\freefall.exe --help failed: $Usage" }
