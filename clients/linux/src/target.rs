@@ -4,16 +4,35 @@
 //! AT-SPI application (both sessions). NAME matches the process name
 //! (/proc/PID/comm), its executable's file name, its X11 WM_CLASS or its
 //! AT-SPI application name, case-insensitively; `pid:N` names one process.
-//! More than one instance is refused: the user must pick one.
+//! More than one instance is refused: the user must pick one. On Wayland the
+//! portal reports no owning pid, so looking up a process and confirming window
+//! ownership are separate: an explicit `pid:N` resolves a running process from
+//! /proc alone (pid plus start time, no window or AT-SPI application), while
+//! the captured window is whatever the user picks in the portal dialog. That
+//! pick, not the /proc lookup, remains the proof that the window belongs to
+//! the bound process.
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::privacy::{ProcessProbe, TargetBinding};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub binding: TargetBinding,
     pub names: Vec<String>,
+}
+
+/// Looks up a running process for an explicit `pid:N` (pid plus /proc start
+/// time and names), with no window or AT-SPI application. On Wayland the
+/// portal lists no windows and reports no owning pid; the user's portal pick
+/// remains the ownership proof for the captured window.
+pub fn pid_candidate(query: &str, probe: &dyn ProcessProbe) -> Option<Candidate> {
+    let pid: u32 = query.trim().strip_prefix("pid:")?.parse().ok()?;
+    let start_time = probe.start_time(pid)?;
+    Some(Candidate {
+        binding: TargetBinding { pid, start_time },
+        names: crate::proc::names(pid),
+    })
 }
 
 pub fn resolve(query: &str, candidates: &[Candidate]) -> Result<TargetBinding, String> {
@@ -192,6 +211,54 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("2 running instances"), "{err}");
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn explicit_pid_resolves_from_proc_alone() {
+        use freefall_client_core::fakes::FakeProbe;
+
+        let probe = FakeProbe::default();
+        probe.alive.borrow_mut().insert(424242, 99);
+        let cand = pid_candidate("pid:424242", &probe).expect("running pid");
+        assert_eq!(
+            cand.binding,
+            TargetBinding {
+                pid: 424242,
+                start_time: 99
+            }
+        );
+        assert_eq!(
+            resolve("pid:424242", &[cand]),
+            Ok(TargetBinding {
+                pid: 424242,
+                start_time: 99
+            })
+        );
+        // Unknown pid, names and malformed queries yield no candidate.
+        assert!(pid_candidate("pid:424243", &probe).is_none());
+        assert!(pid_candidate("gedit", &probe).is_none());
+        assert!(pid_candidate("pid:x", &probe).is_none());
+    }
+
+    #[test]
+    fn explicit_pid_needs_no_wait() {
+        use freefall_client_core::fakes::FakeProbe;
+
+        let probe = FakeProbe::default();
+        probe.alive.borrow_mut().insert(424242, 99);
+        let mut calls = 0;
+        let found = resolve_waiting("pid:424242", Duration::from_secs(5), POLL, || {
+            calls += 1;
+            pid_candidate("pid:424242", &probe).into_iter().collect()
+        });
+        assert_eq!(
+            found,
+            Ok(TargetBinding {
+                pid: 424242,
+                start_time: 99
+            })
+        );
+        assert_eq!(calls, 1);
     }
 
     #[test]

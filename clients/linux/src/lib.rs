@@ -10,9 +10,12 @@
 //!   drew into it. Drive-mode input with XTest. Esc twice from XInput2 raw events.
 //! - Wayland ([`portal_dbus`]): the ScreenCast portal (monitor source for full
 //!   screen, window source for Private mode) with frames from PipeWire
-//!   (`pipewire` feature); the user's choice is remembered with a restore
-//!   token ([`restore`]); drive-mode input through the RemoteDesktop portal;
-//!   the GlobalShortcuts portal binds a stop shortcut that stops everything.
+//!   (`pipewire` feature); the portal reports no owning pid, so `--private
+//!   pid:N` only looks up the process in /proc and the user's portal window
+//!   pick remains the ownership proof; the user's choice is remembered with a
+//!   restore token ([`restore`]); drive-mode input through the RemoteDesktop
+//!   portal; the GlobalShortcuts portal binds a stop shortcut that stops
+//!   everything.
 //! - A stop on any desktop ([`stopfile`]): `freefall-linux stop` or SIGUSR1,
 //!   for desktops that bind no stop shortcut (GNOME without an app id or
 //!   before 48, Hyprland).
@@ -339,6 +342,20 @@ mod linux {
             .collect()
     }
 
+    /// Candidates on Wayland: an explicit `pid:N` resolves from /proc without
+    /// touching the AT-SPI tree (which may be slow or empty); a name still
+    /// comes from the AT-SPI applications.
+    pub(super) fn wayland_candidates(
+        name: &str,
+        probe: &dyn ProcessProbe,
+        atspi: impl FnOnce() -> Vec<Candidate>,
+    ) -> Vec<Candidate> {
+        match target::pid_candidate(name, probe) {
+            Some(cand) => vec![cand],
+            None => atspi(),
+        }
+    }
+
     pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
@@ -397,7 +414,7 @@ mod linux {
             DisplayServer::Wayland => {
                 let target = match (private, atspi.as_mut()) {
                     (Some(name), Some(a)) => Some(target::resolve_waiting(name, REGISTER_WAIT, REGISTER_POLL, || {
-                        atspi_candidates(a, &probe)
+                        wayland_candidates(name, &probe, || atspi_candidates(a, &probe))
                     })?),
                     _ => None,
                 };
@@ -687,6 +704,57 @@ mod tests {
         assert_eq!(stops.lines()[0], "stop: no way to stop the agent is active");
         assert_eq!(stop_command(&["now".into()], None, &mut |_| {}), 2);
         assert_eq!(stop_command(&[], None, &mut |_| {}), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_pid_lookup_skips_a_slow_or_unavailable_atspi_tree() {
+        use crate::target::Candidate;
+        use freefall_client_core::fakes::FakeProbe;
+        use freefall_client_core::privacy::TargetBinding;
+
+        let probe = FakeProbe::default();
+        probe.alive.borrow_mut().insert(424242, 99);
+        let binding = TargetBinding {
+            pid: 424242,
+            start_time: 99,
+        };
+
+        // Unavailable tree: the AT-SPI lookup returns no applications.
+        let list = linux::wayland_candidates("pid:424242", &probe, Vec::new);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].binding, binding);
+
+        // Slow tree: the Wayland waiting path never starts an AT-SPI scan for
+        // pid:N, and answers at once.
+        let mut tree_calls = 0;
+        let mut polls = 0;
+        let found = target::resolve_waiting(
+            "pid:424242",
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_millis(1),
+            || {
+                polls += 1;
+                linux::wayland_candidates("pid:424242", &probe, || {
+                    tree_calls += 1;
+                    Vec::new()
+                })
+            },
+        );
+        assert_eq!(found, Ok(binding));
+        assert_eq!((polls, tree_calls), (1, 0));
+
+        // A name query still resolves through the AT-SPI applications.
+        let from_tree = linux::wayland_candidates("gedit", &probe, || {
+            vec![Candidate {
+                binding: TargetBinding { pid: 77, start_time: 7 },
+                names: vec!["gedit".into()],
+            }]
+        });
+        assert_eq!(
+            target::resolve("gedit", &from_tree),
+            Ok(TargetBinding { pid: 77, start_time: 7 })
+        );
     }
 
     #[test]

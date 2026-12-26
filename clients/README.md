@@ -150,6 +150,14 @@ formats") stops capture at once instead of after the 5 seconds.
 
 `--private NAME` matches /proc comm, the executable name, X11 WM_CLASS or the
 AT-SPI application name; two running instances are refused (use `pid:N`).
+On Wayland the ScreenCast portal lists no windows and reports no owning pid,
+so looking up a process and confirming window ownership are separate. `pid:N`
+looks up a running process from /proc alone (pid plus start time), with no
+window or AT-SPI application, and an empty or slow accessibility tree does
+not hold up that lookup (Private mode still needs a reachable AT-SPI bus for
+its tree). The window stream is still whichever window the user picks in the
+portal dialog: that pick, not the /proc lookup, remains the proof that the
+captured window belongs to the bound process.
 The client sends `platform: "linux"` in session.create (the core derives it
 from the client name).
 
