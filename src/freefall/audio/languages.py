@@ -14,6 +14,7 @@ LANGUAGES = {
     "pt": "Portuguese",
     "ar": "Arabic",
     "hi": "Hindi",
+    "my": "Burmese",
     "zh": "Chinese",
     "ja": "Japanese",
     "ko": "Korean",
@@ -43,4 +44,8 @@ def normalize_language(code: str | None) -> str:
 
 def language_name(code: str | None) -> str:
     base = normalize_language(code)
-    return LANGUAGES.get(base, base)
+    if not base:
+        return ""
+    # A bare code (e.g. "id") is ambiguous in natural-language prompts.
+    # Keep normalize_language separate so provider request codes are unchanged.
+    return LANGUAGES.get(base, f"the language with ISO 639 code '{base}'")
