@@ -2189,7 +2189,10 @@ def cmd_serve(args):
         )
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
-        if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
+        # Only real codes: off Windows there is no WSAEADDRINUSE, and a None in
+        # the list would match every OSError without an errno.
+        busy = {errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", errno.EADDRINUSE)}
+        if exc.errno in busy:
             check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
             print(
                 f"error: port {args.port} is in use by another program (another brain, or an app such as "
@@ -2200,6 +2203,10 @@ def cmd_serve(args):
             return 2
         if isinstance(exc, socket.gaierror):
             print(f"error: cannot listen on {args.host}:{args.port}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
+        if isinstance(exc, PermissionError):
+            # Such as "~/.freefall must be private (0700)": the reason, not a trace.
+            print(f"error: {exc}", file=sys.stderr)
             return 2
         raise
     except KeyboardInterrupt:
