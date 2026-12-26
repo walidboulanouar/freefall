@@ -691,3 +691,25 @@ def test_the_report_counts_a_dismissed_task_as_dismissed_not_done():
     ended = queue.ListResult(ran=[("a", queue.OK), ("b", queue.SKIPPED), ("c", queue.OK)])
     assert ended.ok
     assert queue.report(ended, 3) == "task list: 2 of 3 done; dismissed: b"
+
+
+def test_a_rejected_queue_next_leaves_a_running_single_task_alone():
+    async def body(s):
+        hold = asyncio.Event()
+        scripted(s, ["hold"], [], hold)
+        await s.start("book a table", user=True)
+        await asyncio.sleep(0.05)
+
+        too_many = "\n".join(f"{i}. task {i}" for i in range(1, queue.MAX_ITEMS + 1))
+        with pytest.raises(ValueError, match=f"at most {queue.MAX_ITEMS}"):
+            await s.queue_next(too_many, user=True)
+        assert s.list is None and s.list_job is None
+
+        with pytest.raises(ValueError, match="mode"):
+            await s.queue_next("find a recipe", mode="invalid", user=True)
+        assert s.list is None and s.list_job is None
+
+        hold.set()
+        await s.job
+
+    with_session(body)
