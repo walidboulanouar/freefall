@@ -183,15 +183,22 @@ impl ChannelMonitor {
         let t = self.start.elapsed().as_secs_f64();
         let mut out = Vec::new();
         for s in &mut self.sources {
+            // A stop covers only this source's disconnect in this drain.
+            let mut stopped = false;
             loop {
                 match s.rx.try_recv() {
                     Ok(Signal::User(e)) => out.push(e),
-                    Ok(Signal::Stop) => out.extend(stop_events(t)),
+                    Ok(Signal::Stop) => {
+                        stopped = true;
+                        out.extend(stop_events(t));
+                    }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         if !s.dead {
                             s.dead = true;
-                            out.extend(stop_events(t));
+                            if !stopped {
+                                out.extend(stop_events(t));
+                            }
                         }
                         break;
                     }
@@ -347,6 +354,52 @@ mod tests {
             "a dead monitor stops everything"
         );
         assert!(m.drain().is_empty(), "reported once");
+    }
+
+    #[test]
+    fn a_stop_followed_by_disconnect_is_reported_once() {
+        let (mut m, tx) = ChannelMonitor::new();
+        tx.send(Signal::Stop).unwrap();
+        drop(tx);
+        let events = m.drain();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| e.kind == UserEventKind::KeyDown { escape: true }));
+        assert!(m.drain().is_empty());
+    }
+
+    #[test]
+    fn a_later_disconnect_still_stops() {
+        let (mut m, tx) = ChannelMonitor::new();
+        tx.send(Signal::Stop).unwrap();
+        assert_eq!(m.drain().len(), 2);
+        drop(tx);
+        assert_eq!(m.drain().len(), 2);
+        assert!(m.drain().is_empty());
+    }
+
+    #[test]
+    fn explicit_stops_keep_their_order() {
+        let (mut m, tx) = ChannelMonitor::new();
+        let motion = from_raw(XI_RAW_MOTION, 0, 3, &[], &[], 0.1).unwrap();
+        tx.send(Signal::Stop).unwrap();
+        tx.send(Signal::User(motion)).unwrap();
+        tx.send(Signal::Stop).unwrap();
+        drop(tx);
+        let events = m.drain();
+        assert_eq!(events.len(), 5);
+        assert_eq!(events[2], motion);
+        assert!(m.drain().is_empty());
+    }
+
+    #[test]
+    fn a_stop_does_not_hide_another_sources_disconnect() {
+        let (keys, tx) = ChannelMonitor::new();
+        let (file, other) = ChannelMonitor::new();
+        let mut m = ChannelMonitor::join(vec![keys, file]).unwrap();
+        tx.send(Signal::Stop).unwrap();
+        drop(other);
+        assert_eq!(m.drain().len(), 4);
+        assert!(m.drain().is_empty());
     }
 
     #[test]
