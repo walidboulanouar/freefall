@@ -195,7 +195,8 @@ _STARTER = rf"(?:\b{_SHELL}|\beval\b|\bsource\b|(?:^|(?<=[\s;&|(]))\.(?=\s))"
 # Not right after "-": an option token (`-python3`) is never a start, so
 # one start's options never run over the next (`python3 -` repeated grew
 # with the square of the length).
-_INTERP_RUNS = rf"(?<!-)\b(?:{_INTERP}|{_PS})(?:\s++-[\w-]++)*+(?:\s++-(?=\s))?(?:\s*+(?:<<<|<)\s*+|\s++)[\"']?{_OPEN}[^)`]*?{_FETCH}"
+_SUB_INNER = r"(?:'[^'\r\n]*+'|\"[^\"\r\n]*+\"|\([^()\r\n]*+\)|[^)`\r\n])*?"
+_INTERP_RUNS = rf"(?<!-)\b(?:{_INTERP}|{_PS})(?:\s++-[\w-]++)*+(?:\s++-(?=\s))?(?:\s*+(?:<<<|<)\s*+|\s++)[\"']?{_OPEN}{_SUB_INNER}{_FETCH}"
 # Between the shell word and the substitution: no ; & | or line break outside
 # a $(...) group, and no second shell word (its own match starts there).
 _BETWEEN = (
@@ -204,12 +205,18 @@ _BETWEEN = (
 )
 _REMOTE_SCRIPT = (
     rf"{_FETCH}(?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_TARGET}"
-    rf"|{_STARTER}{_BETWEEN}{_OPEN}[^)`]*?{_FETCH}"
+    rf"|{_STARTER}{_BETWEEN}{_OPEN}{_SUB_INNER}{_FETCH}"
     rf"|{_FETCH}\s++[^|\s](?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_INTERP_TARGET}"
     rf"|{_INTERP_RUNS}"
 )
+_RM_RF = (
+    r"\brm\s++(?:-[^\s]++\s++)*?(?:"
+    r"(?:-[a-z]*r[a-z]*|--recursive)\b(?:\s++-[^\s]++)*?\s++(?:-[a-z]*f[a-z]*|--force)\b"
+    r"|(?:-[a-z]*f[a-z]*|--force)\b(?:\s++-[^\s]++)*?\s++(?:-[a-z]*r[a-z]*|--recursive)\b"
+    r")"
+)
 DENY_TEXT = re.compile(
-    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
+    rf"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|{_RM_RF}|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{{|"
     rf"{_REMOTE_SCRIPT}|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I | re.M,
 )
@@ -1427,6 +1434,7 @@ def normalize_for_deny(text: str) -> str:
         )
     done = []
     for r in readings:
+        r = re.sub(r"\$\(\s*\)|``", "", r)
         r = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", r)
         # The shell drops a backslash before a letter, digit, - . or /: s\udo
         # runs sudo and rm \-rf / runs rm -rf /. Not before _: sudo\_ is the
