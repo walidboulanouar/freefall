@@ -254,6 +254,18 @@ class AdapterTests(IsolatedAsyncioTestCase):
             ["input_audio_buffer.append"] * 2 + ["input_audio_buffer.commit", "response.create"],
         )
 
+    async def test_realtime_missing_key_is_a_provider_error_before_connection(self):
+        for env in ({}, {"OPENAI_API_KEY": ""}):
+            with self.subTest(env=env):
+                with (
+                    patch.dict("os.environ", env, clear=True),
+                    patch("freefall.providers.openai_realtime.connect") as connect,
+                ):
+                    stream = OpenAIRealtime().stream([Message("user", "Hello")])
+                    with self.assertRaisesRegex(ProviderError, "OPENAI_API_KEY"):
+                        await anext(stream)
+                    connect.assert_not_called()
+
     async def test_responses_missing_key_is_a_provider_error_before_connection(self):
         with patch.dict("os.environ", {}, clear=True), patch("httpx.AsyncClient") as client:
             stream = OpenAIResponses().stream([Message("user", "Hello")])
