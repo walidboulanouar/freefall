@@ -28,6 +28,9 @@ public struct SessionConfig {
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
     public var captureEnabled = true
+    public var gazeSource: GazeSource = .off
+    public var gazeRadius = 16
+    public var showGazeCircle = false
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
@@ -104,6 +107,7 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    public var gazeStatus: (String) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -187,6 +191,14 @@ public final class ClientSession {
     var seenCmds = SeenCommands()  // each cmd_id runs once per session
     var readingFocus = false
     var stateTimer: Timer?
+    var gazeReader: GazeReader?
+    var gazeTimer: Timer?
+    var gazeFrame: CapturedFrame?
+    var lastGazeStatus = ""
+    var gazePreview: GazePreview?
+    var gazeRadius: Int
+    var showGazeCircle: Bool
+    var lastGazeSent = -1.0
     /// The brain answered session.created and, for the brain the app
     /// started, proved it holds the owner token. Until then nothing leaves
     /// this client but session.create, and nothing the brain sends runs.
@@ -214,6 +226,8 @@ public final class ClientSession {
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         self.config = config
         confirmCountdown = config.confirmCountdown
+        gazeRadius = GazeRing.clamp(config.gazeRadius)
+        showGazeCircle = config.showGazeCircle
         speakLive = config.speakLive
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
@@ -267,6 +281,7 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = Freefall.capabilities
+        if config.captureEnabled && config.gazeSource != .off { c.append("gaze") }
         if overlay != nil {
             c.append("say.stream")  // the bubble shows a say line's words as they stream
             c.append("draw")
@@ -345,6 +360,12 @@ public final class ClientSession {
         tap?.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
+        gazeTimer?.invalidate()
+        gazeReader?.stop()
+        gazeReader = nil
+        gazeFrame = nil
+        gazePreview?.close()
+        gazePreview = nil
         connection.close()
     }
 
@@ -352,6 +373,9 @@ public final class ClientSession {
         let displays = Displays.all().map(Displays.info)
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
                                    capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
+        if config.captureEnabled && config.gazeSource != .off && (overlay != nil || showGazeCircle) {
+            gazePreview = GazePreview()
+        }
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
@@ -415,12 +439,18 @@ public final class ClientSession {
                 self?.sendFrame(f)
             }
         }
+        if config.gazeSource != .off {
+            c.onHoldBegan = { [weak self] in
+                DispatchQueue.main.async { self?.clearGazeFrame() }
+            }
+        }
         c.seq = max(c.seq, lastFrameSeq)
         return c
     }
 
     func startCapture() {
         guard !sharingStoppedByUser else { return }  // the user stopped sharing: only a new session shares again
+        clearGazeFrame()
         let c = newCapturer()
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onHold = { [weak self] why, since in
@@ -429,6 +459,7 @@ public final class ClientSession {
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
                 self?.events.log(e)
+                self?.clearGazeFrame()
                 if e.contains("target app exited") { self?.capturing = false }
                 if e == ScreenCapturer.needsAccessibility {
                     self?.overlay?.model.showError("Allow Accessibility to share the screen")
@@ -650,6 +681,7 @@ public final class ClientSession {
 
     func configCapture() -> CaptureOptions {
         var o = config.capture
+        o.gazeWindow = gazePreview?.windowID
         if o.targetApp == nil { o.targetApp = config.targetApp }
         o.mode = config.captureMode
         // Screen mode: the display the user is working on (the pointer's).
@@ -869,7 +901,13 @@ public final class ClientSession {
         // was restarted while holding) is over.
         if framesHeld != nil { heldFrames(nil, since: 0) }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
-        send(EventType.mediaFrameMeta, f.meta)
+        var meta = f.meta
+        if gazeReader != nil {
+            gazeFrame = f
+            meta.gaze = gazePixel(f)
+            lastGazeSent = clock.now()
+        }
+        send(EventType.mediaFrameMeta, meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
@@ -1062,6 +1100,7 @@ public final class ClientSession {
             if let c = try? env.payload(SessionCreated.self), created(c) {
                 sessionID = c.session
                 seenCmds.reset()  // a new session numbers its commands from 1 again
+                negotiateGaze(c)
                 events.connected(c)
             }
         case EventType.labelUpdated:
@@ -1539,6 +1578,7 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
+            gazePreview?.hide()
             voice.flush()
             escapePressed()
         }

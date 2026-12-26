@@ -217,6 +217,7 @@ mod tests {
             session: "s".into(),
             brain: "freefall/0.2".into(),
             missing_key_env: None,
+            gaze: None,
             provider: Some(provider.into()),
             decider: Some(decider.into()),
             stt: Some(stt.into()),

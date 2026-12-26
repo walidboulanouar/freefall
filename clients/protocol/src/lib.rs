@@ -216,6 +216,8 @@ pub struct FrameMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed_rect: Option<Vec<i64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub gaze: Option<Vec<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<[f64; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub windows: Option<u32>,
@@ -338,6 +340,8 @@ pub struct SessionCreated {
     pub brain: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_key_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gaze: Option<bool>,
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]

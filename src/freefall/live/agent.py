@@ -27,6 +27,7 @@ from PIL import Image, ImageChops
 
 from .. import draw
 from ..audio.utterance import is_stop
+from ..brain.gaze import GAZE_HINT, Gaze, mark_gaze
 from ..commands import MAX_ACT_LINES, POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
@@ -60,6 +61,11 @@ Tools:
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
+
+LIVE_GAZE_HINT = GAZE_HINT + (
+    "When calling find, act, or task, identify the chosen item by distinctive visible text, "
+    "author, or position. The tools may see a different frame. Avoid vague targets like 'this post'."
+)
 
 # The shared act batch cap (src/freefall/commands.py): the brain refuses a bigger
 # batch too, so the number lives in one place.
@@ -288,6 +294,7 @@ class LiveAgent:
         resolver: Resolver,
         decider,
         *,
+        gaze: Gaze | None = None,
         crop_below: float = 0.3,
         keepalive_s: float = 60.0,
         idle_gap_s: float = 3.0,
@@ -299,6 +306,7 @@ class LiveAgent:
         self.backend = backend
         self.resolver = resolver
         self.decider = decider
+        self.gaze = gaze
         self.crop_below = crop_below
         self.keepalive_s = keepalive_s
         # Frame pacing (LiveKit-style): the backend's max fps while the user
@@ -346,7 +354,7 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        await self.backend.connect(LIVE_PROMPT + (LIVE_GAZE_HINT if self.gaze else ""), TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -433,8 +441,25 @@ class LiveAgent:
         crops of small changes for backends that bill each image separately."""
         ring = self.s.ring
         last_seq, last_sent, prev = 0, -1e9, None
+        last_point = None
+
+        def moved(point):
+            if point is None or last_point is None:
+                return point != last_point
+            return (
+                point.radius != last_point.radius
+                or abs(point.x - last_point.x) >= 12
+                or abs(point.y - last_point.y) >= 12
+            )
+
+        def ready(f):
+            # The screen can stay still while the user looks elsewhere.
+            return f.seq > last_seq or (
+                f.seq == last_seq and self.gaze is not None and not self.frame_held(f) and moved(self.gaze(f))
+            )
+
         while True:
-            f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=5)
+            f = await ring.wait_for(ready, timeout=5)
             if f is None:
                 f = ring.newest()
                 idle = getattr(self.backend, "idle_s", 0.0)
@@ -442,7 +467,10 @@ class LiveAgent:
                 # never resend it as if it were the screen now.
                 held = getattr(self.s, "frames_held", None) is not None or (f is not None and self.frame_held(f))
                 if f is not None and prev is not None and idle > self.keepalive_s and not held:
-                    await self.backend.send_frame(f)  # keeps the 120 s idle timer away
+                    point = self.gaze(f) if self.gaze else None
+                    if await self.backend.send_frame(mark_gaze(f, point) if point else f):
+                        last_point = point
+                        last_sent = time.monotonic()
                 continue
             # Wait out the gap, but wake early when the user starts talking.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
@@ -458,13 +486,18 @@ class LiveAgent:
             except Exception:
                 continue
             frac, box = diff_box(prev, img)
-            if box is None:
+            point = self.gaze(f) if self.gaze else None
+            if box is None and not moved(point):
                 self.metrics.frames_skipped += 1
                 continue
             send, note = f, ""
-            if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
+            # A crop could omit the gaze or leave the previous ring on screen.
+            if point is not None:
+                send = mark_gaze(f, point, img)
+            elif last_point is None and self.backend.prefers_crops and prev is not None and frac < self.crop_below:
                 send, note = self._crop(f, img, box)
                 self.metrics.crops_sent += 1
+            last_point = point
             try:
                 sent = await self.backend.send_frame(send, note)
             except asyncio.CancelledError:
