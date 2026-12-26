@@ -328,11 +328,18 @@ def install(
                 ) from exc
         return client
 
-    if copies is not None:
-        copies = tuple(copies)  # read for every file, so a one-shot iterator must not run out
     try:
+        # Read for every file, so a one-shot iterator must not run out.
+        copy_roots = tuple(other_copies() if copies is None else copies)
         for name, (remote, size, sha) in model.files.items():
             target = folder / name
+            if target.is_file() and target.stat().st_size == size:
+                with target.open("rb") as current:
+                    verified = hashlib.file_digest(current, "sha256").hexdigest() == sha
+                if verified:
+                    done += size
+                    progress(done / total)
+                    continue
 
             # The helper runs within this iteration with these file values.
             def save(chunks: Iterable[bytes], target=target, size=size, sha=sha, done=done) -> bool:
@@ -360,7 +367,7 @@ def install(
                     while chunk := f.read(CHUNK):
                         yield chunk
 
-            sources = [target, *(d / model.folder / remote for d in (other_copies() if copies is None else copies))]
+            sources = (d / model.folder / remote for d in copy_roots)
             gone = 0
             revisions = (model.revision, *model.older)
             try:
