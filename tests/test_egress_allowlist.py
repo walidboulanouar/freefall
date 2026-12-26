@@ -45,6 +45,7 @@ def test_configured_and_local_choices_are_allowed(kind, spec):
         ("provider", "anthropic:claude"),
         ("provider", "gemini:x"),
         ("provider", "deepseek:x"),
+        ("provider", "opencode-go:deepseek-v4.1-flash"),
         ("decider", "jev"),
         ("decider", "typesafe"),
         ("decider", "jev:openrouter:typesafe/jev-1.14"),
