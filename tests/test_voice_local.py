@@ -231,6 +231,26 @@ def test_local_stt_url_must_be_loopback():
     assert any("refused" in n for n in serve_notes(cfg))
 
 
+def test_local_stt_url_drops_query_and_fragment():
+    """Endpoints are appended to the base: a query there would swallow them
+    into the query string, and the transcription path would never be hit."""
+    assert loopback_url("http://127.0.0.1:8178/v1?api-version=2") == "http://127.0.0.1:8178/v1"
+    assert loopback_url("http://127.0.0.1:8178/v1#frag") == "http://127.0.0.1:8178/v1"
+
+
+def test_transcription_hits_the_endpoint_when_the_url_carries_a_query(offline, monkeypatch):
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json={"text": "hola"})
+
+    monkeypatch.setattr(LocalWhisper, "_client", lambda self: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    stt = LocalWhisper("whisper-1", "http://127.0.0.1:8178/v1?api-version=2")
+    assert asyncio.run(stt.transcribe(b"\0\0" * 1600, 16000)) == "hola"
+    assert seen["url"] == "http://127.0.0.1:8178/v1/audio/transcriptions"
+
+
 def test_cleartext_override_never_lets_local_stt_leave_the_mac(monkeypatch):
     """FREEFALL_ALLOW_CLEARTEXT_BASE_URL relaxes the general provider URL
     check; voice that stays on this Mac keeps its own loopback-only rule."""
