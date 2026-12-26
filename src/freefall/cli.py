@@ -14,6 +14,7 @@ import textwrap
 import time
 from contextlib import aclosing
 from pathlib import Path
+from threading import Event
 from typing import TextIO
 
 from . import __version__, app_status
@@ -88,6 +89,12 @@ def _apply_key_envs(cfg: Config, pairs: list[str] | None) -> None:
 
 
 def _config_from_args(args) -> Config:
+    if getattr(args, "push_to_talk", False):
+        if sys.platform != "win32":
+            raise ConfigError("--push-to-talk requires Windows")
+        if args.voice_file is not None or args.text is not None:
+            raise ConfigError("--push-to-talk cannot be combined with --voice-file or --text")
+        args.voice = True
     overrides = {
         "provider": getattr(args, "provider", None),
         "decider": getattr(args, "decider", None),
@@ -951,6 +958,25 @@ def watch_user_input(brain, executor, loop):
     return on_user_input
 
 
+def _talk_key_filter(forward, active: Event | None):
+    """Filter F8 on the monitor thread and catch Esc between audio reads."""
+    if active is None:
+        return forward
+
+    from .act.interrupt import ESC_KEYCODE
+    from .audio.push_to_talk import VK_F8
+
+    def handle(kind, keycode=None, at=None):
+        if kind == "key_down" and active.is_set():
+            if keycode == VK_F8:
+                return
+            if keycode == ESC_KEYCODE:
+                active.clear()
+        forward(kind, keycode, at)
+
+    return handle
+
+
 async def _run_async(args, cfg: Config) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
@@ -1088,11 +1114,16 @@ async def _run_async(args, cfg: Config) -> int:
     if not args.no_tap:
         from .act.interrupt import UserInputMonitor
 
+        talk_active = None
+        if live and getattr(args, "push_to_talk", False):
+            talk_active = Event()
+            talk_active.set()
+            brain._talk_active = talk_active
         loop = asyncio.get_running_loop()
         on_user_input = watch_user_input(current, executor, loop)
         monitor = UserInputMonitor(
             killswitch,
-            on_user_input=on_user_input if live else None,
+            on_user_input=_talk_key_filter(on_user_input, talk_active) if live else None,
             on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
         ).start()
         brain.user_idle = monitor.idle_for
@@ -1329,8 +1360,12 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         on_final=on_final,
         early=early_enabled(cfg),
     )
-    source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
-    out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
+    push_to_talk = getattr(args, "push_to_talk", False)
+    if push_to_talk:
+        out(f"Hold F8 to speak, release to transcribe with {stt.name}. Esc cancels.")
+    else:
+        source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
+        out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 
     async def mic_with_feedback():
         # A microphone has no end of file. Report each kind of final failure
@@ -1352,8 +1387,24 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
     async def run_pipe() -> None:
         try:
-            async with aclosing(source):
-                await pipe.run(source if args.voice_file else mic_with_feedback())
+            if push_to_talk:
+                from .audio.push_to_talk import RATE, record
+
+                talk_active = getattr(brain, "_talk_active", None)
+
+                def cancelled() -> bool:
+                    return brain.killswitch.stopped or (talk_active is not None and not talk_active.is_set())
+
+                try:
+                    pcm = await record(cancelled=cancelled, on_start=lambda: out("Recording..."))
+                finally:
+                    if talk_active is not None:
+                        talk_active.clear()
+                if pcm and not brain.killswitch.stopped:
+                    await pipe.run_recording(pcm, RATE)
+            else:
+                async with aclosing(source):
+                    await pipe.run(source if args.voice_file else mic_with_feedback())
         except asyncio.CancelledError:
             first.cancel()
             raise
@@ -1648,6 +1699,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="task text; give it once per task for a task list, run one after another",
     )
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
+    r.add_argument("--push-to-talk", action="store_true", help="Windows: hold F8 for one voice request, Esc to cancel")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument(
         "--stt",
