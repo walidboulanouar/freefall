@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import FreefallCore
+import ScreenCaptureKit
 
 public struct SessionConfig {
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
@@ -393,6 +394,7 @@ public final class ClientSession {
     public func close() {
         stopped = true
         closed = true
+        talk.begin(keeping: false)
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
@@ -662,16 +664,21 @@ public final class ClientSession {
         guard capturer === source, !source.stopped else { return }
         capturing = false
         let cause = error as NSError
+        let windowUnavailable = cause.domain == "Freefall" && cause.code == 2
+        // Preflight can be wrong. Only a denial from ScreenCaptureKit ends the session.
+        let denied = cause.domain == SCStreamError.errorDomain && cause.code == SCStreamError.Code.userDeclined.rawValue
         let message: String
-        if !permitted {
-            message = "Check Screen Recording permission"
-        } else if cause.domain == "Freefall", cause.code == 2 {
+        if windowUnavailable {
             message = source.options.targetApp == nil ? "Choose an app to share" : "Show the shared app's window"
+        } else if denied {
+            message = "Allow Screen Recording for Freefall in System Settings > Privacy & Security, then quit and reopen Freefall."
         } else {
             message = "Screen capture failed. Try reconnecting."
         }
         events.log("capture failed: \(cause.domain) (\(cause.code))")
-        if captureRestarts > 0, permitted, !closed, !sharingStoppedByUser {
+        if denied {
+            cancelCaptureRestart()
+        } else if captureRestarts > 0, permitted || windowUnavailable, !closed, !sharingStoppedByUser {
             // Restarting after a system stop: the display may sleep or not be
             // back yet. Try again instead of reporting what the user cannot
             // fix, and report only after about a minute of tries.
@@ -686,7 +693,7 @@ public final class ClientSession {
         guard lastCaptureFailure != message else { return }
         lastCaptureFailure = message
         overlay?.model.showError(message)
-        events.error(ErrorEvent(code: "capture_start", message: message))
+        events.error(ErrorEvent(code: denied ? "capture_permission" : "capture_start", message: message))
     }
 
     /// False when target-app capture refused (app not on screen yet) or the
@@ -791,6 +798,7 @@ public final class ClientSession {
     }
 
     func finishOnDevice(_ text: String, after e: ErrorEvent) {
+        guard !stopped, !closed else { return }
         guard !text.isEmpty else {
             overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
             events.error(e)

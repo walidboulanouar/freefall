@@ -119,6 +119,24 @@ import ScreenCaptureKit
         #expect(session.captureRestart == nil && errors == ["capture_start"])
     }
 
+    @Test func anUnavailablePrivateWindowKeepsAnInProgressRestartDespitePreflight() {
+        var config = SessionConfig()
+        config.captureMode = .app
+        config.targetApp = "PrivateTestTarget"
+        let session = ClientSession(config: config)
+        let source = session.newCapturer()
+        session.capturer = source
+        session.captureRestarts = 1
+        var errors: [String] = []
+        session.events.error = { errors.append($0.code) }
+        defer { session.close() }
+
+        session.captureStartFailed(source, error: NSError(domain: "Freefall", code: 2), permitted: false)
+
+        #expect(session.captureRestart != nil && session.captureRestarts == 2)
+        #expect(errors.isEmpty)
+    }
+
     /// Stop and Escape pause input, not capture: a capture the system stops
     /// during the pause restarts, so the user resumes onto the current screen.
     @Test func aPauseDoesNotHoldBackARestart() {
