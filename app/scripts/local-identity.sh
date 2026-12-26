@@ -26,13 +26,22 @@ PASSFILE="$SUPPORT/signing-keychain.pass"
 identity() { security find-certificate -c "$NAME" -Z "$KC" 2>/dev/null | awk '/SHA-1/{print $3; exit}'; }
 
 if [ -f "$KC" ] && [ -f "$PASSFILE" ]; then
-  security unlock-keychain -p "$(cat "$PASSFILE")" "$KC"
+  security unlock-keychain -p "$(cat "$PASSFILE")" "$KC" \
+    || { echo "error: the password in $PASSFILE does not open $KC; run make forget-signing, then build again" >&2; exit 1; }
   id="$(identity)"
   if [ -n "$id" ]; then echo "$id"; exit 0; fi
 fi
-[ ! -f "$KC" ] || { echo "error: $KC exists but its password file or identity is missing; delete it to start over" >&2; exit 1; }
-
 command -v openssl >/dev/null 2>&1 || { echo "error: openssl is needed to create the local signing identity" >&2; exit 1; }
+# The keychain is there but its password file is gone (Application Support was
+# deleted), or a first run stopped before the certificate was in it. Its random
+# password was only ever in that file, so nothing can sign with it again. It
+# holds nothing but this identity: start over, as make forget-signing would.
+if [ -f "$KC" ]; then
+  echo "    the local signing identity in $KC has lost its password file or certificate: making a new one." >&2
+  echo "    macOS asks for Freefall's permissions once more after this build." >&2
+  security delete-keychain "$KC"
+fi
+
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cat > "$WORK/cs.cnf" <<EOF
