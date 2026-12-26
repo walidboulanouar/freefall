@@ -57,6 +57,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause at every length (one burst lost and repeated characters in Windows 11 Notepad, and squeezing long lines down to 6 ms still corrupted 2,000-character runs, public #939); the brain refuses a Drive `type` line over 1,000 characters (about 15 s) and tells the model to split it; before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
 | Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
+| Drawing on screen (`x-draw`) | one `WS_POPUP` window, `WS_EX_LAYERED \| WS_EX_TRANSPARENT \| WS_EX_TOPMOST \| WS_EX_NOACTIVATE \| WS_EX_TOOLWINDOW`, `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`; painted in software into a premultiplied 32-bpp DIB and shown with `UpdateLayeredWindow`, text with GDI (Segoe UI Variable); password fields under a drawing found with UI Automation `IsPassword` (frames only) | core `draw.rs` (grammar, placement, layout, limits, the password-field check), `overlay.rs` (painting) |
 
 Esc twice stops the session in every mode. Takeover (user input interrupting
 the agent) applies while commands run or the agent holds a key or button,
@@ -85,6 +86,51 @@ the primary monitor (display 1). At startup, `--private APP` picks the monitor
 showing the largest part of the app's topmost visible window. It stays on
 that monitor for the session. If you move the app to another monitor, start
 a new session there.
+
+## Drawing on screen
+
+The client advertises the protocol's `draw` capability when Windows can leave
+a window out of screen capture (`WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004 and
+later). It checks once at startup; without it, the client prints one warning
+and runs without drawing, and the brain sends it only `point` and the v1 ink
+lines, acknowledged as no input. It never sends `draw.visible`: the model does
+not see its own marks.
+
+Draw lines (box, circle, ellipse, line, arrow, stroke, step badges, labels,
+cards, text, pen, marker, erase, clear, the answer card, and the `point`
+reticle) are acknowledged with `observed.via` `overlay` in every mode, Guide
+included, and never post input. Frame pixels map to the monitor's physical
+pixels with the same mapping as clicks; text and strokes follow the
+monitor's DPI. `#N` lines use the element's frame from the table (Private
+mode). The client keeps the protocol's limits: 24 drawings on screen (the
+oldest one not kept goes first), 8 kept (`draw_limit`), and a drawing that
+is not kept goes after about 6 s. `icon=` and `speed=` are accepted and not
+shown.
+
+- One Esc clears every drawing and sends `draw.event` `cleared`; Esc twice
+  still stops everything. Drawings are cleared when the session ends; after a
+  finished task the run waits up to 20 s for them to fade (Esc ends it early).
+- A drawing is never shown over a password field (`draw_secure_field`): in
+  Private mode the target's own password fields from its tree, in full screen
+  the password fields of the windows under the drawing, read with UI
+  Automation (`IsPassword` and frames only, never a name or value, never
+  sent). A read that fails refuses the drawing. A password row is never drawn
+  on by element.
+- The layer window is click-through and never activated or focused. It is
+  created on the first drawing and destroyed when the last one goes, sized to
+  the drawings rather than the monitor, and repainted only when the drawings
+  change; its thread sleeps otherwise. No Direct2D or D3D device. Measured
+  with `tests/overlay_capture.rs`: about 2 MB more working set once probed,
+  about 2 MB more while drawings show, most of it given back when cleared.
+  Dismissing one drawing by clicking it (`draw.event` `dismissed`) and
+  drawings that follow a moving window (`moved`) are not implemented.
+
+`tests/overlay_capture.rs` runs on a real desktop only, with
+`FREEFALL_OVERLAY_E2E=1`: it draws a magenta box on the primary monitor, grabs a
+frame through this client's Windows.Graphics.Capture path and finds no
+magenta in it (and, as a control, finds it once the window's capture
+exclusion is lifted), and checks that the window is click-through and never
+the foreground window. It posts no input.
 
 ## Tests
 

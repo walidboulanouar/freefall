@@ -16,6 +16,9 @@
 //!   EVENT_TAG only in drive mode, refused while a modifier is held ([`keys`]).
 //! - user monitor: low-level keyboard and mouse hooks; Esc twice stops
 //!   everything, user input takes over ([`hooks`], `win::monitor`).
+//! - drawing (`x-draw`): one click-through, never-focused window left out of
+//!   every capture (`WDA_EXCLUDEFROMCAPTURE`), made on the first drawing;
+//!   without capture exclusion there is no `draw` capability ([`overlay`]).
 //!
 //! Everything that decides something is OS-neutral and tested on any OS.
 //! The `win` module only calls the Windows APIs and is compiled on Windows
@@ -26,6 +29,7 @@ pub mod brain;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod overlay;
 pub mod uia;
 pub mod winlist;
 

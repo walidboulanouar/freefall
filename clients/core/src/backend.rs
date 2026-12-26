@@ -1,6 +1,7 @@
 //! The OS seams. Each client implements these for its platform; `fakes`
 //! implements them for tests on any OS.
 
+use crate::draw::Scene;
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -96,10 +97,29 @@ pub trait Input {
     }
 }
 
+/// The drawing layer (`x-draw`): on top of every window, left out of every
+/// capture, never focused and never hit by the pointer. Drawings never post
+/// input. A client advertises `draw` only when it has one.
+pub trait Draw {
+    /// Show exactly `scene` (it replaces what is shown). An empty scene
+    /// hides the layer and frees what it held.
+    fn show(&mut self, scene: &Scene) -> Result<(), String>;
+    /// Text and stroke scale of the display at `bounds` (1.0 at 96 DPI).
+    fn scale(&self, _bounds: [f64; 4]) -> f64 {
+        1.0
+    }
+    /// Frames (`[x, y, w, h]`, global points) of the password fields in the
+    /// windows under `area`, read only to keep drawings off them: never a
+    /// name or value, never sent. An error counts as a field (fail closed).
+    fn secure_fields(&mut self, area: [f64; 4]) -> Result<Vec<[f64; 4]>, String>;
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    /// None: this client does not draw (no `draw` capability).
+    pub draw: Option<Box<dyn Draw>>,
 }

@@ -16,11 +16,12 @@
 //! That holds for key names too: `press pgdn` is `press pagedown`
 //! (`KEY_ALIASES`). Element lines always arrive in the form above.
 //!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! Draw lines (box, circle, arrow, step, label, card, pen, marker, erase,
+//! clear, answer, and `point X Y`; `x-draw` in protocol/freefall-protocol.v1.json
+//! and docs/draw.md) are parsed and checked in `draw`, before this grammar,
+//! and shown by a client's drawing layer (Windows). TODO(draw): Linux has no
+//! layer yet, does not send the `draw` capability, and acknowledges the
+//! `point` and v1 ink lines the brain still sends it as no input.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {

@@ -196,6 +196,10 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
     }))
 }
 
+/// The most a run waits after its task for drawings to fade (kept ones
+/// stay until Esc or this).
+pub const DRAW_LINGER: Duration = Duration::from_secs(20);
+
 /// What an OS binary adds to [`run`]: the real Private-mode target and the
 /// user-input monitor (low-level hooks on Windows).
 pub struct RunHooks {
@@ -342,6 +346,12 @@ pub fn run_with_output(
     c.send_text(text)?;
     let start = Instant::now();
     let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    // Drawings (Guide's answer) stay until they fade or Esc clears them;
+    // the session clears whatever is left when it ends.
+    if outcome.is_ok() && c.drawings_on_screen() && !c.stopped() {
+        output("drawings stay on screen until they fade; Esc clears them".into());
+        c.linger_drawings(DRAW_LINGER);
+    }
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();

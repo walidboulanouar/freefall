@@ -6,7 +6,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Draw, Frame, Input};
+use crate::draw::Scene;
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -196,6 +197,34 @@ impl FakeInput {
     }
 }
 
+/// A drawing layer that records what it was asked to show. Tests put it in
+/// `Backends::draw`; [`backends`] leaves drawing out, as a client without one.
+#[derive(Default, Clone)]
+pub struct FakeDraw {
+    /// Every scene shown, in order (an empty one hides the layer).
+    pub shown: Rc<RefCell<Vec<Scene>>>,
+    /// Password fields the fake reports under any area (global points).
+    pub fields: Rc<RefCell<Vec<[f64; 4]>>>,
+    /// Set: the password-field lookup fails with this.
+    pub fields_fail: Rc<RefCell<Option<String>>>,
+    /// Areas the session asked about.
+    pub asked: Rc<RefCell<Vec<[f64; 4]>>>,
+}
+
+impl Draw for FakeDraw {
+    fn show(&mut self, scene: &Scene) -> Result<(), String> {
+        self.shown.borrow_mut().push(scene.clone());
+        Ok(())
+    }
+    fn secure_fields(&mut self, area: [f64; 4]) -> Result<Vec<[f64; 4]>, String> {
+        self.asked.borrow_mut().push(area);
+        match self.fields_fail.borrow().clone() {
+            Some(e) => Err(e),
+            None => Ok(self.fields.borrow().clone()),
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct FakeProbe {
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
@@ -265,6 +294,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             ax: Box::new(ax),
             input: Box::new(input),
             probe: Box::new(probe),
+            draw: None,
         },
         handles,
     )

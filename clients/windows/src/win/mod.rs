@@ -8,7 +8,7 @@ pub mod jpeg;
 pub mod monitor;
 pub mod probe;
 
-use freefall_client_core::backend::Backends;
+use freefall_client_core::backend::{Backends, Draw};
 use freefall_client_core::privacy::TargetBinding;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoIncrementMTAUsage, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -58,5 +58,18 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         ax: Box::new(ax::WinAx::new(background)?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
+        draw: drawing_layer(),
     })
+}
+
+/// The drawing layer, when this Windows can leave it out of capture; else
+/// one warning and no `draw` capability.
+fn drawing_layer() -> Option<Box<dyn Draw>> {
+    match crate::overlay::probe() {
+        Ok(layer) => Some(Box::new(layer)),
+        Err(e) => {
+            eprintln!("warning: {e}; running without drawing on screen");
+            None
+        }
+    }
 }

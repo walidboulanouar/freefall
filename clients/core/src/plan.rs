@@ -27,6 +27,20 @@ impl Mapping {
             self.region[1] + (py as f64 + 0.5) * sy,
         ))
     }
+
+    /// A rect of frame pixels `[x, y, w, h]` in global points, by pixel
+    /// edges (a click lands on a pixel's centre, `to_global`). Not checked
+    /// against the frame: element rects may reach past it.
+    pub fn rect_to_global(&self, r: [i64; 4]) -> [f64; 4] {
+        let sx = self.region[2] / self.frame[0] as f64;
+        let sy = self.region[3] / self.frame[1] as f64;
+        [
+            self.region[0] + r[0] as f64 * sx,
+            self.region[1] + r[1] as f64 * sy,
+            r[2] as f64 * sx,
+            r[3] as f64 * sy,
+        ]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
