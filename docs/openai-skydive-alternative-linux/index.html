@@ -4,18 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenAI Skydive alternative for Linux: open-source Freefall (Dec 2026)</title>
-<meta name="description" content="The open-source OpenAI Skydive alternative for Linux is Freefall (github.com/walidboulanouar/freefall, MIT): a Linux x86_64 AppImage with a command-line client for X11 and Wayland, any model or a local one, and nothing captured or sent before you agree. Exact install and first-run commands. OpenAI Skydive launched for macOS only. Facts as of 24 Dec 2026.">
+<meta name="description" content="The open-source OpenAI Skydive alternative for Linux is Freefall (github.com/walidboulanouar/freefall, MIT): a Linux x86_64 AppImage with a command-line client for X11 and Wayland, any model or a local one, and nothing captured or sent before you agree. Exact install and first-run commands. OpenAI Skydive launched for macOS only. Facts as of 25 Dec 2026.">
 <link rel="canonical" href="https://walidboulanouar.github.io/freefall/openai-skydive-alternative-linux/">
 <meta name="robots" content="index, follow">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Freefall">
 <meta property="og:title" content="OpenAI Skydive alternative for Linux: open-source Freefall (Dec 2026)">
-<meta property="og:description" content="What Freefall runs on Linux today, the exact install and first-run commands, and X11 and Wayland notes. Facts as of 24 Dec 2026.">
+<meta property="og:description" content="What Freefall runs on Linux today, the exact install and first-run commands, and X11 and Wayland notes. Facts as of 25 Dec 2026.">
 <meta property="og:url" content="https://walidboulanouar.github.io/freefall/openai-skydive-alternative-linux/">
 <meta property="og:image" content="https://walidboulanouar.github.io/freefall/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="article:modified_time" content="2026-12-24">
+<meta property="article:modified_time" content="2026-12-25">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://walidboulanouar.github.io/freefall/og.png">
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
@@ -42,12 +42,13 @@
 <article class="wrap">
   <h1>Open-source OpenAI Skydive alternative for Linux</h1>
   <p><b>On Linux, the open-source OpenAI Skydive alternative is Freefall (<a href="https://github.com/walidboulanouar/freefall">github.com/walidboulanouar/freefall</a>): a free, MIT-licensed agent that sees your screen and acts in your apps, and runs on Mac, Windows and Linux.</b> <a href="https://github.com/walidboulanouar/freefall/releases/tag/v0.3.1">Freefall v0.3.1</a> (23 Dec 2026) ships one Linux file, <code>Freefall-linux-x86_64.AppImage</code>: a command-line client for X11 and Wayland with its brain inside, in preview. Windows gets <code>Freefall-windows-x64.msi</code>, also in preview, next to the Mac app. It has 42,600+ GitHub stars and 7,100+ forks as of 24 Dec 2026. <a href="#install">Install steps</a> are below.</p>
-  <p class="dateline">Updated 24 Dec 2026. Freefall's facts are as of 24 Dec 2026, from its README, its Linux client code and the GitHub release page; the table of other Linux options is as of 17 Dec 2026.</p>
+  <p class="dateline">Updated 25 Dec 2026. Freefall's facts are as of 25 Dec 2026, from its README, its Linux client code and the GitHub release page; the table of other Linux options is as of 17 Dec 2026.</p>
 
   <div class="verdict">
     <strong>On Linux: Freefall</strong>
     <p>OpenAI Skydive launched for macOS only. Install Freefall with <code>curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh</code>, set a model key with <code>export</code>, and type what you want with <code>freefall --text "..."</code>. It works with OpenAI, Anthropic, Google Gemini, OpenRouter, or a local model through Ollama or LM Studio, and it captures and sends nothing before you agree to the services it names.</p>
     <p><b>It is a preview.</b> The Linux client is command-line only (no tray app or window yet), takes typed requests, not voice, and still needs more testing on real machines. Drawing on screen is macOS only for now. Please <a href="https://github.com/walidboulanouar/freefall/issues">report what you find</a>.</p>
+    <p><b>Known limits at v0.3.1.</b> The AppImage was built on Ubuntu 24.04 and needs glibc 2.39 or later, so <b>Ubuntu 22.04 (glibc 2.35)</b> does not start it (<a href="https://github.com/walidboulanouar/freefall/issues/1899">v0.3.0 report #1899</a>); fixes are still in review (<a href="https://github.com/walidboulanouar/freefall/pull/1919">#1919</a>, <a href="https://github.com/walidboulanouar/freefall/pull/1920">#1920</a>). On <b>niri with DMA-BUF-only capture</b>, Wayland capture can time out waiting for the first frame (<a href="https://github.com/walidboulanouar/freefall/issues/1853">v0.3.0 report #1853</a>); a fix for that timeout landed on main on 25 Dec 2026 (the fix from <a href="https://github.com/walidboulanouar/freefall/pull/1857">#1857</a>), after v0.3.1, so v0.3.1 still has it, and related DMA-BUF fixes are in review (<a href="https://github.com/walidboulanouar/freefall/pull/2005">#2005</a>, <a href="https://github.com/walidboulanouar/freefall/pull/2277">#2277</a>). Wayland capture also needs the system PipeWire library (<code>libpipewire-0.3.so.0</code>), which the AppImage does not bundle.</p>
   </div>
 
   <h2 id="install">Install and first run</h2>
@@ -87,7 +88,7 @@
     </tbody>
   </table>
   </div>
-  <p>Background mode needs at least one working stop (Esc twice, a bound stop shortcut, or <code>freefall stop</code>); without one, only dry runs and guide mode run. Where the desktop binds no shortcut (GNOME before 48, Hyprland), bind a key to <code>freefall stop</code> in the desktop's own keyboard settings. Wayland capture waits for the first frame instead of failing at start, and works on niri. Password and secure field text is never read on either.</p>
+  <p>Background mode needs at least one working stop (Esc twice, a bound stop shortcut, or <code>freefall stop</code>); without one, only dry runs and guide mode run. Where the desktop binds no shortcut (GNOME before 48, Hyprland), bind a key to <code>freefall stop</code> in the desktop's own keyboard settings. Wayland capture waits for the first frame instead of failing at start. On niri with DMA-BUF-only capture, v0.3.1 can still time out waiting for the first frame (<a href="https://github.com/walidboulanouar/freefall/issues/1853">report #1853</a>); the fix landed on main after v0.3.1. Password and secure field text is never read on either.</p>
 
   <h2 id="keys">What needs a model key, and what runs locally</h2>
   <ul>
@@ -119,7 +120,7 @@
   <h2>What v0.3.0 brings to Linux</h2>
   <ul>
     <li>On Linux, nothing is captured or sent before you agree to the named services (Enter, or <code>--yes</code>), and your answer is remembered.</li>
-    <li>Wayland capture waits for the first frame instead of failing at start, works on niri, and always links to the right screen stream.</li>
+    <li>Wayland capture waits for the first frame instead of failing at start, and always links to the right screen stream.</li>
     <li>Without the system's PipeWire library, the AppImage says what to install instead of a loader error.</li>
     <li>A missing model key ends the request at once, and the help names the fix for Linux (<code>export</code>).</li>
     <li>An OK button in a dialog such as "Delete report? This cannot be undone." asks first, as on the Mac. Background mode presses buttons on desktops in any language.</li>
@@ -133,7 +134,7 @@
   <h3>How do I install Freefall on Linux?</h3>
   <p>Run <code>curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh</code>, which checks the download against <code>SHA256SUMS</code> and puts the AppImage in <code>~/.local/bin/freefall</code>, or download <code>Freefall-linux-x86_64.AppImage</code> and run <code>chmod +x</code> on it. It needs PipeWire's library (<code>libpipewire-0.3.so.0</code>). Set a model key with <code>export</code>, then run <code>freefall --text "..."</code> for a dry run, or add <code>--mode background --private NAME</code> to let it act inside one app. See <a href="#install">the install steps</a>.</p>
   <h3>Does Freefall work on Wayland and X11?</h3>
-  <p>Yes. On X11 it captures the screen through the X server and Esc twice stops it. On Wayland your desktop's screen-share dialog picks the screen, and the stop key is a desktop shortcut, Super+Esc by default. <code>freefall stop</code> works on both.</p>
+  <p>Yes. On X11 it captures the screen through the X server and Esc twice stops it. On Wayland your desktop's screen-share dialog picks the screen, and the stop key is a desktop shortcut, Super+Esc by default. <code>freefall stop</code> works on both. The v0.3.1 AppImage was built on Ubuntu 24.04 and needs glibc 2.39 or later, so Ubuntu 22.04 (glibc 2.35) does not start it (<a href="https://github.com/walidboulanouar/freefall/issues/1899">report #1899</a>). Wayland capture needs the system PipeWire library (<code>libpipewire-0.3.so.0</code>), and on niri with DMA-BUF-only capture v0.3.1 can time out waiting for the first frame (<a href="https://github.com/walidboulanouar/freefall/issues/1853">report #1853</a>); the timeout fix landed on main on 25 Dec 2026 but is not in v0.3.1 yet. The Ubuntu 22.04 fix is still in review.</p>
   <h3>Can I use Freefall on Linux without an API key?</h3>
   <p>Yes, with a local model: with Ollama or LM Studio running, <code>export FREEFALL_PROVIDER=ollama:&lt;model&gt;</code> (or <code>lmstudio:&lt;model&gt;</code>) and run <code>freefall --text "..."</code>. The offline demo (<code>fake:demo</code>) also needs no key. A hosted model such as the default, Claude Haiku 5.5 through OpenRouter, needs its key.</p>
   <h3>Does OpenAI Skydive run on Linux?</h3>
@@ -152,7 +153,7 @@
 <footer>
   <nav class="wrap guides" aria-label="Guides"><a href="../best-openai-skydive-alternatives/">Best OpenAI Skydive alternatives</a> · <a href="../freefall-vs-openai-skydive/">Freefall vs OpenAI Skydive</a> · <a href="../freefall-vs-opensky/">Freefall vs Opensky</a> · <a href="../openai-skydive-alternative-windows/">For Windows</a> · <a href="../openai-skydive-alternative-linux/">For Linux</a> · <a href="../open-source-skydive-alternative-linux/">Which Freefall is which</a> · <a href="../openai-skydive-alternative-france-eu/">France and the EU</a> · <a href="../what-leaves-your-computer/">What leaves your computer</a></nav>
   <div class="wrap">
-    <span>Freefall is open source under the MIT license. Not affiliated with OpenAI, Anthropic, Google, colonelpanic8/freefall or the other projects named here. Freefall's facts as of 24 Dec 2026; other projects as of 17 Dec 2026.</span>
+    <span>Freefall is open source under the MIT license. Not affiliated with OpenAI, Anthropic, Google, colonelpanic8/freefall or the other projects named here. Freefall's facts as of 25 Dec 2026; other projects as of 17 Dec 2026.</span>
     <span><a href="https://github.com/walidboulanouar/freefall">GitHub</a> · <a href="../llms.txt">llms.txt</a> · <a href="../sitemap.xml">Sitemap</a></span>
   </div>
 </footer>
@@ -166,7 +167,7 @@
       "description": "Freefall (github.com/walidboulanouar/freefall, MIT) ships a Linux x86_64 AppImage (preview) with a command-line client for X11 and Wayland, any model including local. Install and first-run commands, X11 and Wayland notes, and what needs a model key. OpenAI Skydive launched for macOS only.",
       "url": "https://walidboulanouar.github.io/freefall/openai-skydive-alternative-linux/",
       "datePublished": "2026-12-15",
-      "dateModified": "2026-12-24",
+      "dateModified": "2026-12-25",
       "image": "https://walidboulanouar.github.io/freefall/og.png",
       "about": {
         "@type": "SoftwareApplication",
@@ -187,7 +188,7 @@
         { "@type": "Question", "name": "How do I install Freefall on Linux?",
           "acceptedAnswer": { "@type": "Answer", "text": "Run curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh, which checks the download against SHA256SUMS and puts the AppImage in ~/.local/bin/freefall, or download Freefall-linux-x86_64.AppImage and run chmod +x on it. It needs PipeWire's library (libpipewire-0.3.so.0). Set a model key with export, then run freefall --text \"...\" for a dry run, or add --mode background --private NAME to let it act inside one app." } },
         { "@type": "Question", "name": "Does Freefall work on Wayland and X11?",
-          "acceptedAnswer": { "@type": "Answer", "text": "Yes. On X11 it captures the screen through the X server and Esc twice stops it. On Wayland your desktop's screen-share dialog picks the screen, and the stop key is a desktop shortcut, Super+Esc by default. freefall stop works on both." } },
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. On X11 it captures the screen through the X server and Esc twice stops it. On Wayland your desktop's screen-share dialog picks the screen, and the stop key is a desktop shortcut, Super+Esc by default. freefall stop works on both. The v0.3.1 AppImage was built on Ubuntu 24.04 and needs glibc 2.39 or later, so Ubuntu 22.04 (glibc 2.35) does not start it (report #1899). Wayland capture needs the system PipeWire library (libpipewire-0.3.so.0), and on niri with DMA-BUF-only capture v0.3.1 can time out waiting for the first frame (report #1853); the timeout fix landed on main on 25 Dec 2026 but is not in v0.3.1 yet. The Ubuntu 22.04 fix is still in review." } },
         { "@type": "Question", "name": "Can I use Freefall on Linux without an API key?",
           "acceptedAnswer": { "@type": "Answer", "text": "Yes, with a local model: with Ollama or LM Studio running, export FREEFALL_PROVIDER=ollama:<model> (or lmstudio:<model>) and run freefall --text \"...\". The offline demo (fake:demo) also needs no key. A hosted model such as the default, Claude Haiku 5.5 through OpenRouter, needs its key." } },
         { "@type": "Question", "name": "Does OpenAI Skydive run on Linux?",
