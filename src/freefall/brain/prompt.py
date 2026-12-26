@@ -313,6 +313,7 @@ def build_context(
     tasks_summary: str = "",
     notes: list[str] | None = None,
     transcript: list[str] | None = None,
+    recent_tasks: list[str] | None = None,
     cursor_px: tuple[int, int] | None = None,
     hints: list[str] | None = None,
     dry_run: bool = False,
@@ -328,6 +329,9 @@ def build_context(
     lines = [f"{'User asks' if guide else 'Task'}: {task}"]
     if transcript:
         lines.append("User said (latest last): " + " | ".join(transcript[-5:]))
+    if recent_tasks:
+        lines.append("Recent tasks (weak context only; the current task decides):")
+        lines.extend(f"- {item}" for item in recent_tasks)
     if tasks_summary and tasks_summary != "none":
         lines.append("Tasks:\n" + tasks_summary)
     if notes:

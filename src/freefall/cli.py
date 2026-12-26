@@ -29,6 +29,9 @@ DEFAULT_PING_MODELS = {
     "deepseek": "deepseek:deepseek-flash",
 }
 
+# How many recent task summaries --loop keeps as weak context for follow-ups.
+RECENT_TASKS = 3
+
 
 # --------------------------------------------------------------------- helpers
 # The narrowest terminal the report still reads on. Below this the wrap is
@@ -1101,11 +1104,11 @@ async def _run_async(args, cfg: Config) -> int:
     from .act.ax import element_chain
     from .act.focus import make_front_app
 
+    recent_tasks: list[str] = []
+
     def new_brain() -> Brain:
-        # One brain and one safety gate per task of a task list, as the app
-        # session does: what one task was allowed never counts for the next,
-        # and each task is checked exactly as a single task is. What it sent
-        # does count (carry_sends in run_one below).
+        # One brain and one safety gate per request; recent summaries are weak
+        # context for --loop follow-ups.
         return Brain(
             provider=provider,
             decider=decider,
@@ -1122,6 +1125,7 @@ async def _run_async(args, cfg: Config) -> int:
             # Keyboard lines after a terminal confirmation go back to the target
             # app first (issue #236). Live only: dry-run never asks.
             front_app=make_front_app() if live else None,
+            recent_tasks=list(recent_tasks),
             config=BrainConfig(
                 max_turns=cfg.turns_for("drive" if live else "dry-run"),
                 max_seconds=cfg.max_seconds,
@@ -1137,19 +1141,28 @@ async def _run_async(args, cfg: Config) -> int:
 
     brain = new_brain()
     current = _Current(brain)  # the input monitor reaches the task running now
-
     monitor = None
+    f1_latch = None
     if not args.no_tap:
         from .act.interrupt import UserInputMonitor
 
         loop = asyncio.get_running_loop()
         on_user_input = watch_user_input(current, executor, loop)
+
+        def on_kill() -> None:
+            loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping")
+
         monitor = UserInputMonitor(
             killswitch,
             on_user_input=on_user_input if live else None,
-            on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
+            on_kill=on_kill,
         ).start()
         brain.user_idle = monitor.idle_for
+        if getattr(args, "loop", False) and not monitor.error:
+            from .audio.session import F1Latch
+
+            f1_latch = F1Latch()
+            monitor.on_f1 = f1_latch.press
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
             if live:
@@ -1166,6 +1179,78 @@ async def _run_async(args, cfg: Config) -> int:
                 + ("; your input pauses the agent" if live else "")
             )
 
+    async def resume_capture() -> None:
+        # Waiting for the next request pauses screen capture. Before a task
+        # starts, wake the capturer and wait for one grab so the brain sees
+        # the screen as it is now, not as it was before idling.
+        if not capturer.paused:
+            return
+        before = capturer.completed
+        capturer.resume()
+        if not capturer.is_running:
+            return
+        loop_now = asyncio.get_running_loop()
+        deadline = loop_now.time() + cfg.heartbeat_s + 1.0
+        while capturer.completed <= before and loop_now.time() < deadline and not killswitch.stopped:
+            await asyncio.sleep(0.01)
+
+    def remember_recent(text: str, outcome: str) -> None:
+        line = " ".join(f"{text!r} -> {outcome}".split())
+        recent_tasks.append(line[:240])
+        del recent_tasks[:-RECENT_TASKS]
+
+    async def run_request(text: str) -> bool:
+        request_brain = new_brain()
+        current.brain = request_brain
+        if monitor:
+            request_brain.user_idle = monitor.idle_for
+            if live and monitor.idle_for() < 1.5:
+                request_brain.interrupt("user input")
+        request: Task | None = None
+
+        def register() -> None:
+            nonlocal request
+            stale = tasks.unfinished(text) if live or not held() else []
+            for old in stale:
+                tasks.done(old.id, reason="superseded by a re-run")
+            request = tasks.add(text, activate=True)
+            request_brain.note_task_id = request.id
+            tele.event("task_start", task_id=request.id)
+            out(f"task #{request.id}: {text}")
+            if stale:
+                out(f"earlier unfinished tasks with this title closed: {', '.join(f'#{t.id}' for t in stale)}")
+
+        # Signal stop before cancelling a stalled stream. A provider that
+        # finishes during cancellation must not advance the queue.
+        deadline = asyncio.get_running_loop().call_later(cfg.max_seconds, killswitch.trigger, "voice task timed out")
+        try:
+            result = await request_brain.run(text, under_lock=register)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Weak summary for the next task; the loop isolates this failure.
+            remember_recent(text, f"error: {type(exc).__name__}")
+            raise
+        finally:
+            deadline.cancel()
+        assert request is not None
+        summary = getattr(result, "summary", "") or ""
+        error = getattr(result, "error", "") or ""
+        detail = summary or error
+        remember_recent(text, f"{result.status}" + (f": {detail}" if detail else ""))
+        if killswitch.stopped:
+            return False
+        out(f"result #{request.id}: {result.status} {detail}".rstrip())
+        if any(t.extra.get("verdict") == "deny" or t.extra.get("error") for t in getattr(result, "timings", [])):
+            out("voice task failed after a denied or failed action; keeping the loop running")
+            return False
+        if result.status != "done" and (live or result.status != "unverified"):
+            return False
+        # The planner may already have completed this task explicitly.
+        if (record := tasks.get(request.id)) and record.status != "done":
+            tasks.done(request.id)
+        return True
+
     texts = _task_texts(args)
     task_text = texts[0] if len(texts) == 1 else "\n".join(texts)
     listed = queue.from_texts(texts)
@@ -1173,6 +1258,22 @@ async def _run_async(args, cfg: Config) -> int:
     try:
         if args.voice or args.voice_file:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
+
+            if getattr(args, "loop", False):
+                from .audio.session import run_loop
+
+                return await run_loop(
+                    args,
+                    cfg,
+                    decider,
+                    killswitch,
+                    run_request,
+                    out,
+                    release_input=executor.release_all,
+                    pause_capture=capturer.pause,
+                    resume_capture=resume_capture,
+                    f1_hotkey=f1_latch,
+                )
 
             try:
                 task_text = await _voice_start(args, cfg, decider, brain, out)
@@ -1260,6 +1361,9 @@ async def _run_async(args, cfg: Config) -> int:
             monitor.stop()
         if voice_task:
             voice_task.cancel()
+            await asyncio.gather(voice_task, return_exceptions=True)
+        tele.close()
+        tasks.close()
         await aclose_all()
 
     if n > 1:
@@ -1277,8 +1381,6 @@ async def _run_async(args, cfg: Config) -> int:
         f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else "")
     )
     print(f"log: {tele.path}")
-    tele.close()
-    tasks.close()
     ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
     if n > 1:
         # Every task of the list ran and ended well (a question for the user ends the list early).
@@ -1453,6 +1555,21 @@ def cmd_run(args) -> int:
     if args.voice_file is not None and not args.voice_file.strip():
         print("error: --voice-file requires a nonblank WAV path", file=sys.stderr)
         return 2
+    if getattr(args, "loop", False):
+        from .audio.session import loop_source_error
+
+        if args.text is not None or args.voice == (args.voice_file is not None):
+            print("error: --loop needs exactly one of --voice or --voice-file and no --text", file=sys.stderr)
+            return 2
+        if error := loop_source_error(args, cfg):
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        if args.live and args.no_tap:
+            print("error: --loop --live requires the input monitor", file=sys.stderr)
+            return 2
+        if args.live and any(split_spec(spec)[0] == "fake" for spec in (cfg.stt, cfg.decider)):
+            print("error: --loop --live cannot use scripted speech or decisions", file=sys.stderr)
+            return 2
     if args.voice or args.voice_file:
         from .audio import local_speech
 
@@ -1710,6 +1827,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
+    r.add_argument(
+        "--loop",
+        action="store_true",
+        help="keep listening while tasks run and queue requests (--voice, or --voice-file in dry-run). "
+        "Say 退出/exit to end, 暂停/pause to mute the microphone (F1 resumes), 停止执行/stop execution to stop "
+        "the task and clear the queue",
+    )
     r.add_argument(
         "--stt",
         help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe, deepseek:asr, or parakeet:v3 or "

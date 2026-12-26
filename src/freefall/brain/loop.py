@@ -843,6 +843,7 @@ class Brain:
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
+        recent_tasks: list[str] | None = None,
     ):
         self.provider = provider
         # (reason, brain time the hold was reported) while the client holds
@@ -928,6 +929,8 @@ class Brain:
         self._confirmed_named: dict[int, str] = {}
         self.feedback: list[str] = []
         self.transcript: list[str] = []
+        # Weak context from --loop: short summaries of the tasks before this one.
+        self.recent_tasks: list[str] = list(recent_tasks or [])
         self.hints: list[str] = []
         # Hints that go to the model but stay out of run logs (the user's memory).
         self.private_hints: list[str] = []
@@ -2960,6 +2963,7 @@ class Brain:
             tasks_summary=self.tasks.summary(),
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
+            recent_tasks=self.recent_tasks,
             cursor_px=cursor_px,
             hints=self.hints,
             dry_run=self.cfg.dry_run,

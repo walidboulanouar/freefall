@@ -88,6 +88,11 @@ class VoicePipeline:
     had_final_decision_failure: bool = field(default=False, init=False)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
+    _reset_requested: bool = field(default=False, init=False)
+
+    def reset(self) -> None:
+        """Drop the utterance in progress; the next chunk starts a fresh one."""
+        self._reset_requested = True
 
     async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
         """P(addressed to agent). For partials, batch `intent_complete` in the
@@ -170,6 +175,20 @@ class VoicePipeline:
 
         try:
             async for pcm, rate in chunks:
+                if self._reset_requested:
+                    self._reset_requested = False
+                    if pending is not None:
+                        if not pending.done():
+                            pending.cancel()
+                        await asyncio.gather(pending, return_exceptions=True)
+                        pending = None
+                    if early is not None:
+                        early.cancel()
+                        early = None
+                    vad = None
+                    accept_partials = False
+                    self._fired = False
+                    self.events.clear()
                 if vad is None:
                     vad = EnergyVAD(rate=rate)
                 # Copy the utterance so far only when we can submit it.
