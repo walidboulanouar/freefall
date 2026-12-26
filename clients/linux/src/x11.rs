@@ -818,6 +818,10 @@ impl Input for XTestInput {
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_with(Held::let_go_events)
     }
+
+    fn open(&mut self, target: &str) -> Result<&'static str, String> {
+        input::launch_app(target)
+    }
 }
 
 // ------------------------------------------------------------------ monitor

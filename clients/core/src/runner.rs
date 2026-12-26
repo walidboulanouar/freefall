@@ -2,8 +2,8 @@
 //!
 //! ```text
 //! freefall-windows [--fake] [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-//!                  [--mode dry-run|background|guide] [--private NAME] [--seconds N]
-//!                  [--yes] [--show-password-managers]
+//!                  [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N]
+//!                  [--yes] [--allow-drive] [--show-password-managers]
 //! ```
 //!
 //! Password manager windows are blacked out of every frame unless
@@ -23,7 +23,7 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, WindowInfo, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, DisplayInfo, Mode};
-use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
+use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, ConfirmHandler, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +37,9 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// Allow drive mode: granted only when the user answered YES in the
+    /// batch launcher's drive consent prompt.
+    pub allow_drive: bool,
     /// Send password manager windows as they are (`--show-password-managers`);
     /// by default every frame blacks them out.
     pub show_password_managers: bool,
@@ -51,6 +54,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        allow_drive: false,
         show_password_managers: false,
     };
     let mut it = args.iter();
@@ -64,6 +68,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
+            "--allow-drive" => a.allow_drive = true,
             "--show-password-managers" => a.show_password_managers = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -77,8 +82,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     // (Client::poll_user before every command); drive points and keys
     // refused outside the target in Private mode (keys::require_on_target).
     // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    // The batch launcher grants --allow-drive only after the user answers YES
+    // to the drive consent prompt.
+    if a.mode == Mode::Drive && !a.allow_drive {
+        return Err("drive mode needs the app's consent flow: re-run with --allow-drive after answering YES to the drive prompt".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
@@ -114,7 +121,7 @@ fn startup_private_display(
     private_display(binding, displays, windows).or_else(|| (platform == Some("linux")).then_some(1))
 }
 
-pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--show-password-managers]
+pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--yes] [--allow-drive] [--show-password-managers]
 Without --text, check the brain connection and exit. The default mode is dry-run.
 --fake uses a simulated desktop. It does not select an offline model.";
 
@@ -212,6 +219,8 @@ pub struct RunHooks {
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
     pub owner_token: Option<String>,
+    /// Optional interactive confirmation callback for `confirm.request`.
+    pub confirm_handler: Option<ConfirmHandler>,
 }
 
 impl RunHooks {
@@ -223,6 +232,7 @@ impl RunHooks {
             user_events: Box::new(Vec::new),
             consent: None,
             owner_token: None,
+            confirm_handler: None,
         }
     }
 }
@@ -288,6 +298,9 @@ pub fn run_with_output(
     let windows_probe = a.fake && a.text.is_none() && cfg.platform.as_deref() == Some("windows");
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(handler) = hooks.confirm_handler {
+        c.set_confirm_handler(handler);
+    }
     let created = c.start(Duration::from_secs(5))?;
     // The Windows Start menu check shows its stdout: only the missing key
     // hint, nothing else, and like any bare launch it sends no frame.
@@ -1369,6 +1382,8 @@ mod tests {
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        // --allow-drive grants drive mode (the batch launcher's YES consent).
+        assert!(parse_args(&s(&["--mode", "drive", "--allow-drive"])).is_ok());
         assert!(
             parse_args(&s(&["--mode", "background"]))
                 .unwrap_err()
@@ -1387,5 +1402,57 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+    }
+
+    #[test]
+    fn confirm_handler_in_run_hooks_handles_confirm_requests() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::{Incoming, mem_pair};
+        use serde_json::{Value, json};
+        use std::sync::{Arc, Mutex};
+
+        let (transport, mut brain) = mem_pair();
+        let brain_side = std::thread::spawn(move || {
+            let Ok(Some(Incoming::Text(_))) = brain.recv(Duration::from_secs(5)) else {
+                panic!("expected session.create");
+            };
+            brain
+                .send_text(encode(
+                    ev::SESSION_CREATED,
+                    Some("s_1"),
+                    0.0,
+                    1,
+                    &json!({"session": "s_1", "brain": "test"}),
+                ))
+                .unwrap();
+            let req = json!({"confirm_id": "c_1", "summary": "click Submit", "countdown_s": 5.0});
+            brain
+                .send_text(encode(ev::CONFIRM_REQUEST, Some("s_1"), 0.1, 2, &req))
+                .unwrap();
+            let reply = loop {
+                match brain.recv(Duration::from_secs(5)) {
+                    Ok(Some(Incoming::Text(txt))) if txt.contains(ev::CONFIRM_REPLY) => break txt,
+                    Ok(Some(_)) => continue,
+                    other => panic!("expected confirm.reply, got {other:?}"),
+                }
+            };
+            let v: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(v["data"]["confirm_id"], "c_1");
+            assert_eq!(v["data"]["approved"], true);
+        });
+
+        let mut cfg = ClientConfig::new("test");
+        cfg.confirm = crate::safety::ConfirmPolicy::Deny;
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_hook = Arc::clone(&seen);
+        let mut c = Client::new(cfg, transport, fakes::backends(None).0);
+        c.set_confirm_handler(Box::new(move |r| {
+            seen_hook.lock().unwrap().push(r.summary.clone());
+            true
+        }));
+        c.start(Duration::from_secs(5)).unwrap();
+        let _ = c.pump(Duration::from_secs(1)).unwrap();
+        brain_side.join().unwrap();
+        assert_eq!(seen.lock().unwrap().as_slice(), ["click Submit"]);
     }
 }
