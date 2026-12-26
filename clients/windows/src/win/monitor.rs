@@ -13,8 +13,9 @@ use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
+    PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_QUIT,
 };
 
 use crate::hooks::{self, Pumped};
@@ -80,6 +81,7 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
 pub struct Monitor {
     rx: Receiver<UserEvent>,
     thread: u32,
+    join: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Monitor {
@@ -88,9 +90,10 @@ impl Monitor {
         let (tx, rx) = channel();
         let sink = SINK.get_or_init(|| Mutex::new(None));
         *sink.lock().map_err(|_| "monitor: poisoned")? = Some(tx);
+        LOST.store(false, Ordering::SeqCst);
         now();
         let (ready_tx, ready_rx) = channel::<Result<u32, String>>();
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("freefall-input-monitor".into())
             .spawn(move || {
                 // SAFETY: hooks are installed and removed on this thread, which
@@ -112,8 +115,11 @@ impl Monitor {
                             return;
                         }
                     };
-                    let _ = ready_tx.send(Ok(GetCurrentThreadId()));
+                    // Create the thread's message queue before signalling ready so
+                    // an immediate Drop cannot lose WM_QUIT.
                     let mut msg = MSG::default();
+                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                    let _ = ready_tx.send(Ok(GetCurrentThreadId()));
                     loop {
                         match hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0) {
                             Pumped::Message => {
@@ -136,7 +142,11 @@ impl Monitor {
         let thread = ready_rx
             .recv_timeout(Duration::from_secs(5))
             .map_err(|_| "monitor: hook thread did not start")??;
-        Ok(Monitor { rx, thread })
+        Ok(Monitor {
+            rx,
+            thread,
+            join: Some(handle),
+        })
     }
 
     /// Everything the user did since the last call. If the hook thread died,
@@ -160,6 +170,9 @@ impl Drop for Monitor {
         // SAFETY: ends the hook thread's message loop; it unhooks itself.
         unsafe {
             let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
         }
     }
 }
