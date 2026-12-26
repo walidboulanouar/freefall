@@ -999,6 +999,9 @@ def test_a_mail_body_check_that_fails_counts_the_send(monkeypatch):
         ("Microsoft Outlook", {"role": "AXTextArea"}),
         ("Google Chrome", {"role": "AXTextField", "title": "To recipients"}),
         ("Google Chrome", {"role": "AXTextArea", "label": "Message Body"}),
+        ("Google Chrome", {"role": "AXTextArea", "label": "Message body, press Alt+F10 to exit"}),
+        ("Google Chrome", {"role": "AXComboBox", "label": "CC recipients"}),
+        ("Google Chrome", {"role": "AXComboBox", "label": "BCC recipients"}),
     ],
 )
 def test_return_in_an_emails_fields_is_not_a_send(front, box):
@@ -1011,6 +1014,24 @@ def test_return_in_an_emails_fields_is_not_a_send(front, box):
 def test_shift_return_in_an_email_body_is_not_a_send():
     _, asked = _mail(['type "Hi Sam,"\npress shift+return\ntype "It works."\n', "click 100 100\n"])
     assert not [a for a in asked if "sends again" in a[1]], asked
+
+
+@pytest.mark.parametrize("modifier", ["rightcmd", "rightctrl"])
+def test_held_right_modifier_and_return_in_the_body_count_as_a_send(modifier):
+    send = f"hold {modifier}\npress return\nrelease {modifier}\n"
+    _, asked = _mail([send, send])
+    assert len(asked) == 1 and "sends again" in asked[0][1], asked
+
+
+@pytest.mark.parametrize("control", [None, {"role": "AXButton"}, {"role": "AXGroup"}])
+@pytest.mark.parametrize("prefix", ["", "press tab\n"])
+def test_second_return_on_an_unknown_control_in_mail_asks(control, prefix):
+    brain, backend, asked, _ = _brain([prefix + "press return\n"] * 2, max_turns=2)
+    brain.frontmost_app = lambda: "Mail"
+    brain.client_focus = lambda: control
+    asyncio.run(brain.run(EMAIL))
+    assert [line for line, _ in asked] == ["press return"] and "sends again" in asked[0][1]
+    assert _returns(backend) == 1
 
 
 def test_held_cmd_shift_then_d_is_mails_send_shortcut():

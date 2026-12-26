@@ -555,9 +555,11 @@ MAIL_APPS = re.compile(
 # (Thunderbird has a chat tab): there an unnamed multi-line area is the body.
 MAIL_ONLY_APPS = re.compile(r"\b(?:mail|outlook|olk|superhuman|mimestream|airmail|mailspring)\b", re.IGNORECASE)
 # A field's whole shown name: the body or the recipients ("Message Body" and
-# "To recipients" in Gmail, "Message body" in Outlook on the web).
+# "To recipients" in Gmail, "Message body, press Alt+F10 to exit" in Outlook on the web).
 MAIL_FIELD_NAME = re.compile(
-    r"^\W*(?:(?:message |mail |e-?mail )?body|to|cc|bcc|(?:to )?recipients?)\W*$", re.IGNORECASE
+    r"^\W*(?:(?:message |mail |e-?mail )?body(?:, press alt\+f10 to exit)?|"
+    r"(?:to|cc|bcc)(?: recipients?)?|recipients?)\W*$",
+    re.IGNORECASE,
 )
 # Also in a mail app (in a browser, Return in a subject can submit a form).
 MAIL_APP_FIELD_NAME = re.compile(r"^\W*subject\W*$", re.IGNORECASE)
@@ -3509,7 +3511,7 @@ class Brain:
             before, fields = ret
             if fields and all(is_search_field(f) for f in fields):
                 return False  # Return in a search field finds a chat, it sends nothing
-            chord = (chord_keys(a.get("keys", [])) | self.gate.held) & CHORD_MODIFIERS
+            chord = (chord_keys(a.get("keys", [])) | self.gate.held_keys()) & CHORD_MODIFIERS
             if (
                 self._in_opener
                 and v != "el_type"
