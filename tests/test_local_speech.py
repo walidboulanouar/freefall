@@ -263,6 +263,22 @@ def test_language_follows_the_user(monkeypatch):
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
 
 
+def test_problem_omits_macos_settings_hint_off_darwin(monkeypatch):
+    from freefall.audio import local_speech
+
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+    monkeypatch.setattr(local_speech, "installed", lambda spec: False)
+
+    monkeypatch.setattr(local_speech.sys, "platform", "win32")
+    msg = local_speech.problem("parakeet:v3")
+    assert msg is not None and "Settings > Voice" not in msg and "freefall speech-model install parakeet:v3" in msg
+
+    monkeypatch.setattr(local_speech.sys, "platform", "darwin")
+    mac_msg = local_speech.problem("parakeet:v3")
+    assert mac_msg is not None and "Settings > Voice" in mac_msg
+
+
 @pytest.mark.parametrize(
     ("override", "lang", "expected"), [("it_IT.UTF-8", "en_US.UTF-8", "it"), ("", "fr.UTF-8", "fr")]
 )
