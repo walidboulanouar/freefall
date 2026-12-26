@@ -313,6 +313,12 @@ def parse(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds,
         or _quoted(first)
         or (verb == "erase" and first.startswith("@"))
     )
+    if (
+        verb == "answer"
+        and _number(first) is not None
+        and not any(_number(t) is not None or _quoted(t) for t in toks[1:2])
+    ):
+        starts = False  # `answer 3 emails are unread`: a number is a place only before Y
     if verb == "answer" and toks and not starts and not prose_ok:
         # `answer The menu is at the top` (lowercase verb): the rest is the text.
         body = rest.lstrip(":").strip().replace('"', '\\"')

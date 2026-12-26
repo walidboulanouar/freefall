@@ -80,6 +80,25 @@ def test_every_shape_parses_to_a_canonical_line():
     assert cmd('card 30 30 "Line one\\nLine two"').args["text"] == "Line one\nLine two"
 
 
+def test_an_unquoted_answer_may_start_with_a_number():
+    for text in ["42", "3 emails are unread", "-5 degrees outside", "2.5 GB is free", '3 tabs are open, one is "Mail"']:
+        for line in (f"answer {text}", f"answer: {text}"):
+            p = cmd(line)
+            assert isinstance(p, Command), (line, p)
+            assert (p.verb, p.args) == ("answer", {"text": text}), line
+            assert cmd(p.raw).args == p.args, line  # what the client reads
+    # A number before Y or before quoted text is still a place.
+    assert cmd('answer 10 20 "Here"').args == {"x": 10, "y": 20, "text": "Here"}
+    for line, why in [
+        ("answer 10 20", "answer needs"),
+        ('answer 10 "Here"', "answer needs"),
+        ('answer 500 20 "Here"', "outside screenshot"),
+    ]:
+        r = cmd(line)
+        assert isinstance(r, Rejected) and why in r.reason, (line, r)
+    assert cmd("Answer 3 emails first") is None  # prose
+
+
 def test_element_shapes_need_the_turn_table():
     t = table(FIELD, SEARCH, dict(SEND, enabled=False))
     box = parse_line('box #2 "Search" color=#ff3b30cc', elements=t)

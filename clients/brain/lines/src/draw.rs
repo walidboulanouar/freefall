@@ -370,6 +370,9 @@ pub fn parse(
             || r.elem.is_full(&first)
             || quoted(&first)
             || (verb == "erase" && first.starts_with('@')));
+    if verb == "answer" && number(&first).is_some() && !toks.get(1).is_some_and(|t| number(t).is_some() || quoted(t)) {
+        starts = false; // `answer 3 emails are unread`: a number is a place only before Y
+    }
     if verb == "answer" && !toks.is_empty() && !starts && !prose_ok {
         // `answer The menu is at the top` (lowercase verb): the rest is the text.
         let body = strip(rest.trim_start_matches(':')).replace('"', "\\\"");
@@ -827,5 +830,45 @@ impl DrawBudget {
         } else if self.kept_anonymous > 0 {
             self.kept_anonymous -= 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::commands::{Parsed, parse_line};
+
+    fn parsed(line: &str) -> serde_json::Value {
+        parse_line(line, Some(128), Some(96), 0, None, false).map_or(serde_json::Value::Null, |p: Parsed| p.to_json())
+    }
+
+    #[test]
+    fn an_unquoted_answer_may_start_with_a_number() {
+        for text in [
+            "42",
+            "3 emails are unread",
+            "-5 degrees outside",
+            "2.5 GB is free",
+            "3 tabs are open, one is \"Mail\"",
+        ] {
+            for line in [format!("answer {text}"), format!("answer: {text}")] {
+                let p = parsed(&line);
+                assert_eq!(
+                    (&p["verb"], &p["args"]),
+                    (&json!("answer"), &json!({"text": text})),
+                    "{line}"
+                );
+            }
+        }
+        // A number before Y or before quoted text is still a place.
+        assert_eq!(
+            parsed("answer 10 20 \"Here\"")["args"],
+            json!({"x": 10, "y": 20, "text": "Here"})
+        );
+        for line in ["answer 10 20", "answer 10 \"Here\"", "answer 500 20 \"Here\""] {
+            assert_eq!(parsed(line)["rejected"], json!(true), "{line}");
+        }
+        assert!(parsed("Answer 3 emails first").is_null()); // prose
     }
 }
