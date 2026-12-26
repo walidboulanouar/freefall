@@ -1558,7 +1558,7 @@ def cmd_replay(args) -> int:
             elif kind == "timing":
                 timings.append(ActionTiming(**{k: event.get(k) for k in ActionTiming.__dataclass_fields__}).table_row())
             elif kind == "run_done":
-                events.append(f"[{event['t']:7.3f}] {event['status']}: {event.get('summary', '')}")
+                events.append(f"[{event['t']:7.3f}] {event['status']}: {event.get('summary') or event.get('error') or ''}")
     except RunRecordError as exc:
         if not exc.unterminated or not seen:
             emit(f"cannot replay {path}: {exc}", file=sys.stderr)
