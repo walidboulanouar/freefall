@@ -640,6 +640,10 @@ Freefall is free and MIT licensed. Its sponsors today:
 
 We welcome support with model credits, compute and test machines, CI/CD, security and code review. To offer something, open a [Sponsor Freefall](https://github.com/walidboulanouar/freefall/issues/new?template=sponsor.yml) issue. It is public, so leave out anything private and tell us how to reach you.
 
+## Built on Freefall
+
+- [Open-Skydive](https://github.com/lancelin111/open-skydive) — low-latency cloud engine (streaming visual KV cache, zero-wait action DSL, local safety gate) plus local voice and MCP server, plugged into Freefall's `/v1/session` protocol.
+
 ## Contributing
 
 **We review PRs that show their work:** your agent log, a short demo video, before and after proof, and a real bug, speed, accuracy or safety gain. The rules: [What a PR needs](CONTRIBUTING.md#what-a-pr-needs).
