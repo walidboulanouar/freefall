@@ -2,10 +2,19 @@
 
 import sqlite3
 from contextlib import closing
+from typing import get_type_hints
 
 import pytest
 
-from freefall.tasks import TaskStore
+from freefall.tasks import Task, TaskStore
+
+
+def test_task_query_annotations_resolve_in_the_class_namespace():
+    # TaskStore.list shadows the built-in when a tool resolves annotations in the class namespace.
+    namespace = vars(TaskStore)
+    assert get_type_hints(TaskStore.recent, localns=namespace)["return"] == list[Task]
+    assert get_type_hints(TaskStore.notes, localns=namespace)["return"] == list[str]
+    assert get_type_hints(TaskStore.note_targets_since, localns=namespace)["return"] == list[tuple[int, int | None]]
 
 
 def test_session_notes_skip_unrelated_tasks():

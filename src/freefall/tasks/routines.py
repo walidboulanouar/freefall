@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
 
 from ..commands import MUTATING, Command, command_element, element_dialog, element_name, parse_line, quote
 from ..decide.local import readings
@@ -32,7 +32,7 @@ class RoutineError(ValueError):
     """
 
 
-def _public_line(value: Any, limit: int) -> bool:
+def _public_line(value: Any, limit: int) -> TypeGuard[str]:
     return (
         isinstance(value, str)
         and 0 < len(value) <= limit

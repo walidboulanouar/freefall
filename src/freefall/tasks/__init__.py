@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import sqlite3
 import time
 from collections.abc import Callable, Sequence
@@ -90,10 +91,12 @@ class TaskStore:
                 "INSERT INTO tasks (id, title, status, created, updated) VALUES (?,?,?,?,?)",
                 (new_id, title, status, now, now),
             )
+            task_id = cur.lastrowid
+            assert task_id is not None
             # Titles are the user's requests, stored as asked: a task is re-run
             # from its title, so it is never scrubbed.
-            self._write_history("task_add", title, cur.lastrowid)
-        return Task(cur.lastrowid, title, status)
+            self._write_history("task_add", title, task_id)
+        return Task(task_id, title, status)
 
     def _deactivate(self) -> None:
         self.db.execute("UPDATE tasks SET status='queued', updated=? WHERE status='active'", (time.time(),))
@@ -143,12 +146,12 @@ class TaskStore:
         )
         return [self._row(r) for r in rows]
 
-    def recent(self, limit: int) -> list[Task]:
+    def recent(self, limit: int) -> builtins.list[Task]:
         """The last tasks, in the same order as list()."""
         rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id DESC LIMIT ?", (limit,))
         return [self._row(r) for r in rows][::-1]
 
-    def note_targets_since(self, note_id: int) -> list[tuple[int, int | None]]:
+    def note_targets_since(self, note_id: int) -> builtins.list[tuple[int, int | None]]:
         """Notes are append-only. Return new note ids and their targets without loading the text."""
         return self.db.execute("SELECT id, task_id FROM notes WHERE id > ? ORDER BY id", (note_id,)).fetchall()
 
@@ -171,10 +174,12 @@ class TaskStore:
             "INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, stored, time.time())
         )
         if stored != text:
-            self._raw_notes[cur.lastrowid] = text
+            note_id = cur.lastrowid
+            assert note_id is not None
+            self._raw_notes[note_id] = text
         self.db.commit()
 
-    def notes(self, task_id: int | None = None, limit: int = 10) -> list[str]:
+    def notes(self, task_id: int | None = None, limit: int = 10) -> builtins.list[str]:
         if task_id is None:
             rows = self.db.execute("SELECT id, text FROM notes ORDER BY id DESC LIMIT ?", (limit,))
         else:
