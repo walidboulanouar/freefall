@@ -2071,9 +2071,13 @@ def _named(el: dict, kind: str) -> tuple[list[str], tuple[re.Pattern, ...]]:
     if kind == "cell":
         return [], ()
     if kind == "field":
-        own = [v.strip() for k in NAME_KEYS if isinstance(v := el.get(k), str) and v.strip()]
-        if element_role(el) == "searchfield" or any(_FREE_TEXT.match(n) for n in own):
+        if element_role(el) == "searchfield":
             return [], ()
+        own = [
+            v.strip()
+            for k in NAME_KEYS
+            if isinstance(v := el.get(k), str) and v.strip() and not _FREE_TEXT.match(v.strip())
+        ]
         return own, (_PRESS_ONLY,)
     if kind == "text":
         return element_names(el), (_NAV_NOUNS, _CREDENTIALS_MASK)
@@ -2262,6 +2266,8 @@ def lands_blind(cmd: Command) -> bool:
     if v in ("click", "double", "drag"):
         return True
     if v in ("hold", "release") and a.get("key") in ("mouse", "all"):
+        return True
+    if v in TEXT_VERBS and command_element(cmd) is None:
         return True
     return presses_focus(cmd) and command_element(cmd) is None
 

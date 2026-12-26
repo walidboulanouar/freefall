@@ -1034,3 +1034,11 @@ def test_rust_client_refusal_on_a_password_field_asks_then_resends(monkeypatch, 
             assert (await work) == ['type "hunter2" (ok)']
 
     run(go())
+
+
+def test_free_text_placeholder_does_not_mask_password_title_or_blind_type():
+    from freefall.safety.gate import always_ask_target, lands_blind
+
+    el = {"id": 1, "role": "field", "title": "Password", "placeholder": "Write here..."}
+    assert "credentials" in always_ask_target(el)
+    assert lands_blind(parse_line('type "hunter2"')) is True
