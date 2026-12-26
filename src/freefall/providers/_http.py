@@ -179,6 +179,9 @@ async def _sse_data(resp: httpx.Response, lines: AsyncIterator[str]) -> AsyncIte
             if not data:
                 continue
             saw_data = True
+            # A clean EOF without a terminal event is not a complete chat reply.
+            if data == "[DONE]" and (timing := resp.extensions.get("freefall.stream_timing")):
+                timing.finished = True
             if data == "[DONE]":
                 yield None
                 yield DONE
@@ -222,6 +225,8 @@ async def sse_json(
     try:
         if timing:
             timing.mark_headers()
+            if timing.finished is not None:
+                resp.extensions["freefall.stream_timing"] = timing
         if resp.status_code >= 400:
             body = await resp.aread()
             text = f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}"

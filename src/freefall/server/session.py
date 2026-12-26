@@ -498,6 +498,7 @@ class Session:
         # text), dropped when it is cleared, when the mode changes and after
         # HISTORY_TTL_S. In this session only; never in run logs.
         self._history = []  # (brain clock, mode, request, result, from_user)
+        self.guide_preferences = getattr(cfg, "_guide_preferences", None)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.planning = None  # the Brain of the running task, for draw.event feedback
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
@@ -1293,6 +1294,18 @@ class Session:
             )
         return b
 
+    async def _add_guide_preferences(self, brain, provider, user):
+        if not (user and self.guide_preferences and self.app_notes and self.private_capture and brain.cfg.guide):
+            return
+        try:
+            prefs = await asyncio.to_thread(self.guide_preferences.for_app, provider, self.target_app)
+        except OSError:
+            return  # No cached preferences when the archive is unavailable.
+        if prefs:
+            hint = memory_hint(json.dumps(prefs, ensure_ascii=False))
+            brain.hints.append(hint)
+            brain.private_hints.append(hint)
+
     @property
     def history(self):
         """(request, result, from_user) of earlier tasks that still count:
@@ -1397,6 +1410,7 @@ class Session:
         self.mode = mode or self.mode
         try:
             b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
+            await self._add_guide_preferences(b, provider or self.cfg.provider, user)
         except Exception:
             self.mode = previous
             raise
