@@ -29,9 +29,12 @@ needed for a match.
 from __future__ import annotations
 
 import math
+import os
 import re
 import unicodedata
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Sequence
 
 from .act.keys import parse_combo
 from .platforms import resolve_platform
@@ -154,6 +157,106 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
     return ("cmd" if mac else "control", key)
 
 
+# Unambiguous macOS app aliases: only rewritten when the target bundle actually
+# exists on disk so offline tests and Macs without an app keep existing behavior.
+MACOS_APP_ALIASES: dict[str, str] = {
+    "chrome": "Google Chrome",
+    "settings": "System Settings",
+    "preferences": "System Settings",
+    "system preferences": "System Settings",
+    "vscode": "Visual Studio Code",
+    "vs code": "Visual Studio Code",
+    "word": "Microsoft Word",
+    "excel": "Microsoft Excel",
+    "powerpoint": "Microsoft PowerPoint",
+    "outlook": "Microsoft Outlook",
+    "teams": "Microsoft Teams",
+    "calc": "Calculator",
+}
+
+_STANDARD_FOLDERS: dict[str, str] = {
+    "home": "",
+    "home folder": "",
+    "desktop": "Desktop",
+    "documents": "Documents",
+    "downloads": "Downloads",
+    "pictures": "Pictures",
+    "music": "Music",
+    "movies": "Movies",
+    "public": "Public",
+    "applications": "/Applications",
+}
+
+
+def app_or_folder_exists(
+    name: str,
+    home: Path | None = None,
+    *,
+    app_dirs: Sequence[Path] | None = None,
+) -> bool:
+    """Mirror macOS app-bundle and standard-folder lookup (matches OpenTarget.swift)."""
+    n = name.strip()
+    if not n or "\0" in n:
+        return False
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", n):
+        return True
+    home_dir = home or Path.home()
+    if n.startswith("/") or n == "~" or n.startswith("~/"):
+        raw = str(home_dir) + n[1:] if n.startswith("~") else n
+        return Path(os.path.normpath(raw)).is_dir()
+    low = n.lower()
+    if low in _STANDARD_FOLDERS:
+        sub = _STANDARD_FOLDERS[low]
+        target = Path(sub) if sub.startswith("/") else (home_dir / sub if sub else home_dir)
+        if target.is_dir():
+            return True
+    if "/" in n:
+        return False
+    want = low if low.endswith(".app") else low + ".app"
+    dirs = (
+        app_dirs
+        if app_dirs is not None
+        else (
+            Path("/Applications"),
+            Path("/Applications/Utilities"),
+            Path("/System/Applications"),
+            Path("/System/Applications/Utilities"),
+            home_dir / "Applications",
+        )
+    )
+    for d in dirs:
+        try:
+            for entry in os.listdir(d):
+                if entry.lower() == want:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def resolve_open_target(
+    target: str,
+    *,
+    platform: str | None = None,
+    exists_fn: Callable[[str], bool] | None = None,
+) -> str | None:
+    """Resolve an ``open`` target on macOS using ``MACOS_APP_ALIASES`` verified on disk.
+
+    Returns the existing target or alias name on macOS, or ``None`` when neither
+    exists (allowing callers to fall through to the planner for web names such
+    as ``"YouTube"``). Off macOS, returns ``target`` unchanged.
+    """
+    if resolve_platform(platform) != "macos":
+        return target
+    exists = exists_fn or app_or_folder_exists
+    if exists(target):
+        return target
+    alias = MACOS_APP_ALIASES.get(target.strip().lower())
+    if alias and exists(alias):
+        return alias
+    return None
+
+
 _REPEAT = re.compile(
     r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
@@ -194,6 +297,8 @@ def match(
     now: float | None = None,
     platform: str | None = None,
     app: str | None = None,
+    verify_installed: bool = False,
+    app_exists: Callable[[str], bool] | None = None,
 ) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
@@ -289,6 +394,16 @@ def match(
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None
+        if verify_installed:
+            resolved = resolve_open_target(name, platform=platform, exists_fn=app_exists)
+            if resolved is None:
+                return None
+            name = resolved
+        elif resolve_platform(platform) == "macos":
+            alias = MACOS_APP_ALIASES.get(name.strip().lower())
+            exists = app_exists or app_or_folder_exists
+            if alias and not exists(name) and exists(alias):
+                name = alias
         return Intent("open", text=name)
 
     m = _SCROLL.match(low)
