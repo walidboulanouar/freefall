@@ -162,12 +162,13 @@ class TaskStore:
         memory, so this process's planner still reads it whole. A store in
         memory keeps it as written."""
         stored = scrub_typed(text) if self.on_disk else text
-        cur = self.db.execute(
-            "INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, stored, time.time())
-        )
+        with self.db:
+            cur = self.db.execute(
+                "INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, stored, time.time())
+            )
+        # Keep the raw note only after commit succeeds: a rollback frees lastrowid for the next write.
         if stored != text:
             self._raw_notes[cur.lastrowid] = text
-        self.db.commit()
 
     def notes(self, task_id: int | None = None, limit: int = 10) -> list[str]:
         if task_id is None:
