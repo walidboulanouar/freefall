@@ -469,7 +469,7 @@ enum AppWindows {
         case "history":
             view = AnyView(HistoryView(state: state))
             title = "History"
-            style.insert(.fullSizeContentView)
+            style.formUnion([.fullSizeContentView, .resizable])
         case "disclosure":
             view = AnyView(DisclosureView(state: state, done: onboardingDone))
             title = "What Freefall sends"
@@ -488,6 +488,10 @@ enum AppWindows {
             // Quiet chrome like the mock: no visible title, content runs under the bar.
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
+        }
+        if name == "history" {
+            w.contentMinSize = HistoryView.minimumSize
+            w.setContentSize(HistoryView.defaultSize)
         }
         return w
     }
