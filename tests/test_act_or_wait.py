@@ -420,6 +420,28 @@ def test_a_wait_line_may_end_early_only_before_element_lines_and_lines_that_post
         assert not settle.may_end_early(lines("el_press", verb)), verb
 
 
+def test_trailing_wait_lines_never_end_early():
+    assert not settle.may_end_early(lines("wait"))
+    assert not settle.may_end_early(lines("wait", "wait"))
+    assert settle.may_end_early(lines("wait", "el_press"))
+    assert settle.may_end_early(lines("wait", "done"))
+
+
+def test_consecutive_trailing_waits_run_in_full_before_the_next_turn():
+    brain, _, _, _ = make(["wait 1500\nwait 100\n", 'done "waited"\n'], app_response_timeout_s=0.1)
+    sent = []
+    execute = brain.executor.execute
+
+    async def spy(cmd, frame):
+        sent.append(cmd.raw)
+        return await execute(cmd, frame)
+
+    brain.executor.execute = spy
+    result, took = run_with_changes(brain, 2)
+    assert result.status == "done" and took >= 1.5
+    assert "wait 1500" in sent and "wait 0" not in sent
+
+
 def test_wait_reason_maps_the_three_questions_at_the_threshold():
     from freefall.decide.base import Answer
 
