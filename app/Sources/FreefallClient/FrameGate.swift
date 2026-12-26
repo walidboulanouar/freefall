@@ -112,7 +112,12 @@ public struct FrameGate {
         let cw = Double(width) / Double(Self.cols), rh = Double(height) / Double(Self.rows)
         func rect(_ c0: Int, _ c1: Int, _ r0: Int, _ r1: Int) -> [Int] {
             let x = Int(Double(c0) * cw), y = Int(Double(r0) * rh)
-            return [x, y, Int(Double(c1 + 1) * cw) - x, Int(Double(r1 + 1) * rh) - y]
+            // A rounded-down exclusive edge can land on the last pixel sampled by grid().
+            let sampleX = min(width - 1, (c1 * width + width / 2) / Self.cols)
+            let sampleY = min(height - 1, (r1 * height + height / 2) / Self.rows)
+            let right = max(Int(Double(c1 + 1) * cw), sampleX + 1)
+            let bottom = max(Int(Double(r1 + 1) * rh), sampleY + 1)
+            return [x, y, right - x, bottom - y]
         }
         changedRects = runs.count > Self.maxRects ? nil : runs.map { rect($0.c0, $0.c1, $0.r0, $0.r1) }
         return rect(minC, maxC, minR, maxR)
