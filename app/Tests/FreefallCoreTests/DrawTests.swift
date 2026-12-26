@@ -103,6 +103,62 @@ import Testing
         #expect(rejected("pen 1 1 " + String(repeating: "1 0 ", count: 65))?.contains("1-64 moves") == true)
     }
 
+    @Test func boxHighlightEllipseEraseRejectWrongArityAndKeepEraseByID() throws {
+        // Confirms duplicating `where n == 4` across all four shapes in Draw.swift preserves
+        // exact validation behavior for wrong arity, valid rectangles, and `erase @id`.
+        for shape: DrawShape in [.box, .highlight, .ellipse, .erase] {
+            var tooFew = DrawSpec(shape: shape)
+            #expect(throws: DrawParser.Failure.self) {
+                try DrawParser.geometry(&tooFew, [1, 2], width: 128, height: 96) { _, _ in true }
+            }
+            var tooMany = DrawSpec(shape: shape)
+            #expect(throws: DrawParser.Failure.self) {
+                try DrawParser.geometry(&tooMany, [1, 2, 3, 4, 5], width: 128, height: 96) { _, _ in true }
+            }
+            var valid = DrawSpec(shape: shape)
+            try DrawParser.geometry(&valid, [1, 2, 10, 20], width: 128, height: 96) { _, _ in true }
+            #expect(valid.nums == [1, 2, 10, 20])
+        }
+        var eraseID = DrawSpec(shape: .erase, id: "s")
+        try DrawParser.geometry(&eraseID, [], width: 128, height: 96) { _, _ in true }
+        #expect(eraseID.nums.isEmpty)
+    }
+
+    #if os(macOS)
+    @Test func freefallCoreAndFixtureAppTypecheckWithoutWarnings() throws {
+        // Fails on main (`Draw.swift:343` and `FixtureApp/main.swift:273`) under
+        // `-warnings-as-errors`; passes on this PR with zero diagnostics.
+        let appDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // FreefallCoreTests
+            .deletingLastPathComponent()  // Tests
+            .deletingLastPathComponent()  // app
+        #if arch(arm64)
+        let target = "arm64-apple-macosx14.0"
+        #else
+        let target = "x86_64-apple-macosx14.0"
+        #endif
+        for module in ["FreefallCore", "FixtureApp"] {
+            let dir = appDir.appendingPathComponent("Sources/\(module)")
+            let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "swift" }
+                .map(\.path)
+                .sorted()
+            #expect(!files.isEmpty, "no Swift sources found in \(module)")
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/swiftc")
+            p.arguments = ["-swift-version", "5", "-target", target, "-typecheck", "-warnings-as-errors"] + files
+            let errPipe = Pipe()
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = errPipe
+            try p.run()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            let stderr = String(data: errData, encoding: .utf8) ?? ""
+            #expect(p.terminationStatus == 0, "\(module) failed -warnings-as-errors:\n\(stderr)")
+        }
+    }
+    #endif
+
     @Test func drawLinesAreGuideSafeAndPlanNothing() throws {
         var held = HeldState()
         let m = Mapping(shotW: 128, shotH: 96, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 128, heightPt: 96, scale: 1))

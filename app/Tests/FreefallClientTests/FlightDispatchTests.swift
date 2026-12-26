@@ -274,4 +274,21 @@ import Testing
             #expect(s.executor.postedCount == 0, "\(name)")
         }
     }
+
+    @MainActor @Test func flyAndLandResumesAfterLanding() async {
+        let (_, overlay) = session()
+        let m = overlay.model
+        m.advance(pointer: .zero)
+        let target = CGPoint(x: 400, y: 300)
+        var landed = false
+        let task = Task { @MainActor in
+            await m.flyAndLand(to: target)
+            landed = true
+        }
+        await waitUntil { m.flight != nil || !m.landing.isEmpty }
+        land(m)
+        await task.value
+        #expect(landed)
+        #expect(m.flight == nil)
+    }
 }
