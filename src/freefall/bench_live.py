@@ -348,6 +348,7 @@ class Bench:
         tele = None
         guard = None
         watchdog = None
+        audio = None
         try:
             guard = await assert_private(s)
             watchdog = asyncio.create_task(guard_watchdog(s, guard))
@@ -406,8 +407,6 @@ class Bench:
                 (self.out_dir / f"trace-{tag}-{i}.json").write_text(
                     json.dumps(scrub_obj(agent.trace), indent=1, default=lambda o: scrub(str(o))), encoding="utf-8"
                 )
-                audio.cancel()
-                await asyncio.gather(audio, return_exceptions=True)
             else:
                 if s.job:
                     await asyncio.wait({s.job}, timeout=1)
@@ -444,6 +443,9 @@ class Bench:
             r.guard_tripped = str(exc)
             r.notes.append(f"GuardTripped: {exc}")
         finally:
+            if audio is not None and mode == "live":
+                audio.cancel()
+                await asyncio.gather(audio, return_exceptions=True)
             if watchdog is not None:
                 watchdog.cancel()
                 await asyncio.gather(watchdog, return_exceptions=True)
