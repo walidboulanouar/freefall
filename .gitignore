@@ -19,3 +19,5 @@ build/
 dist/
 .pytest_cache/
 *.sqlite
+
+.commandcode/

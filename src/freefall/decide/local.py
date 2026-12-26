@@ -387,8 +387,100 @@ def without_negations(text: str) -> str:
     return _NEGATED.sub(" ", normalize(text))
 
 
+# Clause boundaries for English voice transcripts. A request is only counted
+# when it starts a clause (possibly after the agent's name or a request cue),
+# so an action word embedded in ordinary speech ("the shop is open today")
+# does not count. Conjunctions that open a new clause are boundaries too.
+_ENGLISH_CLAUSE_BOUNDARIES = re.compile(
+    r"[.!?;,\n]+|\b(?:and|but|or|because|when|if|while|although|though|unless|until|after|before)\b",
+    re.I,
+)
+
+# Action verbs that can start a request. Multi-word phrases are listed before
+# their first word so the longer form wins. Kept close to the original
+# IMPERATIVE list, plus the common phrases the original missed.
+_ENGLISH_ACTION_VERBS = re.compile(
+    r"^(?:open|search|click|go to|find|show|type|scroll|close|play|send|write|move|start|stop|"
+    r"bring(?:\s+(?:up|down))?|pull(?:\s+(?:up|down))?|bookmark|read|make|zoom(?:\s+(?:in|out))?|"
+    r"help|create|delete|save|copy|paste|select|highlight|run|launch|switch|navigate|refresh|reload|"
+    r"undo|redo|clear|sort|filter|add|remove|set|turn|enable|disable|toggle|check|list|view|display|"
+    r"hide|expand|collapse|maximize|minimize|resize)\b",
+    re.I,
+)
+
+_ENGLISH_NEGATION = re.compile(r"^(?:don'?t|doesn'?t|didn'?t|never|no|not)\b", re.I)
+
+
+def _english_clause_is_request(clause: str) -> bool:
+    """Whether one English clause is a request addressed to Freefall."""
+    c = clause.strip()
+    if not c:
+        return False
+    # A leading capitalized addressee other than Freefall means the request is
+    # directed at another person ("James, can you proofread...").
+    m = re.match(r"^([A-Z][a-zA-Z]+)\s*,\s*(?:please|can you|could you|help me|let'?s|hey)\b", c, re.I)
+    if m and m.group(1).casefold() != "freefall":
+        return False
+    agent_directed = bool(re.match(r"^(?:hey\s+)?freefall\b", clause.strip(), re.I))
+    # Drop a leading agent name so "Freefall, can you..." is handled like a cue.
+    c = re.sub(r"^(?:hey\s+)?freefall\s*[:,]?\s*", "", c, count=1, flags=re.I)
+    # A negated clause is not a request ("please don't open...").
+    if _ENGLISH_NEGATION.match(c):
+        return False
+    # Addressed directly to Freefall: any following content is a request.
+    if agent_directed:
+        return bool(c.strip())
+    # Request cue followed by content ("can you open the browser?").
+    cue_m = re.match(r"^(please|can you|could you|help me|let'?s|hey)\b\s*(.*)$", c, re.I)
+    if cue_m:
+        rest = cue_m.group(2).strip()
+        if _ENGLISH_NEGATION.match(rest):
+            return False
+        # A cue alone ("please") is too weak; require following content.
+        return bool(rest)
+    # Action verb at the start of the clause.
+    if _ENGLISH_ACTION_VERBS.match(c):
+        toks = c.split()
+        if len(toks) >= 2 and toks[1].lower() in ("not", "never"):
+            return False
+        return True
+    return False
+
+
+# Words that can legitimately start a sentence but are not a person's name, so a
+# comma after them does not mean "addressed to someone else".
+_ENGLISH_NON_NAME_STARTERS = {
+    "hello", "hi", "hey", "please", "can", "could", "freefall", "open", "i", "the",
+    "a", "an", "my", "your", "this", "that", "it", "we", "you", "let", "help",
+    "however", "also", "but", "and", "so", "then", "now", "well", "oh", "yes", "no",
+    "wait", "actually", "just", "only", "maybe", "perhaps", "surely", "certainly",
+    "obviously", "clearly", "apparently", "basically", "essentially", "literally",
+    "really", "very", "quite", "rather", "too", "still", "yet", "already", "always",
+    "never", "sometimes", "often", "usually", "generally", "typically", "normally",
+    "naturally", "anyway", "anyhow", "meanwhile", "therefore", "thus",
+    "hence", "besides", "moreover", "furthermore", "nevertheless", "nonetheless",
+    "instead", "otherwise", "afterwards", "finally", "first", "second", "last",
+    "next", "today", "tomorrow", "yesterday", "here", "there",
+}
+
+
+def _english_imperative(text: str) -> bool:
+    t = (text or "").strip()
+    # A leading capitalized addressee other than Freefall means the request is
+    # directed at another person ("James, can you proofread...").
+    m = re.match(r"^([A-Z][a-zA-Z]+)\s*,", t)
+    if m and m.group(1).casefold() not in _ENGLISH_NON_NAME_STARTERS and m.group(1).casefold() != "freefall":
+        return False
+    # Keep "Freefall, ..." intact so the agent name stays attached to its clause.
+    t = re.sub(r"^((?:hey\s+)?freefall)\s*,", r"\1", t, count=1, flags=re.I)
+    for clause in _ENGLISH_CLAUSE_BOUNDARIES.split(t):
+        if _english_clause_is_request(clause):
+            return True
+    return False
+
+
 def imperative(text: str) -> bool:
-    return bool(IMPERATIVE.search(text) or IMPERATIVE_I18N.search(text) or IMPERATIVE_I18N_PLAIN.search(text))
+    return bool(_english_imperative(text) or IMPERATIVE_I18N.search(text) or IMPERATIVE_I18N_PLAIN.search(text))
 
 
 def risk_level(text: str, levels: int = 5) -> float:
