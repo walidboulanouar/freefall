@@ -83,6 +83,8 @@ class TaskStore:
         new_id = self.next_id() if self.next_id else None  # None: AUTOINCREMENT
         status = "queued"
         with self.db:  # one transaction: both changes, or neither
+            # Serialize the lookup too, before the first write starts an implicit transaction.
+            self.db.execute("BEGIN IMMEDIATE")
             if activate or self.active() is None:
                 self._deactivate()
                 status = "active"
