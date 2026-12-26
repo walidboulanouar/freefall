@@ -371,6 +371,11 @@ async def serve(host, port, cfg, on_listening=None, allow_remote=False):
     path = socket_path(port)
     # close_timeout: an app that stops reading never answers the close frame;
     # waiting 10 s (the default) for it ran the shutdown into its hard stop.
+    # On loopback, disable WebSocket keepalive pings: macOS App Nap can pause a
+    # menu-bar app's timers and pongs while idle, causing false disconnects, and
+    # loopback TCP resets immediately if the app actually exits. Keep pings on
+    # --allow-remote hosts to detect dead network peers.
+    ws_keepalive = {"ping_interval": None, "ping_timeout": None} if _is_loopback(host) else {}
     async with listen(
         hub.websocket,
         host,
@@ -379,6 +384,7 @@ async def serve(host, port, cfg, on_listening=None, allow_remote=False):
         origins=[None],
         logger=ws_logger(),
         close_timeout=CLOSE_HANDSHAKE_S,
+        **ws_keepalive,
     ):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)

@@ -895,3 +895,111 @@ def test_live_without_a_key_keeps_the_socket_and_says_which_key(monkeypatch):
         "Live needs a Gemini API key: add one in Settings > Models (GEMINI_API_KEY), then turn Live on again"
     )
     assert on["on"] is True
+
+
+def test_serve_disables_keepalive_pings_on_loopback(monkeypatch):
+    """Loopback sessions must survive a paused client (e.g. macOS App Nap) without ping timeouts."""
+    from pathlib import Path
+
+    from websockets.asyncio.client import connect
+
+    from freefall import server
+
+    monkeypatch.delenv("FREEFALL_OWNER_TOKEN", raising=False)
+    real_listen = server.listen
+    bound_port: list[int] = []
+    seen_kwargs: list[dict] = []
+
+    @asynccontextmanager
+    async def fast_ping_listen(*args, **kwargs):
+        seen_kwargs.append(dict(kwargs))
+        # Simulate default websockets keepalive pings with short timers so the test runs offline quickly.
+        kwargs.setdefault("ping_interval", 0.05)
+        kwargs.setdefault("ping_timeout", 0.05)
+        async with real_listen(*args, **kwargs) as srv:
+            bound_port.append(srv.sockets[0].getsockname()[1])
+            yield srv
+
+    async def run(directory):
+        monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "t.sock")
+        monkeypatch.setattr(server, "listen", fast_ping_listen)
+        ready = asyncio.Event()
+        task = asyncio.create_task(
+            server.serve(
+                "127.0.0.1",
+                0,
+                Config(provider="fake", decider="fake", stt="fake:search"),
+                on_listening=ready.set,
+            )
+        )
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=5)
+            async with connect(
+                f"ws://127.0.0.1:{bound_port[0]}/v1/session",
+                ping_interval=None,
+                ping_timeout=None,
+            ) as ws:
+                await send(ws, "session.create", mode="dry-run", modes=["dry-run"])
+                await until(ws, "session.created", brain="freefall/0.2")
+                await until(ws, "computer.label.updated", label="Listening")
+                await ws.send(frame())
+                await send(ws, "media.frame.meta", seq=17, display=7)
+                # Pause reading on the client transport to emulate App Nap stalling pong frames.
+                ws.transport.pause_reading()
+                try:
+                    await asyncio.sleep(0.25)
+                finally:
+                    ws.transport.resume_reading()
+                await ws.send(frame(18))
+                await send(ws, "media.frame.meta", seq=18, display=7)
+                await send(ws, "input.text.append", text="after pause")
+                cmds = await until(ws, "computer.commands")
+                assert ws.close_code is None
+                return cmds
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    with socket_dir() as directory:
+        cmds = asyncio.run(run(directory))
+    assert seen_kwargs[0].get("ping_interval") is None
+    assert seen_kwargs[0].get("ping_timeout") is None
+    assert len(cmds["cmds"]) >= 1
+
+
+def test_serve_keeps_keepalive_pings_for_remote_hosts(monkeypatch):
+    """Remote hosts (--allow-remote) keep websockets' default keepalive pings for dead peers."""
+    from pathlib import Path
+
+    from freefall import server
+
+    seen_kwargs: list[dict] = []
+
+    @asynccontextmanager
+    async def stub_listen(*args, **kwargs):
+        seen_kwargs.append(dict(kwargs))
+        yield object()
+
+    @asynccontextmanager
+    async def noop_control(*args, **kwargs):
+        yield
+
+    async def noop_start_unix(*args, **kwargs):
+        return noop_control()
+
+    async def run(directory):
+        monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "t.sock")
+        monkeypatch.setattr(server, "listen", stub_listen)
+        monkeypatch.setattr(server.asyncio, "start_unix_server", noop_start_unix)
+        ready = asyncio.Event()
+        task = asyncio.create_task(server.serve("0.0.0.0", 0, Config(), on_listening=ready.set, allow_remote=True))
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=5)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    with socket_dir() as directory:
+        asyncio.run(run(directory))
+    assert "ping_interval" not in seen_kwargs[0]
+    assert "ping_timeout" not in seen_kwargs[0]
