@@ -100,6 +100,10 @@ class Hub:
         self.task_ids = functools.partial(next, itertools.count(_task_id_start()))
         self._nonces = set()  # owner nonces already used: a proof is good once
         self._control_tasks: set[asyncio.Task] = set()  # control requests in flight
+        self._ever_connected = False
+        self._rejected_creates = 0
+        self._disconnects = 0
+        self._last_disconnect_reason = ""
 
     @property
     def owner_only(self) -> bool:
@@ -142,12 +146,16 @@ class Hub:
             if proof is None and self.owner_only:
                 # The app's brain: another local process or user gets no
                 # session, so no planning on the user's keys and no notes.
+                self._rejected_creates += 1
+                self._last_disconnect_reason = "owner_rejected"
                 await ws.close(1008, "this brain serves only the app that started it")
                 return
             s.owner = proof is not None
             s.owner_proof = proof
             await s.create(first["data"])
             self.sessions.add(s)
+            self._ever_connected = True
+            self._last_disconnect_reason = ""
             async for msg in ws:
                 try:
                     await s.receive(msg)
@@ -176,11 +184,19 @@ class Hub:
                         message="Invalid event or busy session",
                     )
         except (ValueError, TypeError, KeyError, IndexError, RecursionError, TimeoutError):
+            if s not in self.sessions:
+                self._rejected_creates += 1
+                self._last_disconnect_reason = "invalid_session_create"
             await ws.close(1008, "invalid session.create or missing consent")
         except ConnectionClosed:
             pass
         finally:
+            was_connected = s in self.sessions
             self.sessions.discard(s)
+            if was_connected:
+                self._disconnects += 1
+                code = getattr(ws, "close_code", None)
+                self._last_disconnect_reason = f"closed:{code}" if code else "closed"
             await s.close()
 
     async def control(self, reader, writer, *, token=None):
@@ -196,7 +212,20 @@ class Hub:
                     presented = req.pop("token", None) if isinstance(req, dict) else None
                     if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
                         raise ValueError("unauthorized")
-                if not self.sessions:
+                if isinstance(req, dict) and req.get("op") == "diagnostics":
+                    result = {
+                        "value": {
+                            "sessions": len(self.sessions),
+                            "owner_only": self.owner_only,
+                            "ever_connected": self._ever_connected,
+                            "rejected_creates": self._rejected_creates,
+                            "disconnects": self._disconnects,
+                            "offline_reason": (
+                                "" if self.sessions else (self._last_disconnect_reason or "awaiting_connection")
+                            ),
+                        }
+                    }
+                elif not self.sessions:
                     result = {"offline": True}
                 elif len(self.sessions) > 1:
                     raise ValueError("connect only one app for MCP control")
