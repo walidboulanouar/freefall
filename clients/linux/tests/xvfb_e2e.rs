@@ -235,6 +235,7 @@ fn xvfb_end_to_end() {
             private: Some("freefall-fixture".into()),
             fake: false,
             seconds: 20,
+            drive_consent: false,
             yes: false,
             show_password_managers: false,
         };
