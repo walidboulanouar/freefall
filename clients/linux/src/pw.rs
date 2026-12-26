@@ -826,6 +826,9 @@ fn remote_nodes(
 }
 
 #[cfg(test)]
+mod udmabuf;
+
+#[cfg(test)]
 mod tests {
     use std::io::Write;
     use std::os::fd::AsFd;
