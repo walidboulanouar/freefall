@@ -271,6 +271,28 @@ def installed(spec: str) -> bool:
     return True
 
 
+class _DownloadClient:
+    """Share one client across all files and retries, opening it only on the first request."""
+
+    def __init__(self) -> None:
+        self.client: httpx.Client | None = None
+
+    def stream(self, method: str, url: str):
+        if self.client is None:
+            # The installer imports httpx locally on builds with lazy audio imports.
+            import httpx
+
+            try:
+                self.client = httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+            except (OSError, ValueError, ImportError, httpx.InvalidURL) as exc:
+                raise LocalSpeechError("Cannot start the download. Check your proxy and certificate settings.") from exc
+        return self.client.stream(method, url)
+
+    def close(self) -> None:
+        if self.client is not None:
+            self.client.close()
+
+
 def install(
     spec: str,
     progress: Callable[[float], None] = lambda _: None,
@@ -290,8 +312,10 @@ def install(
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
     total = sum(size for _, size, _ in model.files.values())
     done = 0
-    client = http or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+    client = http if http is not None else _DownloadClient()
     try:
+        if copies is not None:
+            copies = tuple(copies)  # Reuse a one-shot iterator for each file.
         for name, (remote, size, sha) in model.files.items():
             target = folder / name
 
