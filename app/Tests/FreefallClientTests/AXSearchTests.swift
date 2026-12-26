@@ -72,4 +72,73 @@ import Testing
         #expect(AXSearch.isSecure(role: "AXSecureTextField", subrole: ""))
         #expect(!AXSearch.isSecure(role: "AXTextField", subrole: ""))
     }
+
+    /// Answers `NodeRead` from a dictionary and records each round trip.
+    private func read(_ node: [String: Any], listed: Bool = true) -> (AXSearch.NodeRead, [[String]]) {
+        var trips: [[String]] = []
+        let r = AXSearch.NodeRead(listed: { role, _ in listed && AXSearch.roles.contains(role) }) { names in
+            trips.append(names)
+            return names.map { node[$0].map { $0 as CFTypeRef } }
+        }
+        return (r, trips)
+    }
+
+    private func node(_ role: String, _ more: [String: Any] = [:]) -> [String: Any] {
+        var p = CGPoint(x: 10, y: 20), s = CGSize(width: 200, height: 30)
+        return [kAXRoleAttribute: role, kAXPositionAttribute: AXValueCreate(.cgPoint, &p)!, kAXSizeAttribute: AXValueCreate(.cgSize, &s)!]
+            .merging(more) { _, b in b }
+    }
+
+    private func failure(_ e: AXError) -> AXValue {
+        var e = e
+        return AXValueCreate(.axError, &e)!
+    }
+
+    private let firstTrip = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute]
+
+    /// Also a text field whose subrole could not be read: it may be one.
+    @Test func theWalkNeverAsksAPasswordFieldForText() {
+        let typed: [String: Any] = [kAXTitleAttribute: "Password", kAXValueAttribute: "hunter2"]
+        for n in [node("AXTextField", [kAXSubroleAttribute: "AXSecureTextField"]), node("AXSecureTextField"),
+                  node("AXTextField", [kAXSubroleAttribute: failure(.cannotComplete)])] {
+            let (r, trips) = read(n.merging(typed) { a, _ in a })
+            #expect(trips == [firstTrip] && r.secure)
+            #expect(r.frame == CGRect(x: 10, y: 20, width: 200, height: 30))
+            #expect(r.title.isEmpty && r.value.isEmpty)
+        }
+        for e in [AXError.noValue, .attributeUnsupported] {  // a plain field has no subrole
+            let (r, _) = read(node("AXTextField", [kAXSubroleAttribute: failure(e), kAXValueAttribute: "Ada"]))
+            #expect(!r.secure && r.value == "Ada")
+        }
+    }
+
+    @Test func anElementIsReadInTwoRoundTrips() {
+        let child = AXUIElementCreateApplication(getpid())
+        let (r, trips) = read(node("AXCheckBox", [
+            kAXTitleAttribute: "Wi-Fi", kAXDescriptionAttribute: "Network", kAXIdentifierAttribute: "wifi", "AXPlaceholderValue": "none",
+            kAXHelpAttribute: "Turns Wi-Fi on", kAXValueAttribute: 1, kAXEnabledAttribute: false, kAXChildrenAttribute: [child],
+        ]))
+        #expect(trips.count == 2)
+        #expect([r.title, r.label, r.id, r.placeholder, r.help, r.value] == ["Wi-Fi", "Network", "wifi", "none", "Turns Wi-Fi on", "1"])
+        #expect(!r.enabled && r.children.count == 1 && CFEqual(r.children[0].element, child))
+    }
+
+    @Test func anElementThatIsNotListedIsNotAskedForAValue() {
+        for (n, listed) in [(node("AXGroup", [kAXValueAttribute: "text"]), true), (node("AXTextArea", [kAXValueAttribute: "text"]), false)] {
+            let (r, trips) = read(n, listed: listed)
+            #expect(trips.count == 2 && !trips.joined().contains(kAXValueAttribute) && r.value.isEmpty)
+        }
+    }
+
+    @Test func anAttributeThatFailedReadsAsNothing() {
+        let bad = failure(.cannotComplete)
+        let (r, _) = read([kAXRoleAttribute: "AXButton", kAXPositionAttribute: bad, kAXSizeAttribute: bad, kAXTitleAttribute: bad,
+                           kAXChildrenAttribute: bad])
+        #expect(r.frame == nil && r.title.isEmpty && r.children.isEmpty && r.enabled)
+    }
+
+    /// A process that is gone is asked once, never once per attribute.
+    @Test func aDeadProcessReadsAsNothing() {
+        #expect(AXNode.application(pid: 999_999).attrs(firstTrip).allSatisfy { $0 == nil })
+    }
 }
