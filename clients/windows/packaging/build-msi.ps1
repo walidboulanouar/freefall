@@ -59,15 +59,25 @@ $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".c
 $PreviousRustFlags = $env:RUSTFLAGS
 try {
   $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --bin freefall-tray
+  # Cargo may put the release in a short CARGO_TARGET_DIR or a target-specific
+  # subfolder. Only stage the executables this build reported.
+  $Built = @(
+    cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --bin freefall-tray --message-format=json-render-diagnostics |
+      ForEach-Object { $_ | ConvertFrom-Json } |
+      Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -in @("freefall-windows", "freefall-tray") -and $_.executable } |
+      Select-Object -ExpandProperty executable
+  )
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
-foreach ($Exe in @("freefall-windows.exe", "freefall-tray.exe")) {
-  Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\$Exe") -Destination (Join-Path $Stage "bin")
-  & $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\$Exe")
-  if ($LASTEXITCODE -ne 0) { throw "$Exe needs a Visual C++ runtime DLL (see above)" }
+$Names = @($Built | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object)
+if (($Names -join " ") -ne "freefall-tray.exe freefall-windows.exe") { throw "cargo did not report exactly freefall-windows and freefall-tray, but: $($Names -join ' ')" }
+foreach ($Exe in $Built) {
+  Copy-Item -LiteralPath $Exe -Destination (Join-Path $Stage "bin")
+  $Name = Split-Path -Leaf $Exe
+  & $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\$Name")
+  if ($LASTEXITCODE -ne 0) { throw "$Name needs a Visual C++ runtime DLL (see above)" }
 }
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
@@ -188,6 +198,13 @@ if ($LASTEXITCODE -ne 0) { throw "pip could not install the locked wheels" }
 if ($LASTEXITCODE -ne 0) { throw "pip installed something that is not an exact pin" }
 & $Pip @Common --target $SitePackages --no-build-isolation --no-index $Root
 if ($LASTEXITCODE -ne 0) { throw "pip install of the brain failed" }
+# bin\freefall.exe, the freefall command on PATH (public #2555): the console-
+# script launcher this venv's pip writes for freefall.cli, pointed at the
+# bundled Python relative to itself (make_launcher.py). It hands the command
+# line on as typed, so cmd.exe never parses the arguments a second time: a
+# .cmd with %* ran whatever followed an unquoted & | < > or ^.
+& $Pip -I (Join-Path $Here "make_launcher.py") (Join-Path $Stage "bin")
+if ($LASTEXITCODE -ne 0) { throw "could not write bin\freefall.exe" }
 Remove-Item -LiteralPath $BuildVenv -Recurse -Force
 # Strip this machine's paths, as the macOS DMG build does:
 # - direct_url.json records the checkout this was installed from (file:///...);
@@ -243,10 +260,13 @@ if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
 # transcribes here with whisper:small and friends, no hosted speech key.
 & $Python -I -B -c "import onnxruntime, onnx_asr, numpy; print('local speech ok')"
 if ($LASTEXITCODE -ne 0) { throw "the staged brain cannot import its on-device speech packages" }
+# The freefall command runs the bundled brain from the stage, as it will from Program Files.
+$Usage = & (Join-Path $Stage "bin\freefall.exe") --help | Out-String
+if ($LASTEXITCODE -ne 0 -or -not $Usage.Contains("usage")) { throw "bin\freefall.exe --help failed: $Usage" }
 # The launchers: freefall.cmd (the Start menu entry) starts the brain through
 # freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
-# new program ships. Written with CRLF line ends: cmd can miss a `goto` label
+# new program ships (bin\freefall.exe above is pip's own launcher). Written with CRLF line ends: cmd can miss a `goto` label
 # in a file with LF only, whatever the checkout's line ends are.
 function Test-Ascii([string] $Text) { -not @($Text.ToCharArray() | Where-Object { [int] $_ -gt 127 }) }
 foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd")) {

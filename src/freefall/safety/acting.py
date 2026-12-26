@@ -32,11 +32,15 @@ except ImportError:  # macOS and Linux: fcntl.flock above
     msvcrt = None
 
 FILE_NAME = "acting.lock"
-# Seconds a Windows run waits for a just-killed holder's lock to be let go.
-WINDOWS_RELEASE_GRACE = 0.5
 MESSAGE = (
     "Another Freefall agent is acting on this computer. Stop it first (Esc twice, or Stop in the app), then try again."
 )
+# Windows lets go of a dead process's byte-range locks a fraction of a
+# millisecond after it exits (its handle table is closed asynchronously), so a
+# lock taken right after a crash or Stop can still clash. POSIX flock lets go
+# before waitpid returns.
+WINDOWS_RETRY_S = 0.2
+WINDOWS_RETRY_STEP_S = 0.01
 
 
 class AgentActing(ValueError):
@@ -72,10 +76,7 @@ def _try_lock(fd: int) -> bool:
             return False
         return True
     if msvcrt is not None:
-        # Windows lets go of a dead process's byte-range locks a moment after
-        # it exits, not at once (LockFileEx docs), so a run started right
-        # after one was killed tries again briefly before it refuses.
-        deadline = time.monotonic() + WINDOWS_RELEASE_GRACE
+        deadline = time.monotonic() + WINDOWS_RETRY_S
         while True:
             os.lseek(fd, 0, os.SEEK_SET)
             try:
@@ -83,7 +84,7 @@ def _try_lock(fd: int) -> bool:
             except OSError:
                 if time.monotonic() >= deadline:
                     return False
-                time.sleep(0.02)
+                time.sleep(WINDOWS_RETRY_STEP_S)
                 continue
             return True
     return True  # no lock call on this system

@@ -55,10 +55,24 @@ impl Drop for Server {
 }
 
 fn fake_brain(python: &str) -> Server {
+    start_brain(python, None)
+}
+
+/// The same with the fixture model that replays `script` (a file in the repo)
+/// in place of Demo, which never sends input.
+fn start_brain(python: &str, script: Option<&str>) -> Server {
     let data = root().join(".scratch/app-fake-brain");
     std::fs::create_dir_all(&data).unwrap();
-    let mut child = Command::new(python)
+    let mut command = Command::new(python);
+    command
         .arg(root().join("clients/scripts/fake_brain.py"))
+        .env_remove("FREEFALL_FAKE_SCRIPT_FILE");
+    if let Some(script) = script {
+        command
+            .args(["--provider", "fake:scripted"])
+            .env("FREEFALL_FAKE_SCRIPT_FILE", root().join(script));
+    }
+    let mut child = command
         .arg("--data-dir")
         .arg(&data)
         .current_dir(root())
@@ -358,10 +372,12 @@ fn stop_while_the_pill_is_open_denies_it_and_clears_the_overlay() {
 #[test]
 fn a_private_task_binds_the_picked_app() {
     let Some(py) = python() else { return };
-    let brain = fake_brain(&py);
+    let brain = start_brain(&py, Some("clients/core/tests/private_background.txt"));
     let (b, _) = overlay_bridge(&brain.url);
     assert_eq!(b.list_apps().unwrap()[0].name, "FixtureApp");
-    let id = b.ask("show me a dry run", "background", Some("FixtureApp")).unwrap();
+    let id = b
+        .ask("fill the message field", "background", Some("FixtureApp"))
+        .unwrap();
     // The real brain asks before typing into an element it cannot identify:
     // the pill opens, and "Now" approves.
     wait_for("the confirm pill", || b.overlay().confirm.is_some());
@@ -370,6 +386,20 @@ fn a_private_task_binds_the_picked_app() {
     let t = finished(&b, id);
     assert_eq!(t.app.as_deref(), Some("FixtureApp"));
     assert_eq!(t.state, TaskState::Done, "{t:?}");
+}
+
+/// Demo is a dry run also with one app shared (public #3124): the task ends
+/// with the brain's words, and nothing asks.
+#[test]
+fn demo_never_acts_in_a_picked_app() {
+    let Some(py) = python() else { return };
+    let brain = fake_brain(&py);
+    let (b, _) = overlay_bridge(&brain.url);
+    let id = b.ask("show me a dry run", "background", Some("FixtureApp")).unwrap();
+    let t = finished(&b, id);
+    assert_eq!(t.state, TaskState::Failed, "{t:?}");
+    assert!(t.error.as_deref().is_some_and(|e| e.contains("dry-run only")), "{t:?}");
+    assert!(b.overlay().confirm.is_none());
 }
 
 fn loud(secs: f64) -> Vec<i16> {
