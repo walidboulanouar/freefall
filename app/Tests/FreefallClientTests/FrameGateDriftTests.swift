@@ -147,6 +147,44 @@ struct FrameGateDriftTests {
         #expect(gate.feed(grid, width: 1280, height: 800) == nil)
     }
 
+    @Test(arguments: [
+        (100, 128, [(1, 0)]),
+        (320, 180, [(3, 5)]),
+        (1, 1, [(0, 0)]),
+        (320, 180, [(319, 179)]),
+        (100, 128, [(1, 0), (98, 126)]),
+    ])
+    func smallCropRectsContainChangedPixels(width: Int, height: Int, points: [(Int, Int)]) throws {
+        // Go through the sampler: small crops can have several cells per pixel.
+        let stride = width * 4 + 16
+        func grid(_ pixels: [(Int, Int)]) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: height * stride)
+            for (x, y) in pixels { bytes[y * stride + 4 * x + 1] = 255 }
+            return bytes.withUnsafeBytes {
+                FrameGate.grid(bytes: $0.baseAddress!, width: width, height: height, bytesPerRow: stride)
+            }
+        }
+        func contains(_ rect: [Int], _ p: (Int, Int)) -> Bool {
+            rect.count == 4 && rect[0] >= 0 && rect[1] >= 0
+                && rect[0] <= p.0 && p.0 < rect[0] + rect[2] && rect[0] + rect[2] <= width
+                && rect[1] <= p.1 && p.1 < rect[1] + rect[3] && rect[1] + rect[3] <= height
+        }
+
+        var gate = FrameGate()
+        _ = gate.feed(grid([]), width: width, height: height)
+        let changed = grid(points)
+        let change = gate.feed(changed, width: width, height: height)
+        let box = try #require(change)
+        let runs = try #require(gate.changedRects)
+        #expect(runs.count == points.count)
+        for p in points {
+            #expect(contains(box, p), "Missing pixel \(p) in \(box)")
+            #expect(runs.contains { contains($0, p) }, "Missing pixel \(p) in \(runs)")
+        }
+        #expect(gate.feed(changed, width: width, height: height) == nil)
+        #expect(gate.changedRects == [])
+    }
+
     @Test func reportsSeparateChangesSeparately() {
         var gate = FrameGate(threshold: 6)
         var grid = [UInt8](repeating: 80, count: FrameGate.cols * FrameGate.rows)
