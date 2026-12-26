@@ -186,6 +186,12 @@ class FrameRing:
                 return False
             if client_t is None or "captured" in f.meta or f.meta.get("meta_received"):
                 return True
+            if self._saw_meta:
+                # This client sends `media.frame.meta` separately after the
+                # JPEG: wait for this frame's metadata (bounded by `timeout`)
+                # rather than accepting it on arrival time before `captured`
+                # lands (public #2082).
+                return False
             now = loop.time()
             end = seen.setdefault(id(f), now) + META_GRACE_S
             if now >= end:
