@@ -61,17 +61,13 @@ pub fn disclosure(a: &Args) -> String {
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
-    let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(windows)]
-    if args.first().is_some_and(|s| s == "--desktop") {
-        return runner::exit_code(desktop(&args[1..]));
+    if std::env::args().nth(1).is_some_and(|s| s == "--desktop") {
+        return runner::exit_code(desktop(&std::env::args().skip(2).collect::<Vec<_>>()));
     }
-    let a = match runner::parse_args(&args) {
+    let a = match runner::cli_args() {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
+        Err(code) => return code,
     };
     let print = |line: String| println!("{line}");
     let result = if a.fake {
@@ -134,19 +130,24 @@ fn desktop(args: &[String]) -> Result<(), String> {
         Mode::DryRun => "Dry run will preview actions without posting input.",
     };
     let scope = a.private.as_deref().unwrap_or("the entire first display").to_string();
-    let ask = move |question: &str| {
+    let ask = move |question: &str, idle: &mut dyn FnMut()| {
         let recipients = question.split(" Press Enter").next().unwrap_or(question);
         let message =
             format!("{action}\n\nCapture scope: {scope}\n\n{recipients}\n\nPress Esc twice to stop. Allow this run?");
+        // Keep the brain connection alive while the user reviews the recipients.
         // SAFETY: Both strings live through the call. Only an explicit Yes allows capture.
-        let answer = unsafe {
+        let dialog = std::thread::spawn(move || unsafe {
             MessageBoxW(
                 None,
                 &HSTRING::from(message),
                 &HSTRING::from("Freefall | Allow this run?"),
                 MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
             )
-        };
+        });
+        while !dialog.is_finished() {
+            idle();
+        }
+        let answer = dialog.join().ok()?;
         Some(if answer == IDYES { "yes" } else { "no" }.to_string())
     };
     let hooks = RunHooks {
