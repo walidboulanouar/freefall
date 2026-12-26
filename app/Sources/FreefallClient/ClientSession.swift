@@ -140,11 +140,18 @@ public final class ClientSession {
     /// `close()` ran. Unlike `stopped`, which the user's Stop and Escape set
     /// too, it never clears.
     private(set) var closed = false
+    /// Seconds after approving a confirmation pill during which passive pointer
+    /// motion does not count as user takeover (so moving off the `Now` button
+    /// or lifting off the trackpad does not pause the approved action).
+    public static let confirmPointerGrace = 1.5
+    private var ignoreMouseMoveUntil: Double = -.infinity
     private var planning = false
     private var takeoverPending = false
     var acceptsTakeover: Bool {
-        config.interruptsOnInput && !takeoverPending && !stopped &&
-            (planning || busy || !executor.held.isEmpty)
+        guard config.interruptsOnInput, !takeoverPending, !stopped, !closed else { return false }
+        // A pending confirmation only mutes planning: physical input still
+        // takes over (and halts) while a command runs or input is held.
+        return busy || !executor.held.isEmpty || (planning && overlay?.model.confirm == nil)
     }
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
@@ -358,8 +365,8 @@ public final class ClientSession {
             let t = makeTap(clock)
             t.tolerance = config.takeoverTolerance
             t.agentBusy = { [weak self] in self?.acceptsTakeover ?? false }
-            t.onDecision = { [weak self] d, _ in
-                DispatchQueue.main.async { self?.userInput(d) }
+            t.onDecision = { [weak self] d, input in
+                DispatchQueue.main.async { self?.userInput(d, input: input) }
             }
             t.onEscape = { [weak self] in
                 DispatchQueue.main.async { self?.escapePressed() }
@@ -381,7 +388,7 @@ public final class ClientSession {
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
         overlay?.model.onConfirm = { [weak self] id, ok in
-            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
+            self?.confirmAnswered(id: id, approved: ok)
         }
         overlay?.drawing.store.onEvent = { [weak self] e in
             guard let self, !self.stopped else { return }
@@ -393,6 +400,7 @@ public final class ClientSession {
     public func close() {
         stopped = true
         closed = true
+        ignoreMouseMoveUntil = -.infinity
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
@@ -731,6 +739,7 @@ public final class ClientSession {
     }
 
     public func resumeInput() {
+        ignoreMouseMoveUntil = -.infinity
         stopped = false
         tap?.resetKillSwitch()
     }
@@ -1293,7 +1302,21 @@ public final class ClientSession {
         return min(asked, cap)
     }
 
+    func confirmAnswered(id: String, approved: Bool) {
+        if approved {
+            ignoreMouseMoveUntil = max(ignoreMouseMoveUntil, clock.now() + Self.confirmPointerGrace)
+            // The brain's `Working` label may still be on its way: the user
+            // just handed control back to the agent, so explicit input must
+            // be able to take over in this gap.
+            if !stopped, !closed { planning = true }
+        } else {
+            ignoreMouseMoveUntil = -.infinity
+        }
+        send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: approved))
+    }
+
     func confirm(_ r: ConfirmRequest) {
+        ignoreMouseMoveUntil = -.infinity
         if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
@@ -1829,7 +1852,11 @@ public final class ClientSession {
 
     // MARK: - Stop paths
 
-    func userInput(_ d: InputArbiter.Decision) {
+    func userInput(_ d: InputArbiter.Decision, input: ObservedInput? = nil) {
+        // Let the hand leave the Now button (and the trackpad) without pausing
+        // the action the confirmation just approved. Explicit input still stops,
+        // and held input must be released even during the grace window.
+        if d == .interrupt, executor.held.isEmpty, let input, input.kind == .mouseMove, input.time < ignoreMouseMoveUntil { return }
         switch d {
         case .ignore: return
         case .interrupt: halt(nack: .userInput)
@@ -1842,11 +1869,13 @@ public final class ClientSession {
 
     public func userStop() {
         stopped = true
+        ignoreMouseMoveUntil = -.infinity
         halt(nack: .escape)
     }
 
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
+        ignoreMouseMoveUntil = -.infinity
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop

@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import Foundation
 import Testing
@@ -264,6 +265,408 @@ import FreefallCore
         }
         for type in [NSEvent.EventType.keyUp, .leftMouseUp, .rightMouseDown, .otherMouseUp, .flagsChanged] {
             #expect(OverlayPanel.dropsInjected(type, key))
+        }
+    }
+
+    // MARK: Layout and clickability
+
+    @MainActor @Test func longSummaryWrapsWithinMaxWidthAndHugsShortText() async throws {
+        _ = NSApplication.shared
+        // SwiftUI builds its accessibility tree lazily only for an AX client;
+        // turn it on for the in-process walk below, then put it back.
+        // Let the AX server see this process as an application before asking
+        // it for our own app element.
+        NSApp.finishLaunching()
+        let app = AXUIElementCreateApplication(getpid())
+        let enhanced = "AXEnhancedUserInterface" as CFString
+        var previous: CFTypeRef?
+        let hadPrevious = AXUIElementCopyAttributeValue(app, enhanced, &previous) == .success
+        _ = AXUIElementSetAttributeValue(app, enhanced, kCFBooleanTrue)
+        defer {
+            if hadPrevious, let previous {
+                _ = AXUIElementSetAttributeValue(app, enhanced, previous)
+            } else {
+                _ = AXUIElementSetAttributeValue(app, enhanced, kCFBooleanFalse)
+            }
+        }
+
+        let shortHost = FirstClickHostingView(rootView: ConfirmPill(
+            summary: "Press Send", remaining: 10, total: 10, onApprove: { _ in }, onCancel: {}
+        ))
+        #expect(shortHost.acceptsFirstMouse(for: nil))
+        let shortSize = shortHost.fittingSize
+        #expect(shortSize.width > 120 && shortSize.width < 380)
+        #expect(shortSize.height >= 34 && shortSize.height <= 40)
+        await Task.yield()
+
+        let longSummary = "type \"I found a UI issue with the approval prompt: when the follow-up text is long, it takes up the entire bar and leaves no room for the Approve button. Can you keep the button visible and clickable by letting the text wrap or truncating it instead?\""
+        let longHost = FirstClickHostingView(rootView: ConfirmPill(
+            summary: longSummary, remaining: 10, total: 10, onApprove: { _ in }, onCancel: {}
+        ))
+        let longSize = longHost.fittingSize
+        #expect(longSize.width <= ConfirmPill.defaultMaxWidth + 1)
+        #expect(longSize.width > shortSize.width)
+        #expect(longSize.height > shortSize.height && longSize.height <= 72)
+
+        // Render off-screen so we can verify Cancel and Now stay inside the pill frame.
+        let win = NSWindow(
+            contentRect: CGRect(x: -10_000, y: -10_000, width: longSize.width, height: longSize.height),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        win.contentView = longHost
+        longHost.frame = CGRect(origin: .zero, size: longSize)
+        win.orderFrontRegardless()
+        defer { win.orderOut(nil) }
+        win.displayIfNeeded()
+        longHost.layoutSubtreeIfNeeded()
+        func collectButtons(_ el: AnyObject, into out: inout [(String, CGRect)]) {
+            let label = (el.accessibilityLabel?() ?? nil) ?? (el.accessibilityTitle?() ?? nil)
+            if let role = el.accessibilityRole?(), role == .button,
+               let label,
+               let frame = el.accessibilityFrame?() {
+                out.append((label, frame))
+            }
+            if let kids = el.accessibilityChildren?() as? [AnyObject] {
+                for k in kids { collectButtons(k, into: &out) }
+            }
+        }
+        var buttons: [(String, CGRect)] = []
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            buttons.removeAll()
+            collectButtons(longHost, into: &buttons)
+            if buttons.contains(where: { $0.0 == "Cancel" }) && buttons.contains(where: { $0.0 == "Now" }) { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let cancel = try #require(buttons.first(where: { $0.0 == "Cancel" })?.1,
+                                  "Cancel button is missing from the pill's accessibility tree")
+        let now = try #require(buttons.first(where: { $0.0 == "Now" })?.1,
+                               "Now button is missing from the pill's accessibility tree")
+        let pillFrame = win.frame
+        #expect(cancel.width >= 30 && cancel.height >= 18)
+        #expect(now.width >= 24 && now.height >= 18)
+        #expect(cancel.minX >= pillFrame.minX && cancel.maxX <= pillFrame.maxX + 1)
+        #expect(now.minX >= pillFrame.minX && now.maxX <= pillFrame.maxX + 1)
+        #expect(cancel.maxX <= now.minX + 1)
+        await Task.yield()
+
+        let unbroken = String(repeating: "x", count: 400)
+        let unbrokenHost = FirstClickHostingView(rootView: ConfirmPill(
+            summary: unbroken, remaining: 10, total: 10, onApprove: { _ in }, onCancel: {}
+        ))
+        let unbrokenSize = unbrokenHost.fittingSize
+        #expect(unbrokenSize.width <= ConfirmPill.defaultMaxWidth + 1)
+        #expect(unbrokenSize.height <= 72)
+        await Task.yield()
+
+        // LabelPill also stays capped on long text so the Stop button remains visible.
+        let labelHost = FirstClickHostingView(rootView: LabelPill(
+            state: .working, text: String(repeating: "working ", count: 40), onStop: {}
+        ))
+        #expect(labelHost.fittingSize.width <= LabelPill.defaultMaxWidth + 1)
+    }
+
+    @MainActor @Test func maxPillWidthFitsNarrowAndDegenerateScreens() {
+        #expect(OverlayRootView.maxPillWidth(for: 1512) == ConfirmPill.defaultMaxWidth)
+        #expect(OverlayRootView.maxPillWidth(for: 240) == 224)
+        #expect(OverlayRootView.maxPillWidth(for: 240) <= 240 - PillPlacement.margin * 2)
+        for width: CGFloat in [0, 8, 16] {
+            #expect(OverlayRootView.maxPillWidth(for: width) == 0)
+            #expect(OverlayRootView.maxPillWidth(for: width) <= max(0, width - PillPlacement.margin * 2))
+        }
+        for width in stride(from: CGFloat(0), through: 1600, by: 37) {
+            let maxWidth = OverlayRootView.maxPillWidth(for: width)
+            #expect(maxWidth <= max(0, width - PillPlacement.margin * 2))
+            #expect(maxWidth <= ConfirmPill.defaultMaxWidth)
+        }
+    }
+
+    @MainActor @Test func narrowPositiveCapDoesNotShrinkFixedButtonsOutOfReportedSize() async throws {
+        _ = NSApplication.shared
+        let cap: CGFloat = 60
+        let host = FirstClickHostingView(rootView: ConfirmPill(
+            summary: "Press Send", remaining: 10, total: 10, maxWidth: cap, onApprove: { _ in }, onCancel: {}
+        ))
+        let size = host.fittingSize
+        #expect(size.width > cap)
+        #expect(size.width > 120)  // fixed ring, countdown, Cancel and Now need this much
+        #expect(size.height >= 34 && size.height <= 72)
+        await Task.yield()
+    }
+
+    @MainActor @Test func zeroCapacityScreenSkipsPillRendering() async throws {
+        _ = NSApplication.shared
+        let m = BuddyModel()
+        m.clock = { 100 }
+        m.requestConfirm(id: "c1", summary: "Press Send", countdown: 10)
+        let tip = m.pose.tip
+        let size = CGSize(width: 16, height: 900)
+        let origin = CGPoint(x: tip.x - 8, y: tip.y - 450)
+        let bounds = CGRect(origin: origin, size: size)
+        let screens = [PillPlacement.Screen(bounds: bounds, visible: bounds)]
+        #expect(OverlayRootView.maxPillWidth(for: size.width) == 0)
+
+        var owners: [(CGDirectDisplayID, Bool)] = []
+        let host = FirstClickHostingView(rootView: OverlayRootView(
+            model: m, origin: origin, size: size, screens: screens, index: 0,
+            displayID: 7, onPillOwner: { owners.append(($0, $1)) }
+        ))
+        let win = NSWindow(
+            contentRect: CGRect(x: -10_000, y: -10_000, width: size.width, height: size.height),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        win.contentView = host
+        host.frame = CGRect(origin: .zero, size: size)
+        win.orderFrontRegardless()
+        defer { win.orderOut(nil) }
+        win.displayIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(m.pillRect == nil)
+        #expect(!owners.contains { $0.1 })
+    }
+
+    @MainActor @Test func companionOffConfirmationCapsuleFitsNarrowDisplay() async throws {
+        _ = NSApplication.shared
+        NSApp.finishLaunching()
+        let app = AXUIElementCreateApplication(getpid())
+        let enhanced = "AXEnhancedUserInterface" as CFString
+        var previous: CFTypeRef?
+        let hadPrevious = AXUIElementCopyAttributeValue(app, enhanced, &previous) == .success
+        _ = AXUIElementSetAttributeValue(app, enhanced, kCFBooleanTrue)
+        defer {
+            if hadPrevious, let previous {
+                _ = AXUIElementSetAttributeValue(app, enhanced, previous)
+            } else {
+                _ = AXUIElementSetAttributeValue(app, enhanced, kCFBooleanFalse)
+            }
+        }
+
+        let m = BuddyModel()
+        m.clock = { 0 }
+        m.visible = false
+        m.requestConfirm(
+            id: "c1",
+            summary: "type \"a long confirmation summary that would push the Now button off the right edge of a narrow display if it did not wrap within the available width\"",
+            countdown: 10
+        )
+        let size = CGSize(width: 400, height: 900)
+        let origin = CGPoint.zero
+        let bounds = CGRect(origin: origin, size: size)
+        let screens = [PillPlacement.Screen(bounds: bounds, visible: bounds)]
+        m.capsuleOrigin = CGPoint(x: PillPlacement.margin, y: 100)
+        #expect(m.indicatorKind == .capsule)
+        #expect(OverlayRootView.maxPillWidth(for: size.width) == 384)
+
+        var owners: [(CGDirectDisplayID, Bool)] = []
+        let host = FirstClickHostingView(rootView: OverlayRootView(
+            model: m, origin: origin, size: size, screens: screens, index: 0,
+            displayID: 7, onPillOwner: { owners.append(($0, $1)) }
+        ))
+        let win = NSWindow(
+            contentRect: CGRect(x: -10_000, y: -10_000, width: size.width, height: size.height),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        win.contentView = host
+        host.frame = CGRect(origin: .zero, size: size)
+        win.orderFrontRegardless()
+        defer { win.orderOut(nil) }
+        win.displayIfNeeded()
+        host.layoutSubtreeIfNeeded()
+
+        func collectButtons(_ el: AnyObject, into out: inout [(String, CGRect)]) {
+            let label = (el.accessibilityLabel?() ?? nil) ?? (el.accessibilityTitle?() ?? nil)
+            if let role = el.accessibilityRole?(), role == .button,
+               let label,
+               let frame = el.accessibilityFrame?() {
+                out.append((label, frame))
+            }
+            if let kids = el.accessibilityChildren?() as? [AnyObject] {
+                for k in kids { collectButtons(k, into: &out) }
+            }
+        }
+        var buttons: [(String, CGRect)] = []
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            buttons.removeAll()
+            collectButtons(host, into: &buttons)
+            if buttons.contains(where: { $0.0 == "Cancel" }) && buttons.contains(where: { $0.0 == "Now" }) { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let capsule = try #require(m.capsuleRect, "capsule frame was not published")
+        #expect(capsule.width <= OverlayRootView.maxPillWidth(for: size.width))
+        #expect(capsule.minX >= bounds.minX && capsule.maxX <= bounds.maxX)
+        let cancels = buttons.filter { $0.0 == "Cancel" }
+        let nows = buttons.filter { $0.0 == "Now" }
+        let cancel = try #require(cancels.first?.1, "Cancel button is missing from the capsule's accessibility tree")
+        let now = try #require(nows.first?.1, "Now button is missing from the capsule's accessibility tree")
+        let frame = win.frame
+        for r in cancels.map(\.1) + nows.map(\.1) {
+            #expect(r.minX >= frame.minX - 1 && r.maxX <= frame.maxX + 1)
+        }
+        #expect(cancel.width >= 30 && cancel.height >= 18)
+        #expect(now.width >= 24 && now.height >= 18)
+        #expect(cancels.contains { c in nows.contains { n in c.1.maxX <= n.1.minX + 1 } })
+    }
+
+    @MainActor @Test func movingToZeroCapacityDisplayClearsPillRectAndOwner() async throws {
+        _ = NSApplication.shared
+        let m = BuddyModel()
+        let now = BuddyModel.now
+        m.clock = { now }
+        m.followPointer = false
+        m.advance(pointer: .zero, now: now)
+        m.requestConfirm(id: "c1", summary: "Press Send", countdown: 10)
+
+        let tip = m.pose.tip
+        let normalOrigin = CGPoint(x: tip.x - 450, y: tip.y - 400)
+        let normalSize = CGSize(width: 900, height: 800)
+        let boundsA = CGRect(origin: normalOrigin, size: normalSize)
+        let narrowOrigin = CGPoint(x: boundsA.maxX, y: normalOrigin.y)
+        let narrowSize = CGSize(width: 16, height: 800)
+        let boundsB = CGRect(origin: narrowOrigin, size: narrowSize)
+        let screens = [
+            PillPlacement.Screen(bounds: boundsA, visible: boundsA),
+            PillPlacement.Screen(bounds: boundsB, visible: boundsB),
+        ]
+        #expect(OverlayRootView.maxPillWidth(for: normalSize.width) > 0)
+        #expect(OverlayRootView.maxPillWidth(for: narrowSize.width) == 0)
+
+        let overlay = OverlayController()
+        var owners: [(CGDirectDisplayID, Bool)] = []
+        let onOwner: (CGDirectDisplayID, Bool) -> Void = { id, owns in
+            owners.append((id, owns))
+            overlay.pillOwnerChanged(id, owns: owns)
+        }
+        let hostA = FirstClickHostingView(rootView: OverlayRootView(
+            model: m, origin: normalOrigin, size: normalSize, screens: screens, index: 0,
+            displayID: 10, onPillOwner: onOwner
+        ))
+        let winA = NSWindow(
+            contentRect: CGRect(x: -20_000, y: -20_000, width: normalSize.width, height: normalSize.height),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        winA.contentView = hostA
+        hostA.frame = CGRect(origin: .zero, size: normalSize)
+        winA.orderFrontRegardless()
+        defer { winA.orderOut(nil) }
+        winA.displayIfNeeded()
+        hostA.layoutSubtreeIfNeeded()
+
+        var deadline = ContinuousClock.now + .seconds(2)
+        while (m.pillRect == nil || overlay.pillOwnerID != 10) && ContinuousClock.now < deadline {
+            winA.displayIfNeeded()
+            hostA.layoutSubtreeIfNeeded()
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(m.pillRect != nil)
+        #expect(overlay.pillOwnerID == 10)
+
+        let hostB = FirstClickHostingView(rootView: OverlayRootView(
+            model: m, origin: narrowOrigin, size: narrowSize, screens: screens, index: 1,
+            displayID: 11, onPillOwner: onOwner
+        ))
+        let winB = NSWindow(
+            contentRect: CGRect(x: -30_000, y: -20_000, width: narrowSize.width, height: narrowSize.height),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        winB.contentView = hostB
+        hostB.frame = CGRect(origin: .zero, size: narrowSize)
+        winB.orderFrontRegardless()
+        defer { winB.orderOut(nil) }
+        winB.displayIfNeeded()
+        hostB.layoutSubtreeIfNeeded()
+
+        // Move the tip from the normal display to the zero-capacity one.
+        m.fly(to: CGPoint(x: boundsB.midX, y: boundsB.midY))
+        m.advance(pointer: .zero, now: now + 3)
+        deadline = ContinuousClock.now + .seconds(2)
+        while (m.pillRect != nil || overlay.pillOwnerID != nil) && ContinuousClock.now < deadline {
+            winA.displayIfNeeded()
+            winB.displayIfNeeded()
+            hostA.layoutSubtreeIfNeeded()
+            hostB.layoutSubtreeIfNeeded()
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(m.pillRect == nil)
+        #expect(overlay.pillOwnerID == nil)
+        #expect(owners.contains { $0 == (11, false) })
+    }
+
+    @Test func pillHitRectClipsToOwnerDisplayAtSeam() throws {
+        let displayA: CGDirectDisplayID = 1
+        let displayB: CGDirectDisplayID = 2
+        let boundsA = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        // The pill slightly overflows display A's right seam into display B,
+        // and its 2 pt hit padding crosses further.
+        let pill = CGRect(x: 1200, y: 800, width: 242, height: 34)
+        let hit = try #require(PillHitTest.hitRect(pill: pill, ownerDisplayBounds: boundsA))
+        #expect(hit.minX == pill.minX - PillHitTest.padding)
+        #expect(hit.maxX == boundsA.maxX)
+        #expect(hit.minY == pill.minY - PillHitTest.padding)
+        #expect(hit.maxY == pill.maxY + PillHitTest.padding)
+
+        let insideA = CGPoint(x: 1439, y: 815)
+        let atSeam = CGPoint(x: boundsA.maxX, y: 815)
+        let onBSide = CGPoint(x: boundsA.maxX + 1, y: 815)
+        #expect(PillHitTest.panelTakesMouse(panelDisplayID: displayA, ownerDisplayID: displayA,
+                                           hitRect: hit, pointer: insideA))
+        #expect(!PillHitTest.panelTakesMouse(panelDisplayID: displayA, ownerDisplayID: displayA,
+                                             hitRect: hit, pointer: onBSide))
+        // Display B must reject even a point that lies inside the hit rect:
+        // the owning display is the only panel that may take the mouse.
+        #expect(!PillHitTest.panelTakesMouse(panelDisplayID: displayB, ownerDisplayID: displayA,
+                                             hitRect: hit, pointer: insideA))
+        for point in [atSeam, onBSide] {
+            #expect(!PillHitTest.panelTakesMouse(panelDisplayID: displayB, ownerDisplayID: displayA,
+                                                 hitRect: hit, pointer: point))
+            #expect(!PillHitTest.panelTakesMouse(panelDisplayID: displayB, ownerDisplayID: displayB,
+                                                 hitRect: hit, pointer: point))
+        }
+        #expect(PillHitTest.hitRect(pill: pill, ownerDisplayBounds: nil) == nil)
+        #expect(PillHitTest.hitRect(pill: nil, ownerDisplayBounds: boundsA) == nil)
+        #expect(!PillHitTest.panelTakesMouse(panelDisplayID: displayA, ownerDisplayID: nil,
+                                             hitRect: hit, pointer: insideA))
+        let pillOnB = CGRect(x: 1500, y: 800, width: 200, height: 34)
+        #expect(PillHitTest.hitRect(pill: pillOnB, ownerDisplayBounds: boundsA) == nil)
+    }
+
+    @MainActor @Test func pillOwnerTracksPublishingAndClearingDisplay() {
+        let overlay = OverlayController()
+        #expect(overlay.pillOwnerID == nil)
+        overlay.pillOwnerChanged(1, owns: true)
+        #expect(overlay.pillOwnerID == 1)
+        overlay.pillOwnerChanged(2, owns: false)
+        #expect(overlay.pillOwnerID == 1)
+        overlay.pillOwnerChanged(1, owns: false)
+        #expect(overlay.pillOwnerID == nil)
+    }
+
+    @MainActor @Test func wrappedTwoLinePillFitsVisibleFrameAndSlotHeight() {
+        _ = NSApplication.shared
+        let screen = PillPlacement.Screen(
+            bounds: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visible: CGRect(x: 0, y: 25, width: 1440, height: 805)
+        )
+        // A long summary wraps to two lines at the 520 pt cap.
+        let maxWidth = OverlayRootView.maxPillWidth(for: screen.visible.width)
+        #expect(maxWidth == ConfirmPill.defaultMaxWidth)
+        let longSummary = "type \"I found a UI issue with the approval prompt: when the follow-up text is long, it takes up the entire bar and leaves no room for the Approve button. Can you keep the button visible and clickable by letting the text wrap or truncating it instead?\""
+        let host = FirstClickHostingView(rootView: ConfirmPill(
+            summary: longSummary, remaining: 10, total: 10, maxWidth: maxWidth,
+            onApprove: { _ in }, onCancel: {}
+        ))
+        let twoLine = host.fittingSize
+        #expect(twoLine.width <= maxWidth + 1)
+        #expect(twoLine.height > 40 && twoLine.height <= 72)
+        #expect(twoLine.height <= OverlayRootView.pillSlotHeight)
+        let allowed = screen.visible.insetBy(dx: PillPlacement.margin - 0.001, dy: PillPlacement.margin - 0.001)
+        for target in [CGPoint(x: 700, y: 400), CGPoint(x: 1430, y: 400), CGPoint(x: 60, y: 840)] {
+            let body = CGPoint(x: target.x + Theme.Buddy.tipToCenter.width, y: target.y + Theme.Buddy.tipToCenter.height)
+            let c = PillPlacement.center(body: body, size: twoLine, visible: screen.visible)
+            let frame = CGRect(x: c.x - twoLine.width / 2, y: c.y - twoLine.height / 2,
+                               width: twoLine.width, height: twoLine.height)
+            #expect(allowed.contains(frame))
         }
     }
 }

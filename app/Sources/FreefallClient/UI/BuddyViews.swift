@@ -138,49 +138,84 @@ struct ShimmerBand: View {
     }
 }
 
+/// Constrains its single child to at most `maxWidth` while hugging narrower
+/// content tightly so `pillRect` matches only the visible pill.
+struct MaxWidthLayout: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let cap = max(1, proposal.width.map { min($0, maxWidth) } ?? maxWidth)
+        // The subview already wraps flexible text to `cap`; returning its size
+        // keeps narrow pills snug and never clips fixed-size buttons that
+        // need more than a tiny positive cap.
+        return subview.sizeThatFits(ProposedViewSize(width: cap, height: nil))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        subview.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center,
+                      proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
 /// Capsule under the buddy: state dot, word, stop button.
 public struct LabelPill: View {
+    public static let defaultMaxWidth: CGFloat = 420
+
     public let state: BuddyState
     public let text: String
     public var time: Double = 0
+    public var maxWidth: CGFloat = LabelPill.defaultMaxWidth
     public var onStop: () -> Void
 
-    public init(state: BuddyState, text: String, time: Double = 0, onStop: @escaping () -> Void) {
+    public init(state: BuddyState, text: String, time: Double = 0, maxWidth: CGFloat = LabelPill.defaultMaxWidth,
+                onStop: @escaping () -> Void)
+    {
         self.state = state
         self.text = text
         self.time = time
+        self.maxWidth = maxWidth
         self.onStop = onStop
     }
 
     public var body: some View {
-        HStack(spacing: 7) {
-            Circle().fill(state.dot).frame(width: 6, height: 6)
-                .opacity(state == .listening ? 0.55 + 0.45 * cos(2 * .pi * time / 1.2) : 1)
-            labelText
-                .accessibilityLabel("Freefall, \(text)")
-            // The word, not only an icon: the way out is obvious (Esc twice
-            // does the same through onStop).
-            Button(action: onStop) {
-                HStack(spacing: 4) {
-                    RoundedRectangle(cornerRadius: 1.5).fill(Theme.Palette.ink).frame(width: 7, height: 7)
-                    Text("Stop").font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+        MaxWidthLayout(maxWidth: maxWidth) {
+            HStack(spacing: 7) {
+                Circle().fill(state.dot).frame(width: 6, height: 6)
+                    .opacity(state == .listening ? 0.55 + 0.45 * cos(2 * .pi * time / 1.2) : 1)
+                    .fixedSize()
+                    .layoutPriority(2)
+                labelText
+                    .accessibilityLabel("Freefall, \(text)")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(0)
+                // The word, not only an icon: the way out is obvious (Esc twice
+                // does the same through onStop).
+                Button(action: onStop) {
+                    HStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 1.5).fill(Theme.Palette.ink).frame(width: 7, height: 7)
+                        Text("Stop").font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(minWidth: Self.stopHit, minHeight: Self.stopHit)
+                    .background(Capsule().fill(Theme.Palette.ink.opacity(0.10)))
+                    .contentShape(Capsule())
                 }
-                .padding(.horizontal, 8)
-                .frame(minWidth: Self.stopHit, minHeight: Self.stopHit)
-                .background(Capsule().fill(Theme.Palette.ink.opacity(0.10)))
-                .contentShape(Capsule())
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop Freefall")
+                .fixedSize()
+                .layoutPriority(2)
+                .background(GeometryReader { g in
+                    Color.clear.preference(key: StopFrameKey.self, value: g.frame(in: .named("overlay")))
+                })
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Stop Freefall")
-            .background(GeometryReader { g in
-                Color.clear.preference(key: StopFrameKey.self, value: g.frame(in: .named("overlay")))
-            })
+            .padding(.leading, 10)
+            .padding(.trailing, 2)
+            .frame(height: Self.stopHit + 4)
+            .floatingSurface(Capsule(), material: .ultraThinMaterial)
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 2)
-        .frame(height: Self.stopHit + 4)
-        .floatingSurface(Capsule(), material: .ultraThinMaterial)
-        .fixedSize()
         .accessibilityElement(children: .contain)
     }
 
@@ -206,6 +241,8 @@ public struct LabelPill: View {
 
 /// Countdown ring + summary + Cancel / Now. Replaces the label pill.
 public struct ConfirmPill: View {
+    public static let defaultMaxWidth: CGFloat = 520
+
     public let summary: String
     public let remaining: Double
     public let total: Double
@@ -214,10 +251,12 @@ public struct ConfirmPill: View {
     /// is dimmed until then. It still takes the click, so an ignored one is
     /// logged.
     public var armed = true
+    public var maxWidth: CGFloat = ConfirmPill.defaultMaxWidth
     public var onApprove: (BuddyModel.ConfirmSource) -> Void
     public var onCancel: () -> Void
 
     public init(summary: String, remaining: Double, total: Double, hovering: Bool = false, armed: Bool = true,
+                maxWidth: CGFloat = ConfirmPill.defaultMaxWidth,
                 onApprove: @escaping (BuddyModel.ConfirmSource) -> Void, onCancel: @escaping () -> Void)
     {
         self.summary = summary
@@ -225,38 +264,59 @@ public struct ConfirmPill: View {
         self.total = total
         self.hovering = hovering
         self.armed = armed
+        self.maxWidth = maxWidth
         self.onApprove = onApprove
         self.onCancel = onCancel
     }
 
     public var body: some View {
         let secs = Int(remaining.rounded(.up))
-        HStack(spacing: 8) {
-            ZStack {
-                Circle().stroke(hovering ? Theme.Palette.hold.opacity(0.2) : Theme.Palette.ink.opacity(0.12), lineWidth: 2.2)
-                Circle().trim(from: 0, to: total > 0 ? remaining / total : 0)
-                    .stroke(Theme.Palette.hold, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
+        MaxWidthLayout(maxWidth: maxWidth) {
+            HStack(spacing: 8) {
+                ZStack {
+                    Circle().stroke(hovering ? Theme.Palette.hold.opacity(0.2) : Theme.Palette.ink.opacity(0.12), lineWidth: 2.2)
+                    Circle().trim(from: 0, to: total > 0 ? remaining / total : 0)
+                        .stroke(Theme.Palette.hold, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
+                }
+                .frame(width: 22, height: 22)
+                .fixedSize()
+                .layoutPriority(2)
+                Text(summary)
+                    .font(Theme.Typography.label)
+                    .foregroundStyle(Theme.Palette.ink)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(0)
+                Text("in \(secs) s")
+                    .font(Theme.Typography.callout.monospacedDigit())
+                    .foregroundStyle(Theme.Palette.ink2)
+                    .fixedSize()
+                    .layoutPriority(1)
+                Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
+                    .fixedSize()
+                    .layoutPriority(1)
+                Button("Cancel", action: onCancel)
+                    .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
+                    .keyboardShortcut(.cancelAction)
+                    .fixedSize()
+                    .layoutPriority(2)
+                // No Return shortcut: a Return still on its way from the agent's
+                // own typed line must never approve. Esc still cancels.
+                Button("Now") { onApprove(Self.buttonSource()) }
+                    .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
+                    .opacity(armed ? 1 : 0.4)
+                    .fixedSize()
+                    .layoutPriority(2)
             }
-            .frame(width: 22, height: 22)
-            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-            Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
-            Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
-            Button("Cancel", action: onCancel)
-                .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
-                .keyboardShortcut(.cancelAction)
-            // No Return shortcut: a Return still on its way from the agent's
-            // own typed line must never approve. Esc still cancels.
-            Button("Now") { onApprove(Self.buttonSource()) }
-                .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
-                .opacity(armed ? 1 : 0.4)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(minHeight: 34)
+            .floatingSurface(RoundedRectangle(cornerRadius: 17, style: .continuous), material: .ultraThinMaterial)
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 6)
-        .frame(height: 34)
-        .floatingSurface(Capsule(), material: .ultraThinMaterial)
-        .fixedSize()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Freefall wants to \(summary.lowercased()) in \(secs) seconds")
         .accessibilityAction(named: "Cancel", onCancel)
@@ -276,12 +336,15 @@ struct PillTextButton: ButtonStyle {
     let color: Color
     let filled: Bool
     func makeBody(configuration: Configuration) -> some View {
+        let fill: Color = filled
+            ? Theme.Palette.ink.opacity(configuration.isPressed ? 0.14 : 0.07)
+            : (configuration.isPressed ? color.opacity(0.14) : .clear)
         configuration.label
             .font(Theme.Typography.label)
             .foregroundStyle(color)
             .padding(.horizontal, 9)
             .frame(height: 22)
-            .background(Capsule().fill(filled ? Theme.Palette.ink.opacity(configuration.isPressed ? 0.14 : 0.07) : .clear))
+            .background(Capsule().fill(fill))
             .contentShape(Capsule())
     }
 }

@@ -79,7 +79,18 @@ struct OverlayRootView: View {
     /// Every screen (this one at `index`), for where the pill goes.
     var screens: [PillPlacement.Screen] = []
     var index = 0
+    /// This panel's display, reported with the pill's hit-route ownership.
+    var displayID: CGDirectDisplayID = CGMainDisplayID()
+    var onPillOwner: (CGDirectDisplayID, Bool) -> Void = { _, _ in }
     @ViewState private var pillSize = PillPlacement.defaultSize
+
+    static let pillSlotHeight: CGFloat = 84
+
+    /// Widest pill this screen shows, leaving `PillPlacement.margin` each side
+    /// and never wider than a typical summary needs.
+    static func maxPillWidth(for visibleWidth: CGFloat) -> CGFloat {
+        min(ConfirmPill.defaultMaxWidth, max(0, visibleWidth - PillPlacement.margin * 2))
+    }
 
     func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - origin.x, y: p.y - origin.y) }
 
@@ -109,6 +120,7 @@ struct OverlayRootView: View {
         let ownsPill = PillPlacement.owner(tip: pose.tip, screens: screens).map { $0 == index } ?? true
         let visible = screens.indices.contains(index)
             ? screens[index].visible.offsetBy(dx: -origin.x, dy: -origin.y) : CGRect(origin: .zero, size: size)
+        let maxPillWidth = Self.maxPillWidth(for: visible.width)
         let pillCenter = PillPlacement.center(body: center, size: pillSize, visible: visible)
         ZStack(alignment: .topLeading) {
             Color.clear
@@ -155,26 +167,47 @@ struct OverlayRootView: View {
             // always drawn (drawsPill): a question the user cannot see only
             // times out.
             if Self.drawsPill(buddyVisible: model.visible, asking: model.confirm != nil, tipNear: onThisScreen,
-                              owns: ownsPill)
+                              owns: ownsPill), maxPillWidth > 0
             {
-                PillContent(model: model, time: pose.time)
+                PillContent(model: model, time: pose.time, maxWidth: maxPillWidth)
                     .background(GeometryReader { g in
-                        Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
+                        let f = g.frame(in: .named("overlay"))
+                        Color.clear.preference(key: PillFrameKey.self, value: (f.width > 0 && f.height > 0) ? f : .null)
                     })
-                    .frame(width: 600, height: 60)
+                    .frame(width: maxPillWidth, height: Self.pillSlotHeight)
                     .position(pillCenter)
+            } else if ownsPill {
+                // The owner has no room for a pill (a zero-width display):
+                // still publish an empty frame so stale pillRect/pillOwnerID
+                // from the previous display are cleared.
+                Color.clear
+                    .preference(key: PillFrameKey.self, value: .null)
+                    .onAppear {
+                        model.pillRect = nil
+                        onPillOwner(displayID, false)
+                    }
             }
             // Companion off: a task in progress still shows, in a capsule
             // that stays put next to the front window (ActivityIndicator).
-            if !model.visible, let o = model.capsuleOrigin, CGRect(origin: .zero, size: size).contains(local(o)),
+            if !model.visible, maxPillWidth > 0, let o = model.capsuleOrigin,
+               CGRect(origin: .zero, size: size).contains(local(o)),
                model.indicatorKind == .capsule {
-                PillContent(model: model, time: pose.time)
-                    .fixedSize()
+                PillContent(model: model, time: pose.time, maxWidth: maxPillWidth)
                     .background(GeometryReader { g in
                         Color.clear.preference(key: CapsuleFrameKey.self, value: g.frame(in: .named("overlay")))
                     })
                     .padding(.leading, local(o).x)
                     .padding(.top, local(o).y)
+            } else if !model.visible, capsuleHere, model.indicatorKind == .capsule {
+                // Zero-capacity display owns the capsule: clear stale rects so
+                // the previous display cannot intercept clicks over hidden controls.
+                Color.clear
+                    .preference(key: CapsuleFrameKey.self, value: .null)
+                    .preference(key: StopFrameKey.self, value: .null)
+                    .onAppear {
+                        model.capsuleRect = nil
+                        model.stopRect = nil
+                    }
             }
         }
         .coordinateSpace(name: "overlay")
@@ -192,9 +225,14 @@ struct OverlayRootView: View {
         .onPreferenceChange(PillFrameKey.self) { r in
             if !r.isNull { pillSize = r.size }
             // Only the screen that shows the pill clears it, so a screen that
-            // just gave the pill to another never drops its click rect.
-            if r.isNull && !ownsPill { return }
+            // just gave the pill to another never drops its click rect. It
+            // still gives up click ownership in case no replacement appears.
+            if r.isNull && !ownsPill {
+                onPillOwner(displayID, false)
+                return
+            }
             model.pillRect = r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y)
+            onPillOwner(displayID, !r.isNull)
         }
         .accessibilityHidden(model.confirm == nil)
     }
@@ -272,10 +310,31 @@ struct InkLayer: View {
     }
 }
 
+/// Pure click-routing math for the overlay pill, bound to its owning display.
+enum PillHitTest {
+    static let padding: CGFloat = 2
+
+    /// The pill's padded hit rect, clipped to the display that owns it.
+    static func hitRect(pill: CGRect?, ownerDisplayBounds: CGRect?) -> CGRect? {
+        guard let pill, let ownerDisplayBounds else { return nil }
+        let r = pill.insetBy(dx: -padding, dy: -padding).intersection(ownerDisplayBounds)
+        return r.isNull || r.isEmpty ? nil : r
+    }
+
+    /// True only for the panel on the owning display, inside the clipped rect.
+    static func panelTakesMouse(panelDisplayID: CGDirectDisplayID, ownerDisplayID: CGDirectDisplayID?,
+                                hitRect: CGRect?, pointer: CGPoint) -> Bool
+    {
+        guard let ownerDisplayID, panelDisplayID == ownerDisplayID, let hitRect else { return false }
+        return hitRect.contains(pointer)
+    }
+}
+
 /// Confirmation pill when a confirm is pending, else the label pill.
 struct PillContent: View {
     @ObservedObject var model: BuddyModel
     let time: Double
+    var maxWidth: CGFloat = ConfirmPill.defaultMaxWidth
 
     /// What the pill's one slot shows.
     enum Slot: Equatable { case confirm, label, empty }
@@ -292,7 +351,7 @@ struct PillContent: View {
             case .confirm:
                 if let c = model.confirm {
                     ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total,
-                                hovering: c.hoverStart != nil, armed: c.armed(at: time),
+                                hovering: c.hoverStart != nil, armed: c.armed(at: time), maxWidth: maxWidth,
                                 onApprove: { model.answerConfirm(true, source: $0) },
                                 onCancel: { model.answerConfirm(false) })
                         // Every move, so a move Freefall posts restarts the rest Now needs.
@@ -301,7 +360,8 @@ struct PillContent: View {
                         }
                 }
             case .label:
-                LabelPill(state: model.state, text: model.labelText, time: time, onStop: { model.onStop?() })
+                LabelPill(state: model.state, text: model.labelText, time: time,
+                          maxWidth: min(LabelPill.defaultMaxWidth, maxWidth), onStop: { model.onStop?() })
             case .empty:
                 EmptyView()
             }
@@ -316,6 +376,8 @@ public final class OverlayController {
     /// The drawing layer: shapes, ink and the answer card (DrawOverlay.swift).
     public let drawing = DrawOverlayController()
     var panels: [OverlayPanel] = []
+    /// Display whose overlay currently publishes the pill's click rect.
+    var pillOwnerID: CGDirectDisplayID?
     var timer: Timer?
     /// Every screen as the last rebuild saw it (for the capsule's place).
     var screenFrames: [PillPlacement.Screen] = []
@@ -352,8 +414,17 @@ public final class OverlayController {
         timer?.invalidate()
         timer = nil
         panels.forEach { $0.orderOut(nil) }
+        pillOwnerID = nil
         OwnWindows.setTakingClicks([])
         drawing.hide()
+    }
+
+    func pillOwnerChanged(_ id: CGDirectDisplayID, owns: Bool) {
+        if owns {
+            pillOwnerID = id
+        } else if pillOwnerID == id {
+            pillOwnerID = nil
+        }
     }
 
     /// Let the model see Freefall: include the overlay in screen capture.
@@ -370,6 +441,7 @@ public final class OverlayController {
     public var windowNumbers: [Int] { panels.map(\.windowNumber) }
 
     func rebuild() {
+        pillOwnerID = nil
         for p in panels {
             p.orderOut(nil)
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
@@ -386,7 +458,11 @@ public final class OverlayController {
             let (screen, id) = pair
             let p = OverlayPanel(screen: screen, displayID: id)
             let b = CGDisplayBounds(id)
-            let host = NSHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size, screens: screens, index: i))
+            let host = FirstClickHostingView(rootView: OverlayRootView(
+                model: model, origin: b.origin, size: b.size, screens: screens, index: i,
+                displayID: id,
+                onPillOwner: { [weak self] owner, owns in self?.pillOwnerChanged(owner, owns: owns) }
+            ))
             p.contentView = host
             p.orderFrontRegardless()
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)
@@ -456,19 +532,43 @@ public final class OverlayController {
         if hypot(pose.tip.x - tip.x, pose.tip.y - tip.y) > 0.5 { fastUntil = now + 0.4 }
         drawing.step(pointer: pointer, now: pose.time)
         placeCapsule(now: pose.time)
-        // Clicks pass through except over a pill.
-        let pill = Self.clickRect(companionOn: model.visible, confirmPending: model.confirm != nil,
-                                  yields: OwnWindows.pillYields, pill: model.pillRect,
-                                  capsule: model.capsuleRect, stop: model.stopRect)
+        // Clicks pass through except over a pill or capsule, on its own display.
+        let yields = model.confirm == nil && OwnWindows.pillYields
+        let clickable = Self.clickRect(companionOn: model.visible, confirmPending: model.confirm != nil,
+                                       yields: yields, pill: model.pillRect,
+                                       capsule: model.capsuleRect, stop: model.stopRect)
+        let base = model.visible ? model.pillRect
+            : (model.confirm != nil ? model.capsuleRect : model.stopRect)
+        // The companion pill reports the display that drew it. The companion-off
+        // capsule and Stop button have no such report, so find their screen:
+        // clicks on them must route even while the companion is hidden.
+        let owner = model.visible
+            ? (pillOwnerID ?? Self.ownerDisplay(of: base, panels: panels, screens: screenFrames))
+            : Self.ownerDisplay(of: base, panels: panels, screens: screenFrames)
+        let pill = clickable == nil ? nil
+            : PillHitTest.hitRect(pill: base, ownerDisplayBounds: owner.map { CGDisplayBounds($0) })
         // The pill takes clicks once the pointer reaches it, so drive mode
         // treats it as a window on top even while the panel lets clicks through.
         OwnWindows.setTakingClicks(pill.map { [$0] } ?? [])
         let overPill = pill?.contains(pointer) ?? false
         model.pointerPolled(overPill: overPill)
-        for p in panels where p.ignoresMouseEvents == overPill {
-            p.ignoresMouseEvents = !overPill
+        for p in panels {
+            let on = PillHitTest.panelTakesMouse(panelDisplayID: p.displayID, ownerDisplayID: owner,
+                                                 hitRect: pill, pointer: pointer)
+            if p.ignoresMouseEvents == on { p.ignoresMouseEvents = !on }
         }
         IndicatorWatch.publish(acting: ActivityIndicator.acting(model.state) || model.confirm != nil, shown: indicatorSeen())
+    }
+
+    /// Display showing `rect` (companion-off capsule and Stop report no owner).
+    static func ownerDisplay(of rect: CGRect?, panels: [OverlayPanel],
+                             screens: [PillPlacement.Screen]) -> CGDirectDisplayID? {
+        guard let rect else { return nil }
+        let mid = CGPoint(x: rect.midX, y: rect.midY)
+        if let i = PillPlacement.owner(tip: mid, screens: screens), panels.indices.contains(i) {
+            return panels[i].displayID
+        }
+        return panels.first { CGDisplayBounds($0.displayID).contains(mid) }?.displayID
     }
 
     /// The part of the overlay that takes clicks (Quartz global points). With
