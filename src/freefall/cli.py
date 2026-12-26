@@ -1639,20 +1639,31 @@ def cmd_models(args) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     models = cat.filtered(vision=args.vision, tools=args.tools)
+
+    def emit(text: str) -> None:
+        # A redirected stream may not represent every model id. Plain first:
+        # StringIO and most real streams print fine, and only a stream that
+        # raises on an unencodable id needs the escaped form.
+        try:
+            print(text)
+        except UnicodeEncodeError:
+            safe = text.encode(sys.stdout.encoding, errors="backslashreplace").decode(sys.stdout.encoding)
+            print(safe)
+
     if args.json:
-        print(json.dumps(catalog.to_json(cat, models), indent=1))
+        emit(json.dumps(catalog.to_json(cat, models), indent=1))
         return 0
     wants = " and ".join(w for w, on in (("take images", args.vision), ("call tools", args.tools)) if on)
-    print(
+    emit(
         f"{cat.vendor} models{' that ' + wants if wants else ''}: {len(models)} of {len(cat.models)} "
         f"(catalog from {cat.date}, {cat.source})"
     )
     for m in models:
         mark = "  tested with Freefall" if m.tested else ""
         caps = ",".join(c for c, on in (("images", m.vision), ("tools", m.tools)) if on) or "-"
-        print(f"  {cat.vendor}:{m.id:<48} {caps:<13}{mark}")
+        emit(f"  {cat.vendor}:{m.id:<48} {caps:<13}{mark}")
     if not args.vision or not args.tools:
-        print(f"Freefall needs both: freefall models --provider {cat.vendor} --vision --tools")
+        emit(f"Freefall needs both: freefall models --provider {cat.vendor} --vision --tools")
     return 0
 
 
