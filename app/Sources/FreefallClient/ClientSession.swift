@@ -202,6 +202,12 @@ public final class ClientSession {
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
 
+    // Written Guide answers can arrive separately from explicit say events.
+    // Keep only the current task's local speech, never history or cloud audio.
+    private var guideSpeechTask: String?
+    private var guideAnswersSpoken: Set<String> = []
+    private var guideSaysSpoken: Set<String> = []
+
     /// For a drawing at a point: the window under it (the drawing follows it)
     /// and the password fields of the app to check (frames only). Tests
     /// replace it so they never read the real screen.
@@ -1113,6 +1119,15 @@ public final class ClientSession {
             }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
+                if t.state == "active", guideSpeechTask != t.task_id {
+                    guideSpeechTask = t.task_id
+                    guideAnswersSpoken.removeAll()
+                    guideSaysSpoken.removeAll()
+                } else if t.task_id == guideSpeechTask, t.state != "active" {
+                    guideSpeechTask = nil
+                    guideAnswersSpoken.removeAll()
+                    guideSaysSpoken.removeAll()
+                }
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }
@@ -1211,7 +1226,17 @@ public final class ClientSession {
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if live == nil, !stopped { speaker?.speak(text) }
+        if live == nil, !stopped, let speaker {
+            if config.mode == .guide, guideSpeechTask != nil, !(speaker is OpenAISpeech) {
+                let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !guideAnswersSpoken.contains(key) {
+                    speaker.speak(text)
+                    guideSaysSpoken.insert(key)
+                }
+            } else {
+                speaker.speak(text)
+            }
+        }
         events.say(text)
     }
 
@@ -1505,6 +1530,18 @@ public final class ClientSession {
         if let note = out.localNote {
             events.log("cmd \(cmd.cmd_id): \(note)")
             if let o = overlay { o.model.showError(o.visibleToCapture ? "Blocked by another app" : note) }
+        }
+        // Speak only an accepted answer card, with the existing local voice.
+        // Never widen the optional cloud voice's text delivery.
+        if out.ok, config.mode == .guide, cmd.mode == InputMode.guide.rawValue,
+           guideSpeechTask != nil, live == nil, !stopped,
+           let speaker, !(speaker is OpenAISpeech),
+           case .draw(let spec)? = CommandParser.parse(cmd.line)?.command,
+           spec.shape == .answer, let text = spec.text {
+            let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty, !guideSaysSpoken.contains(key), guideAnswersSpoken.insert(key).inserted {
+                speaker.speak(text)
+            }
         }
         events.commandDone(cmd, out)
         if !queue.isEmpty {
