@@ -1507,6 +1507,22 @@ def cmd_run(args) -> int:
         return 2
 
 
+def cmd_receipt(args) -> int:
+    from .receipt import render_receipt, save_receipt
+    from .telemetry import iter_run
+
+    try:
+        html = render_receipt(iter_run(args.run), include_commands=args.include_commands)
+        save_receipt(args.output, html)
+    except FileExistsError:
+        print("receipt output already exists, choose a new file", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as exc:
+        print(f"cannot export receipt: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 # ---------------------------------------------------------------------- replay
 def cmd_replay(args) -> int:
     # Explicit logs remain readable even when the current config is broken.
@@ -1750,6 +1766,14 @@ def build_parser() -> argparse.ArgumentParser:
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
     rp.add_argument("run", nargs="?", help="run file or directory (default: latest log in the configured runs_dir)")
     rp.set_defaults(func=cmd_replay)
+
+    receipt = sub.add_parser("receipt", help="export a local JSONL run as a standalone HTML receipt")
+    receipt.add_argument("run", type=Path, help="recorded JSONL file")
+    receipt.add_argument("-o", "--output", type=Path, required=True, help="new HTML file")
+    receipt.add_argument(
+        "--include-commands", action="store_true", help="include private command arguments and typed text"
+    )
+    receipt.set_defaults(func=cmd_receipt)
 
     b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
     common(b)
