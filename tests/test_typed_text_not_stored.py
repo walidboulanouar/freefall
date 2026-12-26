@@ -12,7 +12,7 @@ import json
 from contextlib import closing
 from pathlib import Path
 
-from freefall import typed_text
+from freefall import cli, typed_text
 from freefall.brain.loop import typed_kind
 from freefall.clock import SessionClock
 from freefall.config import Config
@@ -121,6 +121,21 @@ def test_telemetry_and_task_store_write_no_value(tmp_path):
     assert event["type"] == "turn_done" and "[typed 19 chars: card number]" in event["text"]
 
 
+def test_only_known_run_statuses_survive_scrubbing(tmp_path):
+    typed_text.remember("error")
+    typed_text.remember("done")
+    typed_text.remember(PLAIN)
+    with closing(Telemetry(tmp_path, SessionClock())) as tele:
+        tele.event("run_done", status="error", error="done", details={"status": "error"})
+        tele.event("run_done", status=PLAIN)
+        tele.event("other", status="error")
+    result, unknown, other = read_run(tele.path)
+    assert result["status"] == "error"
+    assert result["error"] == "[typed 4 chars: text]"
+    assert result["details"]["status"] == other["status"] == "[typed 5 chars: text]"
+    assert unknown["status"] == "[typed 24 chars: text]"
+
+
 def test_titles_are_never_scrubbed_with_typed_values(tmp_path):
     # The user's request is stored as asked, in memory and on disk: a task
     # is re-run from its title (task.activate, History's Replay).
@@ -175,6 +190,21 @@ def test_recovery_hint_tells_the_planner_how_to_type_into_a_password_field():
 
 
 # ------------------------------------------------------- the command line
+def test_typing_done_keeps_the_replay_status_but_scrubs_the_summary(monkeypatch, tmp_path, capsys):
+    run_request(monkeypatch, tmp_path, "fill the form", 'type "done"\ndone "entered done"\n')
+    path = next((tmp_path / "runs").glob("*.jsonl"))
+    events = read_run(path)
+    command = next(e["command"] for e in events if e["type"] == "timing")
+    assert command == "type [typed 4 chars: text]"
+    event = next(e for e in events if e["type"] == "run_done")
+    assert event["status"] == "done"
+    assert event["summary"] == "entered [typed 4 chars: text]"
+    typed_text.forget_all()  # Replay from a fresh process.
+    capsys.readouterr()
+    assert cli.main(["replay", str(path)]) == 0
+    assert "done: entered [typed 4 chars: text]" in capsys.readouterr().out
+
+
 def test_cli_run_writes_no_typed_value(monkeypatch, tmp_path, capfd):
     script = (
         f'type "{PASSWORD}"\ntype "{CARD}"\ntype "{PLAIN}"\nnote "used {PASSWORD} and {CARD}"\ndone "typed {PLAIN}"\n'

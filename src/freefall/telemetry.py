@@ -2,7 +2,7 @@
 
 One file per session under `runs/`. Each line is a JSON object with `t`
 (session seconds), `type` and fields. Frames are not stored, only their
-sizes and timestamps. Typed text is never stored: every string goes through
+sizes and timestamps. Typed text is never stored: free text goes through
 typed_text.scrub, which keeps only its length and a kind
 (`[typed 12 chars: password]`). The logs still hold what you asked, what the
 model said and the names of what it acted on, so they stay owner-only.
@@ -21,6 +21,20 @@ from typing import Any
 
 from .clock import SessionClock
 from .typed_text import scrub, scrub_obj
+
+# Fixed result codes from Brain.run and the instant actions in Session.
+_RUN_STATUSES = {
+    "done",
+    "asked",
+    "unverified",
+    "max_turns",
+    "timeout",
+    "stopped",
+    "stuck",
+    "error",
+    "no_change",
+    "unchecked",
+}
 
 
 class Telemetry:
@@ -42,7 +56,13 @@ class Telemetry:
     def event(self, type_: str, **fields: Any) -> None:
         if not self._fh:
             return
-        rec = {"t": round(self.clock.now(), 4), "type": type_, **scrub_obj(fields)}
+        # Typing "done" must not turn the result code into a placeholder in replay.
+        status = fields.get("status")
+        if type_ == "run_done" and isinstance(status, str) and status in _RUN_STATUSES:
+            clean = scrub_obj(fields, keep=frozenset({"status"}))
+        else:
+            clean = scrub_obj(fields)
+        rec = {"t": round(self.clock.now(), 4), "type": type_, **clean}
         # default: an object (a parsed line) is written as its scrubbed str().
         self._fh.write(json.dumps(rec, default=lambda o: scrub(str(o))) + "\n")
         self._fh.flush()
