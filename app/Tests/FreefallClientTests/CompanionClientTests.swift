@@ -1,4 +1,5 @@
 import Foundation
+import ServiceManagement
 import Testing
 @testable import FreefallClient
 @testable import FreefallCore
@@ -182,6 +183,17 @@ final class FakeInputs: AudioInputListing {
         fake.state = .unavailable
         fake.fail = false
         #expect(LaunchAtLogin(service: fake).note?.contains("bundle") == true)
+    }
+
+    @Test func neverRegisteredAppBundleIsOffNotUnavailable() {
+        #expect(MainAppLoginItem.state(for: .notFound, inAppBundle: true) == .off)
+        #expect(MainAppLoginItem.state(for: .notFound, inAppBundle: false) == .unavailable)
+    }
+
+    @Test(arguments: [true, false]) func otherLoginItemStatusesIgnoreTheBundle(inAppBundle: Bool) {
+        #expect(MainAppLoginItem.state(for: .enabled, inAppBundle: inAppBundle) == .on)
+        #expect(MainAppLoginItem.state(for: .requiresApproval, inAppBundle: inAppBundle) == .needsApproval)
+        #expect(MainAppLoginItem.state(for: .notRegistered, inAppBundle: inAppBundle) == .off)
     }
 
     @Test func microphoneComesFromTheFakeList() {
