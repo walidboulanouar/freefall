@@ -105,3 +105,51 @@ def test_one_answer_per_question_in_order():
     answers = decide(*qs, text="hello")
     assert [a.name for a in answers] == ["risk", "target", "step_done"]
     assert all(a.latency_ms >= 0 for a in answers)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The shop is open today.",
+        "The shop is busy today.",
+        "I wonder if you can open the browser.",
+        "James, can you proofread the first paragraph?",
+        "I thought the library stayed open late.",
+        "I'll send it when I get home.",
+        "I used to play that album in the car.",
+        "There's a long silence at the start.",
+    ],
+)
+def test_addressed_to_agent_ignores_ordinary_speech(text):
+    q = Question("addressed_to_agent", "predicate", "Is this for the agent?")
+    assert decide(q, text=text)[0].probability == 0.3
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Open the shop page.",
+        "Bring up the shop page.",
+        "Pull up the browser.",
+        "Can you open the browser?",
+        "Freefall, can you proofread this?",
+        "Please bookmark this page.",
+        "Read this out loud.",
+    ],
+)
+def test_addressed_to_agent_accepts_requests(text):
+    q = Question("addressed_to_agent", "predicate", "Is this for the agent?")
+    assert decide(q, text=text)[0].probability == 0.85
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Don't open the browser.",
+        "Please don't open the browser.",
+        "Can you not open the browser?",
+    ],
+)
+def test_addressed_to_agent_does_not_treat_negation_as_request(text):
+    q = Question("addressed_to_agent", "predicate", "Is this for the agent?")
+    assert decide(q, text=text)[0].probability == 0.3
