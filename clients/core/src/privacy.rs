@@ -391,6 +391,11 @@ pub struct AxNode {
     /// Password or other protected text: listed by role (`SECURE_ROLE`) and
     /// frame only, never a name or value, and nothing under it is listed.
     pub secure: bool,
+    /// The field takes multiple lines (AT-SPI "text": a text view, a web
+    /// textarea; UIA: an Edit whose value shows a line break). The brain
+    /// keeps it off the single-line fast path; sent as the element's
+    /// `multiline`.
+    pub multiline: bool,
     /// It has keyboard focus (UIA HasKeyboardFocus or the target's focus
     /// window, AT-SPI STATE_FOCUSED). Read so the client knows when typing
     /// would land in a password field; never sent.
@@ -535,6 +540,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
                     placeholder: n.placeholder.clone(),
                     id: n.id.clone(),
                     value: n.value.clone(),
+                    multiline: n.multiline.then_some(true),
                     enabled: (!n.enabled).then_some(false),
                     dialog,
                     x: n.rect[0],

@@ -336,6 +336,7 @@
         "placeholder": {"type": "string"},
         "id": {"type": "string"},
         "value": {"type": "string"},
+        "multiline": {"type": "boolean", "description": "The field takes multiple lines (a text view, a web textarea). The brain keeps it off the single-line fast path; omitted when the client cannot tell (UIA reports no multi-line property on an Edit)."},
         "enabled": {"type": "boolean"},
         "help": {"type": "string", "description": "AX help text (tooltip)."},
         "ancestor": {"type": "string", "description": "For an element with no name: its nearest named ancestor (not a window)."},

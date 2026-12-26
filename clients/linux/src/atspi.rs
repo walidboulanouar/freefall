@@ -102,6 +102,10 @@ pub struct Accessible {
 /// time); the tree of any other application is never walked.
 pub fn to_ax(a: &Accessible, app: TargetBinding) -> AxNode {
     let (role, secure) = role(&a.role_name);
+    // A GTK text view and a web textarea come through as "text"; a GtkEntry
+    // and an <input> as "entry" or "editbar". The gate keeps a multi-line
+    // field off the single-line fast path (src/freefall/safety/gate.py).
+    let multiline = !secure && role == "field" && a.role_name == "text";
     AxNode {
         role: role.to_string(),
         title: some(&a.name),
@@ -111,6 +115,7 @@ pub fn to_ax(a: &Accessible, app: TargetBinding) -> AxNode {
         value: if secure { None } else { a.text.clone() },
         enabled: a.enabled,
         secure,
+        multiline,
         focused: a.focused,
         owner: Some(app),
         rect: a.rect,
@@ -442,6 +447,32 @@ pub mod tests {
         // in a terminal runs a command, so it gets its own role.
         assert_eq!(role("terminal"), ("terminal", false));
         assert_eq!(role("entry"), ("field", false));
+    }
+
+    #[test]
+    fn a_text_view_is_flagged_multi_line_and_an_entry_is_not() {
+        // The gate keeps a multi-line field off the single-line fast path: a
+        // GTK text view and a web textarea come through as "text", a GtkEntry
+        // and an <input> as "entry".
+        let app = TargetBinding { pid: 3, start_time: 4 };
+        let acc = |role: &str, name: &str, y: i64| Accessible {
+            role_name: role.into(),
+            name: name.into(),
+            enabled: true,
+            rect: [0, y, 100, 20],
+            ..Default::default()
+        };
+        let mut win = acc("frame", "Notes", 0);
+        win.children = vec![
+            acc("text", "Body", 40),
+            acc("entry", "Title", 10),
+            acc("push button", "Save", 70),
+        ];
+        let (table, _) = element_table(&[to_ax(&win, app)], app, [300, 200]);
+        let by = |t: &str| table.iter().find(|e| e.title.as_deref() == Some(t)).unwrap();
+        assert_eq!(by("Body").multiline, Some(true));
+        assert_eq!(by("Title").multiline, None);
+        assert_eq!(by("Save").multiline, None);
     }
 
     #[test]

@@ -405,6 +405,46 @@ fn background_refuses_focus_stealing_element_lines_and_says_why() {
 }
 
 #[test]
+fn a_fast_line_the_field_refuses_says_ax_focus_failed() {
+    // The gate let this line run without a decider call because the element
+    // would take it through accessibility, so when that fails the client says
+    // so (`ax_focus_failed`) and keeps the reason, and the brain checks the
+    // line the normal way (src/freefall/brain/loop.py). A line without the
+    // flag keeps the plain error.
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    h.tree.borrow_mut().extend([button("Search", [600, 300, 80, 30], true)]);
+    h.ax_act_fail
+        .borrow_mut()
+        .replace("bad_command: focus was refused".into());
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+
+    let el = json!({"table": "t1", "n": 1});
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {
+                "cmd_id": "c1",
+                "line": "press #1",
+                "frame_seq": 1,
+                "mode": "background",
+                "element": el,
+                "ax_only": true
+            },
+            {"cmd_id": "c2", "line": "press #1", "frame_seq": 1, "mode": "background", "element": el},
+        ]),
+    );
+    assert_eq!(r.len(), 2, "every line gets a result: {r:?}");
+    let why = r[0]["error"].as_str().expect("the flagged line carries its reason");
+    assert!(why.starts_with("ax_focus_failed: "), "{why}");
+    assert!(why.contains("focus was refused"), "the reason stays: {why}");
+    assert_eq!(r[1]["error"], json!("bad_command: focus was refused"));
+}
+
+#[test]
 fn private_capture_stops_for_good_when_the_pid_is_reused() {
     let (mut c, mut brain, h) = session(Mode::DryRun, true);
     assert!(c.capture_once().unwrap());

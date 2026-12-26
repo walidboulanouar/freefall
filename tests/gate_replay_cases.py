@@ -13,7 +13,9 @@ only-tightens test, on macOS, Windows and Linux, with confirmations on and
 off and decider scores 0 and 4. `scripts/gate_replay.py` records what the
 gate of a given source tree answers for each into
 tests/fixtures/gate_replay.json (main and two earlier recorded gates);
-tests/test_gate_always_ask_everyday_and_focus.py checks the gate now against them.
+tests/test_gate_always_ask_everyday_and_focus.py checks the gate now against
+them, exempting only the lines `run_replay` reports as having taken the fast
+path (the field fast path on Windows and Linux).
 
 Only APIs main already has are used here (parse_line, parse_table,
 SafetyGate.assess with context, under and targets), so the same cases run
@@ -320,10 +322,11 @@ def encode(got: dict[str, str]) -> str:
     return "".join(LETTER[got[k]] for k in replay_keys())
 
 
-def run_replay(as_host) -> dict[str, str]:
-    """{f"{id}|{platform}|{confirmations}|{score}": action} for the gate on
-    the import path. `as_host(platform)`: a context manager that reads key
-    names as on that OS (tests/brain_host.py)."""
+def run_replay(as_host) -> tuple[dict[str, str], set[str]]:
+    """({f"{id}|{platform}|{confirmations}|{score}": action}, the keys whose
+    line took the fast path) for the gate on the import path.
+    `as_host(platform)`: a context manager that reads key names as on that OS
+    (tests/brain_host.py)."""
     from freefall.commands import parse_line
     from freefall.decide.fake import FakeDecider
     from freefall.elements import parse_table
@@ -331,6 +334,7 @@ def run_replay(as_host) -> dict[str, str]:
 
     cases = replay_cases()
     out: dict[str, str] = {}
+    fast: set[str] = set()
     for p in PLATFORMS:
         with as_host(p):
             prepared = []
@@ -351,7 +355,9 @@ def run_replay(as_host) -> dict[str, str]:
                     context = kw.pop("context", "")
                     v = g.ordered_verdict(cmd, await g.assess(cmd, None, context, **kw))
                     out[f"{cid}|{p}|{confirmations}|{score}"] = v.action
+                    if v.fast:
+                        fast.add(f"{cid}|{p}|{confirmations}|{score}")
 
             for confirmations, score in SETTINGS:
                 asyncio.run(go(confirmations, score))
-    return out
+    return out, fast

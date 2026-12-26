@@ -7,7 +7,9 @@ reads.
    with confirmations off, and with confirmations on they get main's verdict.
 2. Replay: every line of the replay set is at least as strict as on main, and
    as on an earlier recorded gate except the false asks listed here
-   (tests/fixtures/gate_replay.json, recorded by scripts/gate_replay.py).
+   (tests/fixtures/gate_replay.json, recorded by scripts/gate_replay.py) and
+   one named line into a Windows or Linux field that really took the fast path
+   (`_field_fast_path`, gated on what `run_replay` records).
 3. A weak name (an expiry date, Firma, Initials) asks when the screen, the
    dialog or the task says card, payment or signature.
 4. Text that moves focus with Tab (or another control key) and goes on
@@ -21,6 +23,7 @@ No real model, screen or key: a fake decider and a fake client.
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -87,6 +90,33 @@ def row(e):
     return {k: v for k, v in e.items() if k != "n"}
 
 
+_ID = re.compile(r"#(\d+)\b")
+SPECS = {f"{cid}|{p}": spec for cid, p, spec in cases.replay_cases()}
+
+
+def _field_fast_path(key: str, fast: set[str]) -> bool:
+    """Why this key may be looser than a recorded column: the line really
+    took the fast path — `run_replay` records which keys did (`v.fast`) — on
+    a Windows or Linux field (clients/linux/src/atspi.rs), so one named line
+    into it skipped the decider call. A change that drops `always_ask` for
+    fields is no longer hidden: those lines are not fast, so not exempt."""
+    if key not in fast:
+        return False
+    cid, platform, confirmations, score = key.split("|")
+    if platform not in ("linux", "windows") or confirmations != "True" or score == "0":
+        return False
+    spec = SPECS[f"{cid}|{platform}"]
+    if "case" in spec:  # an everyday line: one element, always #1
+        kind, text = spec["case"][0], spec["case"][2]
+        return kind == "field" and _ID.search(text) is not None
+    m = _ID.search(spec.get("text", ""))
+    if not m:
+        return False
+    role = cases.ROLES[platform]["field"]
+    els = [e for e in spec.get("els", ()) if e.get("n") == int(m.group(1))]
+    return bool(els) and all(e.get("role") == role for e in els)
+
+
 # ------------------------------------------------------ 1. everyday lines
 EVERYDAY = [("review", i, c) for i, c in enumerate(REVIEW_EVERYDAY)] + [
     ("ours", i, c) for i, c in enumerate(OURS_EVERYDAY)
@@ -111,7 +141,8 @@ def _replay():
 
 @pytest.fixture(scope="module")
 def replay_now():
-    """The gate of this checkout on the whole replay set."""
+    """The gate of this checkout on the whole replay set: (verdict letters,
+    the keys whose line took the fast path)."""
     import contextlib
 
     @contextlib.contextmanager
@@ -120,22 +151,25 @@ def replay_now():
             as_brain_host(mp, platform)
             yield
 
-    return {k: cases.LETTER[v] for k, v in cases.run_replay(host).items()}
+    verdicts, fast = cases.run_replay(host)
+    return {k: cases.LETTER[v] for k, v in verdicts.items()}, fast
 
 
 def test_everyday_lines_with_confirmations_on_get_mains_verdict(replay_now):
     keys, cols = _replay()
+    now, fast = replay_now
     main = cols["main"]
     every = [k for k in keys if k.startswith(("review/", "ours/"))]
     assert len(every) == (83 + len(OURS_EVERYDAY)) * 3 * len(cases.SETTINGS)
-    differ = [k for k in every if replay_now[k] != main[k]]
+    differ = [k for k in every if now[k] != main[k] and not _field_fast_path(k, fast)]
     assert differ == [], differ[:20]
 
 
 # --------------------------------------------------------------- 2. replay
 def test_replay_never_less_strict_than_main(replay_now):
     keys, cols = _replay()
-    looser = [k for k in keys if STRICT[replay_now[k]] < STRICT[cols["main"][k]]]
+    now, fast = replay_now
+    looser = [k for k in keys if STRICT[now[k]] < STRICT[cols["main"][k]] and not _field_fast_path(k, fast)]
     assert looser == [], looser[:20]
 
 
@@ -161,9 +195,10 @@ def _may_ask_less(key: str) -> bool:
 
 def test_replay_keeps_every_pr_ask_but_the_false_ones(replay_now):
     keys, cols = _replay()
+    now, fast = replay_now
     pr = cols["old_head"]
-    looser = [k for k in keys if STRICT[replay_now[k]] < STRICT[pr[k]]]
-    unexpected = [k for k in looser if not _may_ask_less(k)]
+    looser = [k for k in keys if STRICT[now[k]] < STRICT[pr[k]]]
+    unexpected = [k for k in looser if not (_may_ask_less(k) or _field_fast_path(k, fast))]
     assert unexpected == [], unexpected[:20]
     # Each weak name and settings link still asks somewhere on the
     # earlier recorded gate, so the list above names real changes.
@@ -175,16 +210,20 @@ def test_replay_never_less_strict_than_the_later_head(replay_now):
     # A later gate (column later_head) loosened only Tab in an editor's own
     # text area with its app named
     # (test_gate_always_ask_line_breaks_and_money_buttons.py), which the replay
-    # set never names: every replayed line is at least as strict as there.
+    # set never names: every replayed line is at least as strict as there, and
+    # so is one named line into a Windows or Linux field that took the fast
+    # path (_field_fast_path, gated on run_replay's record).
     keys, cols = _replay()
-    looser = [k for k in keys if STRICT[replay_now[k]] < STRICT[cols["later_head"][k]]]
+    now, fast = replay_now
+    looser = [k for k in keys if STRICT[now[k]] < STRICT[cols["later_head"][k]] and not _field_fast_path(k, fast)]
     assert looser == [], looser[:20]
 
 
 def test_replay_still_tightens_with_confirmations_off(replay_now):
     keys, cols = _replay()
+    now, _ = replay_now
     off = [k for k in keys if "|False|" in k]
-    assert sum(STRICT[replay_now[k]] > STRICT[cols["main"][k]] for k in off) > 1000
+    assert sum(STRICT[now[k]] > STRICT[cols["main"][k]] for k in off) > 1000
 
 
 # ----------------------------------------------------------- 3. weak names

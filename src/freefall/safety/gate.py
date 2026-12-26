@@ -1741,7 +1741,16 @@ TEXT_VERBS = {"type", "el_type"}
 # fake a text role. AXTextArea is left out (documents, terminals, code
 # editors), and so is AXComboBox (a select-style combo box picks an option,
 # such as Delete, from one typed letter).
-FAST_INPUT_ROLES = {"AXTextField", "AXSearchField"}
+# "field" is the same field on the other clients: AT-SPI's "text", "entry" and
+# "editbar" all come through as "field" (clients/linux/src/atspi.rs). The
+# clients now tell a multi-line one apart: AT-SPI's "text" (a GTK text view, a
+# web textarea) arrives flagged `multiline`, an "entry" or "editbar" unflagged;
+# UIA's Edit has no multi-line property, so a field whose value shows a line
+# break arrives flagged (clients/windows/src/uia.rs). A flagged field stays off
+# the fast path (fast_field), and the client refuses the line with
+# `ax_focus_failed` when AX focus fails instead of clicking or typing at the
+# element's centre, so the brain checks it again.
+FAST_INPUT_ROLES = {"AXTextField", "AXSearchField", "field"}
 FAST_VERBS = {"el_press", "el_type"}
 # A fast line goes to the client with `ax_only`: if the field refuses AX
 # focus, the client refuses the line with this error instead of clicking or
@@ -2627,6 +2636,8 @@ class SafetyGate:
         role = str(el.get("role") or "")
         if role not in FAST_INPUT_ROLES or "secure" in f"{role} {el.get('subrole') or ''}".lower():
             return False
+        if el.get("multiline") is True:
+            return False  # a multi-line field: the single-line fast path is not its contract
         if not element_name(el) or element_dialog(el):
             return False  # unnamed, or in a dialog: the screen decides
         names = element_names(el)
@@ -2820,14 +2831,21 @@ class SafetyGate:
         break rule holds only when the screen or the target names
         credentials or a payment (a password field, a card field, a Pay
         button): a letter typed into a field must not ask.
-        Telling multi-line fields apart in the clients is a follow-up."""
+        The clients now tell a multi-line field apart where they can: AT-SPI's
+        "text" (a text view, a web textarea) arrives flagged `multiline` and
+        keeps a line break like AXTextArea does; UIA's Edit has no multi-line
+        property, so a field whose value shows a line break arrives flagged.
+        An unflagged Windows field can still be a multi-line Edit the value
+        gave nothing away about."""
         text = cmd.args["text"]
         els = self._elements(cmd, targets)
         if _goes_on_after_leaving(text):
             editor = app if self.platform == "macos" else None
             if not (els and all(editor_text_area(e, editor) for e in els)):
                 return TAB_UNREAD
-        if _breaks_then_goes_on(text) and not (els and all(e.get("role") in MULTILINE_ROLES for e in els)):
+        if _breaks_then_goes_on(text) and not (
+            els and all(e.get("role") in MULTILINE_ROLES or e.get("multiline") is True for e in els)
+        ):
             if self.platform == "macos" or _strong_categories([*screen, *els]) & {"credentials", "payment"}:
                 return BREAK_UNREAD
         return ""

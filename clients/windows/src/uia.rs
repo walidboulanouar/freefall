@@ -176,6 +176,9 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
         placeholder: None,
         id: non_empty(&e.automation_id),
         value: if e.is_password { None } else { e.value.clone() },
+        // UIA reports no multi-line property on an Edit: a field whose value
+        // shows a line break is flagged, an empty one stays unflagged.
+        multiline: !e.is_password && e.value.as_deref().is_some_and(|v| v.contains(['\n', '\r'])),
         enabled: e.is_enabled,
         secure: e.is_password,
         focused: e.has_keyboard_focus,
@@ -358,6 +361,22 @@ mod tests {
         // Document is a whole web page or document.
         assert_eq!(role(control::DOCUMENT), "document");
         assert_eq!(role(control::EDIT), "field");
+    }
+
+    #[test]
+    fn a_field_value_with_a_line_break_is_flagged_multi_line() {
+        // UIA has no multi-line property on an Edit: the value is the only
+        // evidence. A line break in it flags the field; a plain value does not.
+        let start = |_pid: u32| Some(99u64);
+        let el = |value: &str| UiaElement {
+            control_type: control::EDIT,
+            name: "Notes".into(),
+            value: Some(value.into()),
+            ..Default::default()
+        };
+        assert!(to_ax(&el("a\nb"), &start).multiline);
+        assert!(!to_ax(&el("ab"), &start).multiline);
+        assert!(!to_ax(&el(""), &start).multiline);
     }
 
     #[test]

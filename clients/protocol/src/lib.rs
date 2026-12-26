@@ -294,6 +294,11 @@ pub struct AxElement {
     pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    /// The field takes multiple lines (a text view, a web textarea): the
+    /// brain keeps it off the single-line fast path. Omitted when the client
+    /// cannot tell (UIA reports no multi-line property on an Edit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiline: Option<bool>,
     /// `Some(false)` for a disabled element; omitted when enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
@@ -390,6 +395,12 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+    /// The gate's fast path allowed this line: act on the element through
+    /// accessibility only, and refuse with `ax_focus_failed` when that fails,
+    /// rather than acting at the element's centre (the brain then checks the
+    /// line the normal way, src/freefall/brain/loop.py).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax_only: Option<bool>,
     /// The user said yes to this line (the brain asked first). The client
     /// types into a password field only with it (`secure_field` otherwise).
     #[serde(default, skip_serializing_if = "Option::is_none")]

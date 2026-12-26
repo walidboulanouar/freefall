@@ -110,6 +110,9 @@ pub struct FakeAccessibility {
     /// Every tree read fails with this error while it is set (a timeout, a
     /// dead AT-SPI bus).
     pub fail: Rc<RefCell<Option<String>>>,
+    /// Every element action fails with this error while it is set: a field
+    /// that refuses AX focus, an editor with no EditableText.
+    pub fail_act: Rc<RefCell<Option<String>>>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -121,6 +124,9 @@ impl Accessibility for FakeAccessibility {
         Ok(self.tree.borrow().clone())
     }
     fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+        if let Some(e) = self.fail_act.borrow().clone() {
+            return Err(e);
+        }
         let name = element.title.clone().or(element.label.clone()).unwrap_or_default();
         self.acted.borrow_mut().push((name, action.clone()));
         Ok(match action {
@@ -214,6 +220,7 @@ pub struct FakeHandles {
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
     pub ax_fail: Rc<RefCell<Option<String>>>,
+    pub ax_act_fail: Rc<RefCell<Option<String>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
@@ -248,6 +255,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
         ax_fail: ax.fail.clone(),
+        ax_act_fail: ax.fail_act.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),

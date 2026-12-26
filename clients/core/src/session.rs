@@ -911,7 +911,14 @@ impl<T: Transport> Client<T> {
             let via = self.post(&c.cmd_id, &events, Some(target))?;
             return Ok(json!({ "via": via, "element": read_back }));
         }
-        let via = self.b.ax.act(target, &current, &action)?;
+        let via = match self.b.ax.act(target, &current, &action) {
+            Ok(via) => via,
+            // `ax_only`: the fast path assumed this element would take the
+            // action through accessibility. Say so, so the brain checks the
+            // line the normal way instead of trusting the fast path's no-op.
+            Err(e) if c.ax_only == Some(true) => return Err(format!("ax_focus_failed: {e}")),
+            Err(e) => return Err(e),
+        };
         self.secure_focus = secure;
         Ok(json!({ "via": via, "element": read_back }))
     }

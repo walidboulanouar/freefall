@@ -294,6 +294,48 @@ def test_a_secure_subrole_is_never_fast():
     assert not SafetyGate(None, platform="macos").fast_field(field)
 
 
+def test_the_other_clients_field_role_takes_the_fast_path():
+    # AT-SPI's "text", "entry" and "editbar" all arrive as "field"
+    # (clients/linux/src/atspi.rs): the same named field under another name.
+    field = el(3, "field", "Search")
+    for line in ("press #3", 'type #3 "x"'):
+        p = parse_line(line, elements=parse_table(payload(field)))
+        v = asyncio.run(SafetyGate(FakeDecider({"risk": 0}), platform="linux").assess(p, None, "Task: x"))
+        assert v.action == "allow" and v.fast and v.backend == "fast path", (line, v)
+    # A password row arrives as its own role, never as this one.
+    assert not SafetyGate(None, platform="linux").fast_field(el(3, "password", "Notes"))
+
+
+def test_a_multi_line_field_stays_off_the_fast_path(monkeypatch):
+    # The clients flag a field that takes multiple lines (AT-SPI "text": a text
+    # view, a web textarea; UIA: an Edit whose value shows a line break). The
+    # single-line fast path is not its contract on any platform.
+    for platform in ("macos", "windows", "linux"):
+        as_brain_host(monkeypatch, platform)
+        field = el(3, "field", "Search", multiline=True)
+        for line in ("press #3", 'type #3 "x"'):
+            d = FakeDecider({"risk": 0})
+            p = parse_line(line, elements=parse_table(payload(field)))
+            v = asyncio.run(SafetyGate(d, platform=platform).assess(p, None, "Task: x"))
+            assert not v.fast and risk_calls(d) == 1, (platform, line, v)
+
+
+def test_a_flagged_multi_line_field_keeps_a_line_break(monkeypatch):
+    # A line break and more text into a field asks as unread when the screen
+    # names a payment (_leaves_field) — unless the field is flagged multi-line:
+    # it keeps the line break like AXTextArea does on macOS.
+    as_brain_host(monkeypatch, "linux")
+    screen = [{"role": "field", "title": "Card number", "x": 4, "y": 34, "w": 60, "h": 8}]
+    cmd = parse_line('type #3 "one\\ntwo"', elements=parse_table(payload(el(3, "field", "Search", multiline=True))))
+    v = asyncio.run(SafetyGate(FakeDecider({"risk": 0}), platform="linux").assess(cmd, None, "Task: x", screen=screen))
+    assert v.action == "confirm" and not v.force, v
+    plain = parse_line('type #3 "one\\ntwo"', elements=parse_table(payload(el(3, "field", "Search"))))
+    v2 = asyncio.run(
+        SafetyGate(FakeDecider({"risk": 0}), platform="linux").assess(plain, None, "Task: x", screen=screen)
+    )
+    assert v2.action == "confirm" and v2.force, v2
+
+
 @pytest.mark.parametrize(
     "text",
     ["one\ntwo", "one\rtwo", "a\u2028b", "a\x0bb", "Jev\tx", "Jev\x1b", "Jev\x19 x", "a\u200bb", "a\u202eb"],

@@ -59,6 +59,11 @@ impl<S: Source> Accessibility for AtspiAx<S> {
             };
         }
         match action {
+            // A press on a text field only focuses it: the press-like AT-SPI
+            // actions on a GTK entry include `activate`, which behaves like
+            // Enter and can submit a form the fast path never showed the
+            // decider. The Windows client plans the same (clients/windows/src/uia.rs).
+            AxAction::Press if element.role == "field" => self.src.grab_focus(&found).map(|_| "ax-focus"),
             AxAction::Press => self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press"),
             AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
             AxAction::Insert(text) => self.src.insert_text(&found, text).map(|_| "ax-insert"),
@@ -72,6 +77,31 @@ mod tests {
     use crate::atspi::tests::{Alive, FakeBus, obj};
     use freefall_client_core::privacy::element_table;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_press_on_a_field_only_focuses_it() {
+        // AT-SPI's press-like actions on a GTK entry include `activate`, which
+        // behaves like Enter: a press the fast path treated as "just focus"
+        // could submit a form with no decider call. The field is focused
+        // instead; a button keeps its press action.
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let mut ax = AtspiAx::new(FakeBus::fixture(), Box::new(Alive(HashMap::from([(10, 7)]))));
+        let region = [100.0, 100.0, 400.0, 300.0];
+        let roots = ax.tree(target, region, [400, 300]).unwrap();
+        let (table, _) = element_table(&roots, target, [400, 300]);
+        let name = table
+            .iter()
+            .find(|e| e.title.as_deref() == Some("Name"))
+            .unwrap()
+            .clone();
+        assert_eq!(name.role, "field");
+        assert_eq!(ax.act(target, &name, &AxAction::Press), Ok("ax-focus"));
+        assert_eq!(ax.src.acted, vec![("focus".into(), obj(":1.5", "/name"))]);
+        ax.src.acted.clear();
+        let go = table.iter().find(|e| e.title.as_deref() == Some("Go")).unwrap().clone();
+        assert_eq!(ax.act(target, &go, &AxAction::Press), Ok("ax-press"));
+        assert_eq!(ax.src.acted, vec![("press".into(), obj(":1.5", "/go"))]);
+    }
 
     #[test]
     fn acts_on_the_listed_object_and_refuses_stale_ones() {
