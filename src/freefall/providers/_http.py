@@ -8,6 +8,7 @@ from typing import Any, AsyncIterator, Callable
 
 import httpx
 
+from .. import __version__
 from ..config import _is_loopback
 from ..redact import redact_provider_text
 from .base import ProviderError, StreamTiming, parse_retry_after
@@ -30,7 +31,8 @@ def timeout_for(url: str) -> httpx.Timeout:
     return LOCAL_TIMEOUT if host and _is_loopback(host) else DEFAULT_TIMEOUT
 
 
-USER_AGENT = "freefall/0.1"
+# Follows the package version, so a release never sends an older one.
+USER_AGENT = f"freefall/{__version__}"
 
 # How long an idle pooled connection is kept for the next call. httpx's own
 # default is 5 s, shorter than the pause between two requests of a user, so
