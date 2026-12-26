@@ -442,7 +442,13 @@ class LiveAgent:
                 # never resend it as if it were the screen now.
                 held = getattr(self.s, "frames_held", None) is not None or (f is not None and self.frame_held(f))
                 if f is not None and prev is not None and idle > self.keepalive_s and not held:
-                    await self.backend.send_frame(f)  # keeps the 120 s idle timer away
+                    try:
+                        await self.backend.send_frame(f)  # keeps the 120 s idle timer away
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        await self._send_failed("screen", exc)
+                        return
                 continue
             # Wait out the gap, but wake early when the user starts talking.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:

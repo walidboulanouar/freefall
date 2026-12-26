@@ -96,3 +96,69 @@ def test_a_refused_frame_is_still_not_an_error():
         await s.live_stop()
 
     asyncio.run(asyncio.wait_for(run(), 5))
+
+
+def test_a_failed_keepalive_frame_send_stops_live_with_a_reason():
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        orig_wait = s.ring.wait_for
+
+        async def fast_wait(pred, timeout=5):
+            return await orig_wait(pred, min(timeout, 0.05))
+
+        s.ring.wait_for = fast_wait
+        await s.live_start()
+        agent = s.live
+        agent.keepalive_s = 0.0
+        s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
+        await asyncio.sleep(0.15)  # first frame sent so keepalive has a previous frame
+
+        agent.backend.idle_s = 999.0
+
+        async def refuse(frame, note=""):
+            raise ConnectionError("keepalive socket closed")
+
+        agent.backend.send_frame = refuse
+        task = pump(agent, "_frames")
+        await asyncio.wait_for(task, 2)
+
+        assert task.exception() is None
+        assert s.live is None
+        last = states(s)[-1]
+        assert last["on"] is False
+        assert last["error"] == "Live stopped: screen could not be sent"
+        assert any("screen: ConnectionError" in e for e in agent.metrics.errors)
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
+def test_a_keepalive_frame_returning_false_keeps_live_running():
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        orig_wait = s.ring.wait_for
+
+        async def fast_wait(pred, timeout=5):
+            return await orig_wait(pred, min(timeout, 0.05))
+
+        s.ring.wait_for = fast_wait
+        await s.live_start()
+        agent = s.live
+        agent.keepalive_s = 0.0
+        s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
+        await asyncio.sleep(0.15)
+
+        calls = []
+        agent.backend.idle_s = 999.0
+
+        async def skip(frame, note=""):
+            calls.append(1)
+            return False
+
+        agent.backend.send_frame = skip
+        await asyncio.sleep(0.2)
+        assert calls and s.live is agent
+        await s.live_stop()
+
+    asyncio.run(asyncio.wait_for(run(), 5))
