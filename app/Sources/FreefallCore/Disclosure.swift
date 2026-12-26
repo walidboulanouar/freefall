@@ -105,10 +105,12 @@ public enum Disclosure {
     /// connected brain reported (`session.created`), named with `recipient`.
     /// A brain the app did not start can use other companies than the app's
     /// settings say (a key in the shell it was started from).
+    /// `brainURL`: where the brain itself runs, named with `brainRecipient`.
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
                                   localBaseURL: String? = nil, voiceLocal: Bool = false,
                                   decider: String? = nil,
-                                  brainSpecs: [String] = [], baseURL: (String) -> String? = { _ in nil }) -> [String] {
+                                  brainSpecs: [String] = [], brainURL: String? = nil,
+                                  baseURL: (String) -> String? = { _ in nil }) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
@@ -119,7 +121,18 @@ public enum Disclosure {
         add(deciderCompany(decider))
         if openAIKey { add("OpenAI") }
         brainSpecs.forEach { add(recipient(spec: $0, baseURL: baseURL)) }
+        add(brainRecipient(brainURL: brainURL))
         return out
+    }
+
+    /// The brain itself, when its address (Settings > Brain) is not on this
+    /// Mac: the screen, voice and app text go to that computer before any
+    /// model sees them, even when the model runs there too. The same words as
+    /// the Windows and Linux clients (`brain_recipient`). nil for a loopback
+    /// address, and for one the app cannot connect to.
+    public static func brainRecipient(brainURL: String?) -> String? {
+        guard let host = brainURL.flatMap(BrainLaunch.sessionURL)?.host, !isLoopback(host: host) else { return nil }
+        return "the brain at \(host)"
     }
 
     /// A self-hosted server off this Mac ("the vLLM server at gpu-box.lan");

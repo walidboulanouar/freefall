@@ -577,10 +577,11 @@ final class AppState: ObservableObject {
         tasks = persistsHistory ? HistoryStore.load() : []
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
-        // Live on, or a new company, asks again.
+        // Live on, or a new company, asks again. That screen never named a
+        // brain on another computer, so that one is asked about.
         consent = Disclosure.Consent.load(stored: d.stringArray(forKey: "disclosureRecipients"),
                                           legacyAccepted: d.bool(forKey: "disclosureAccepted"),
-                                          legacyRecipients: { self.recipients(includeLive: false) })
+                                          legacyRecipients: { self.recipients(includeLive: false).filter { $0 != self.remoteBrain } })
         if d.object(forKey: "disclosureAccepted") != nil {
             d.set(consent.stored, forKey: "disclosureRecipients")
             d.removeObject(forKey: "disclosureAccepted")
@@ -628,6 +629,15 @@ final class AppState: ObservableObject {
     /// company from the recipients. The setting alone never counts.
     var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) }
 
+    /// The brain in use: the open session's, else the one Settings > Brain
+    /// names, which the next connect goes to.
+    var brainAddress: String { session?.config.brainURL.absoluteString ?? brainURL }
+    /// The brain when it runs on another computer: it receives everything
+    /// first, and what it calls local stays on that computer, not here.
+    var remoteBrain: String? { Disclosure.brainRecipient(brainURL: brainAddress) }
+    /// What the disclosure may say about the voice.
+    var voiceStaysOnThisMac: Bool { voiceStaysLocal && remoteBrain == nil }
+
     /// "Voice stays on this Mac" turned on or off: Live streams the microphone
     /// to its model, so turning it on ends Live; then restart our brain.
     func setVoiceLocal(_ on: Bool) {
@@ -640,12 +650,13 @@ final class AppState: ObservableObject {
 
     /// Who receives data: the model's company, the Live model's (only while
     /// Live is on), OpenAI when its key is saved (speech-to-text and the
-    /// safety check), and whoever the connected brain reported it uses.
+    /// safety check), whoever the connected brain reported it uses, and the
+    /// brain itself when it runs on another computer.
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
-                              brainSpecs: brainReportsSpecs,
+                              brainSpecs: brainReportsSpecs, brainURL: brainAddress,
                               baseURL: { self.brainBaseURL(vendor: $0) })
     }
 
@@ -683,13 +694,15 @@ final class AppState: ObservableObject {
         Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
 
-    /// Who receives per-app notes (the planner only), named like the disclosure.
+    /// Who receives per-app notes (the planner, through the brain), named like the disclosure.
     var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        let names = [Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL), remoteBrain]
+            .compactMap { $0 }
+        return names.isEmpty ? nil : Disclosure.list(names)
     }
 
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysOnThisMac, memoryOn: companion.memoryEnabled)
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -702,7 +715,7 @@ final class AppState: ObservableObject {
     /// The streaming indicator line, while connected.
     var sendingText: String {
         Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal, voiceOnly: onlyVoiceLeaves)
+                             active: menuBarActivity.isActive, voiceLocal: voiceStaysOnThisMac, voiceOnly: onlyVoiceLeaves)
     }
 
     /// Apps Private mode can share: running apps with a Dock icon, not Freefall.

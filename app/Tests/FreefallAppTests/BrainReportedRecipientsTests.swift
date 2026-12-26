@@ -84,7 +84,7 @@ struct BrainReportedRecipientsTests {
             state.provider = "Local"
             state.model = "qwen2.5vl:7b"
             state.voiceOn = false
-            state.consent = Disclosure.Consent(accepted: ["OpenAI"])
+            state.consent = Disclosure.Consent(accepted: ["OpenAI", "the brain at gpu-box.lan"])
             var config = SessionConfig()
             config.brainURL = URL(string: brain)!
             let s = ClientSession(config: config)
@@ -118,7 +118,7 @@ struct BrainReportedRecipientsTests {
 
         // A brain on another computer receives the frames, whatever it keeps there.
         let remote = voice(screenLocal: true, brain: "wss://gpu-box.lan:8765/v1/session")
-        #expect(remote.menuBarTitle == "Screen → OpenAI")
+        #expect(remote.menuBarTitle == "Screen → OpenAI, the brain at gpu-box.lan")
         #expect(!remote.sendingText.contains("stay on this Mac"))
     }
 
