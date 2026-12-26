@@ -212,6 +212,42 @@ import Testing
         #expect(Disclosure.ollamaBaseURL(env: [:], configText: nil) == nil)
     }
 
+    /// Ollama on this Mac passes a cloud model's requests on to Ollama's own
+    /// servers: it read "Stays on this Mac" and no consent was asked.
+    @Test func anOllamaCloudModelIsNotThisMac() {
+        func local(_ model: String?, _ url: String? = nil) -> [String] {
+            Disclosure.recipients(provider: "Local", model: model, liveProvider: nil, openAIKey: false, localBaseURL: url)
+        }
+        for model in ["gemma4:cloud", "qwen3-vl:235b-cloud", " Qwen3-VL:235B-Cloud "] {
+            #expect(local(model) == ["Ollama Cloud"], "\(model)")
+            #expect(local(model, "http://127.0.0.1:11434/v1") == ["Ollama Cloud"], "\(model)")
+        }
+        for model in [nil, "", "qwen3-vl:4b-instruct", "cloud-vl:4b", "acme/cloud:7b"] {
+            #expect(local(model, "http://127.0.0.1:11434/v1").isEmpty, "\(model ?? "nil") runs on this Mac")
+        }
+        #expect(local("gemma4:cloud", "http://gpu-box.lan:11434/v1") == ["Ollama Cloud (through the Ollama server at gpu-box.lan)"])
+        // What the user reads, and the consent it needs.
+        let cloud = local("qwen3-vl:235b-cloud")
+        #expect(Disclosure.menuBarTitle(capture: .screen, targetApp: nil, recipients: cloud) == "Screen → Ollama Cloud")
+        #expect(Disclosure.firstRun(recipients: cloud)
+            == "Freefall sends your screen, your voice and the text of the app you are using to Ollama Cloud, while it is running.")
+        #expect(!Disclosure.Consent(accepted: []).covers(cloud), "agreeing that nothing leaves the Mac does not cover it")
+        #expect(!Disclosure.onlyVoiceLeaves(recipients: cloud + ["OpenAI"], stt: "openai:gpt-4o-mini-transcribe",
+                                            screenLocal: true, live: false, cloudReplies: false))
+    }
+
+    /// The same for what a connected brain reports, whichever vendor reaches
+    /// Ollama, and named once when the settings say it too.
+    @Test func anOllamaCloudModelTheBrainReportsIsNamed() {
+        for spec in ["ollama:gemma4:cloud", "openai-compatible:qwen3-vl:235b-cloud", "structured:ollama:gemma4:cloud"] {
+            #expect(Disclosure.recipient(spec: spec) == "Ollama Cloud", "\(spec)")
+        }
+        #expect(Disclosure.recipient(spec: "ollama:gemma3:4b") == nil)
+        #expect(Disclosure.recipient(spec: "openrouter:acme/some-cloud") == "OpenRouter", "a company's own model name")
+        #expect(Disclosure.recipients(provider: "Local", model: "gemma4:cloud", liveProvider: nil, openAIKey: false,
+                                      brainSpecs: ["ollama:gemma4:cloud", "local", "off"]) == ["Ollama Cloud"])
+    }
+
     /// Stored as the accepted set; an install that accepted the old plain
     /// flag counts as accepted for the current recipients (Live off).
     @Test func consentLoadsTheSetOrMigratesTheOldFlag() {

@@ -95,6 +95,15 @@ import Testing
         #expect(ModelChoice.visionModel(["llama3:8b", " "]) == nil)
     }
 
+    /// Ollama lists the cloud models a user added next to the pulled ones.
+    /// They do not run on this Mac, so they are never the Local pick.
+    @Test func aCloudModelIsNeverTheLocalPick() {
+        #expect(ModelChoice.visionModel(["qwen3-vl:235b-cloud", "gemma3:cloud"]) == nil)
+        #expect(ModelChoice.visionModel(["qwen3-vl:235b-cloud", "qwen2.5vl:7b"]) == "qwen2.5vl:7b")
+        let pick = ModelChoice.firstWorking(keySaved: { _ in false }, chatgpt: .unchecked, ollamaModels: ["qwen3-vl:235b-cloud"])
+        #expect(pick.provider == "Demo")
+    }
+
     @Test func onlyAPickBelowTheMeasuredSafeProvidersAndTheChatGPTPlanCanImprove() {
         #expect(!ModelChoice.mayImprove(provider: "OpenRouter", picks: picks))
         #expect(!ModelChoice.mayImprove(provider: "OpenAI", picks: picks))

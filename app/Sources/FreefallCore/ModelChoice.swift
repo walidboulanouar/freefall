@@ -78,12 +78,15 @@ public enum ModelChoice {
                               "moondream", "gemma3", "granite3.2-vision", "mistral-small3", "-vl", "vision"]
 
     /// A pulled Ollama model that can see the screen: the Local default when
-    /// it is pulled, else the first that looks like a vision model.
+    /// it is pulled, else the first that looks like a vision model. Never a
+    /// cloud model: Ollama lists those too, and they do not run on this Mac.
     public static func visionModel(_ pulled: [String]) -> String? {
         let names = pulled.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let local = BrainLaunch.provider(named: "Local").defaultModel
         if names.contains(local) { return local }
-        return names.first { n in visionHints.contains { n.lowercased().contains($0) } }
+        return names.first { n in
+            !Disclosure.isOllamaCloud(model: n) && visionHints.contains { n.lowercased().contains($0) }
+        }
     }
 
     /// Providers with a key, in the Settings order.

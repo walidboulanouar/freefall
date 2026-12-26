@@ -7,8 +7,9 @@
 //! Same rule as the app (`Disclosure.recipient`): offline checks, push to
 //! talk turned off and speech-to-text on this computer send nothing; a
 //! self-hosted server (Ollama, LM Studio, vLLM, Nemotron, OpenAI-compatible)
-//! is named only when its address is not loopback. Unlike the app, a vendor
-//! this list does not know is named by its own id rather than left out.
+//! is named only when its address is not loopback, and an Ollama cloud model
+//! is Ollama Cloud's wherever the server is. Unlike the app, a vendor this
+//! list does not know is named by its own id rather than left out.
 
 use std::net::IpAddr;
 
@@ -91,6 +92,16 @@ fn is_loopback(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+/// An Ollama cloud model (`gemma4:cloud`, `qwen3-vl:235b-cloud`): the Ollama
+/// on this computer passes its requests, frames included, on to Ollama's
+/// servers. The brain's rule (`_ollama_cloud`, safety/egress.py): Ollama also
+/// answers as `openai-compatible`, so the tag counts for every self-hosted
+/// vendor.
+fn ollama_cloud(model: &str) -> bool {
+    let tag = model.trim().to_ascii_lowercase();
+    tag.ends_with(":cloud") || tag.ends_with("-cloud")
+}
+
 /// Who `spec` sends data to; None when it stays on this computer.
 /// `base_url`: a self-hosted vendor's address as the brain reads it (None:
 /// not known here).
@@ -112,12 +123,17 @@ pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Optio
         return Some("OpenRouter".into());
     }
     if let Some(label) = self_hosted(&vendor) {
-        return match base_url(&vendor).filter(|u| !u.trim().is_empty()) {
+        let server = match base_url(&vendor).filter(|u| !u.trim().is_empty()) {
             Some(url) if is_loopback(host(url.trim())) => None,
             Some(url) => Some(format!("the {label} server at {}", host(url.trim()))),
             // Ollama, LM Studio, vLLM and Nemotron default to this computer.
             None if vendor != "openai-compatible" => None,
             None => Some(format!("the {label} server set in the brain's config")),
+        };
+        return match server {
+            Some(server) if ollama_cloud(rest) => Some(format!("Ollama Cloud (through {server})")),
+            None if ollama_cloud(rest) => Some("Ollama Cloud".into()),
+            server => server,
         };
     }
     let Some(company) = company(&vendor) else {
@@ -315,6 +331,35 @@ mod tests {
         assert_eq!(
             recipient("openai-compatible:x", &none).as_deref(),
             Some("the OpenAI-compatible server set in the brain's config")
+        );
+    }
+
+    #[test]
+    fn an_ollama_cloud_model_does_not_stay_on_this_computer() {
+        let lo = |_: &str| Some("http://127.0.0.1:11434/v1".to_string());
+        let lan = |_: &str| Some("http://gpu-box.lan:11434/v1".to_string());
+        for spec in [
+            "ollama:gemma4:cloud",
+            "ollama:Qwen3-VL:235B-Cloud",
+            "openai-compatible:qwen3-vl:235b-cloud",
+            "structured:ollama:gemma4:cloud",
+        ] {
+            assert_eq!(recipient(spec, &lo).as_deref(), Some("Ollama Cloud"), "{spec}");
+        }
+        assert_eq!(recipient("ollama:gemma4:cloud", &none).as_deref(), Some("Ollama Cloud"));
+        assert_eq!(
+            recipient("ollama:gemma4:cloud", &lan).as_deref(),
+            Some("Ollama Cloud (through the Ollama server at gpu-box.lan)")
+        );
+        for local in ["ollama:gemma3:4b", "ollama:cloud-vl:4b"] {
+            assert_eq!(recipient(local, &lo), None, "{local}");
+        }
+        // The consent step asks for it, and the first line of a run says it.
+        let c = created("ollama:qwen3-vl:235b-cloud", "local", "off", false);
+        assert_eq!(recipients(&c, &none), ["Ollama Cloud"]);
+        assert_eq!(
+            line(&c, &none),
+            "hosted services the brain sends screen, text or audio to: Ollama Cloud (planner)"
         );
     }
 

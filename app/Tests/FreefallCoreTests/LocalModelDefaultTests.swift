@@ -22,4 +22,11 @@ import Testing
         #expect(other.contains("ollama pull llava:13b once in Terminal."))
         #expect(!other.contains("GB"), "the size is known only for the default")
     }
+
+    @Test func aCloudModelIsNotCalledLocal() {
+        let cloud = BrainLaunch.localPullHint(model: "qwen3-vl:235b-cloud")
+        #expect(!cloud.contains("no cloud") && !cloud.contains("Ollama on this Mac"))
+        #expect(cloud.contains("your screen goes to Ollama's servers"))
+        #expect(cloud.contains("ollama pull qwen3-vl:235b-cloud"))
+    }
 }

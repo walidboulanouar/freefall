@@ -66,6 +66,18 @@ struct ProviderSwitchConsentTests {
         #expect(calls.specs.isEmpty, "no brain for Anthropic before the user accepts it")
     }
 
+    /// Still Local, but the new model runs on Ollama's servers.
+    @Test func anOllamaCloudModelIsAskedForLikeANewCompany() {
+        let (s, calls) = localUser()
+        s.model = "qwen3-vl:235b-cloud"
+        s.brainSettingsChanged()
+        #expect(calls.disclosures == 1 && s.needsDisclosure && calls.specs.isEmpty)
+        #expect(s.disclosureNewLine == "New since you last agreed: Ollama Cloud.")
+        #expect(!s.disclosureText.contains("this Mac only"))
+        s.acceptDisclosure()
+        #expect(calls.specs == ["ollama:qwen3-vl:235b-cloud"])
+    }
+
     /// The app's own stop works off the main thread, then goes on to the question.
     @Test func theRealStopGoesOnToTheQuestion() async throws {
         let (s, calls) = localUser(realStop: true)

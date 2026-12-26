@@ -287,6 +287,10 @@ public enum BrainLaunch {
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let local = provider(named: "Local")
         let name = m.isEmpty ? local.defaultModel : m
+        if Disclosure.isOllamaCloud(model: name) {
+            return "\(name) runs on Ollama Cloud, not on this Mac: your screen goes to Ollama's servers. Install Ollama, "
+                + "then run ollama signin and ollama pull \(name) once in Terminal."
+        }
         let size = name == local.defaultModel ? " (a 3.3 GB download)" : ""
         return "Ollama on this Mac. No key, no cloud. Install Ollama, then run ollama pull \(name) once in "
             + "Terminal\(size). Freefall never downloads it for you."

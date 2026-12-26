@@ -187,7 +187,9 @@ model only when you named one (`decider` / `stt` in the config file,
 `FREEFALL_DECIDER` / `FREEFALL_STT`, `--decider` / `--stt`). Both
 clients print at the start of every run which hosted services the brain sends
 the screen, text or audio to, from its `session.created`; a job an older brain
-does not report is printed as "an unknown service". `Freefall.AppImage brain`
+does not report is printed as "an unknown service". An Ollama cloud model
+(`ollama:gemma4:cloud`) is printed as Ollama Cloud, not as a model on this
+computer. `Freefall.AppImage brain`
 and `freefall-brain.cmd` run by hand do not add the flag.
 
 On Linux, if `--brain URL` selects an endpoint other than the default
