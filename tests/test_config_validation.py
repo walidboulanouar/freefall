@@ -101,3 +101,19 @@ def test_valid_values_still_load(tmp_path):
         False,
         ["com.apple.Safari"],
     )
+
+
+def test_cwd_config_cannot_disable_dry_run_or_change_turn_limits(tmp_path, monkeypatch):
+    from freefall.config import CWD_CONFIG_UNTRUSTED
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "freefall.toml").write_text(
+        "dry_run = false\nmax_turns = 999\nmax_seconds = 9999.0\nmax_tokens = 99999\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(None)
+    assert {"dry_run", "max_turns", "max_seconds", "max_tokens"} <= CWD_CONFIG_UNTRUSTED
+    assert cfg.dry_run is True
+    assert cfg.max_turns != 999
+    assert cfg.max_seconds != 9999.0
+    assert cfg.max_tokens != 99999
