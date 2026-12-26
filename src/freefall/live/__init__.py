@@ -39,6 +39,7 @@ LIVE_VENDORS = {
     "qwen": "qwen",
     "qwen-omni": "qwen",
     "dashscope": "qwen",
+    "groq-live": "groq",
     "fake": "fake",
 }
 
