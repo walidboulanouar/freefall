@@ -186,6 +186,27 @@ def test_a_busy_screen_counts_frames_and_skips_uploads_the_table_answers(bench, 
     assert FakeProvider.stream is stream and FakeDecider.decide is decide
 
 
+@pytest.fixture
+def reject_proxy_discovery(monkeypatch):
+    from websockets.asyncio import client
+
+    def unexpected_proxy(uri):
+        pytest.fail("offline benchmark tried to use a system proxy")
+
+    monkeypatch.setattr(client, "get_proxy", unexpected_proxy)
+
+
+def test_offline_trace_never_asks_for_a_system_proxy(bench, tmp_path, monkeypatch, reject_proxy_discovery):
+    from freefall.server import dispatch, session
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set(dispatch.SCRIPTED_VENDORS))
+    monkeypatch.setattr(session, "make_stt", session.make_stt)
+    a = args(tmp_path, scenario="scroll")
+    (run,) = asyncio.run(bench.main_async(a))["scroll"]
+    assert run["ok"] and run["planner_turns"] == 0
+
+
 def test_every_result_file_says_it_is_a_simulator_run_with_a_stub_model(bench):
     fake = bench.run_label(dict(planner="fake", ttft_ms=1200, decide_ms=400, stt_ms=300))
     assert fake["kind"] == "simulator" and fake["not_a_real_model_run"] is True
@@ -367,7 +388,7 @@ def test_loop_steps_split_a_log_into_steps_idle_and_cancelled_turns(bench):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the brain's control socket is POSIX; Windows uses a file")
-def test_launch_to_ready_starts_a_fresh_brain_in_a_scratch_home(bench, tmp_path):
+def test_launch_to_ready_starts_a_fresh_brain_in_a_scratch_home(bench, tmp_path, reject_proxy_discovery):
     """--launch: a brain process per run, reached over its real port, with
     HOME in the scratch folder (no user config, nothing in the real ~/.freefall)."""
     import shutil
