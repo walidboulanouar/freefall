@@ -196,8 +196,8 @@ class EarlyTranscriber:
         self.stats.wait_ms = (time.perf_counter() - t0) * 1000
         return text
 
-    def cancel(self) -> None:
-        """Drop any early run (the recording was discarded)."""
+    def cancel(self) -> asyncio.Task | None:
+        """Discard the recording and return the run so its owner can await cleanup."""
         task = self._task
         if task is not None:
             if task.done():
@@ -206,3 +206,4 @@ class EarlyTranscriber:
             else:
                 task.cancel()
         self._task, self._valid, self._snap_noise_db = None, False, None
+        return task
