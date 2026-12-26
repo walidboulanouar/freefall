@@ -457,6 +457,24 @@ _model: Model | None = None
 _lock = threading.Lock()  # one load, and one utterance at a time
 
 
+def language_fallback(spec: str, hint: str) -> str | None:
+    """The fixed language used for auto or an unsupported hint, without loading a model."""
+    from .languages import normalize_language
+
+    model = MODELS.get(spec)
+    if model is None or not model.languages:
+        return None  # no fixed language list, so there is no fallback to report
+    code = normalize_language(hint)
+    if code in model.languages:
+        return None
+    # A warm recognizer keeps the default it picked at load time, even if
+    # the user's language preferences have changed since then.
+    loaded = _model
+    if loaded is not None and loaded.spec == spec:
+        return loaded.options["language"]
+    return language(model.languages)
+
+
 def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = "") -> str:
     global _model
     with _lock:
