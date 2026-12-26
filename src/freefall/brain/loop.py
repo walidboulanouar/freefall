@@ -2323,7 +2323,8 @@ class Brain:
             if first:
                 await self._release_held_keys(timing, frame)
             return
-        self._repeat_tail = None
+        if cmd.verb != "wait":  # a wait between two copies separates nothing
+            self._repeat_tail = None
         self._showed = True
         if cmd.verb == "inspect":
             self._inspected = True
