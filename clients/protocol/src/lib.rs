@@ -437,6 +437,9 @@ pub struct ErrorEvent {
     /// client may transcribe its own copy on device (the Mac app does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speech_fallback: Option<bool>,
+    /// Push to talk only: the client's id for the recording this error is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -451,6 +454,10 @@ pub struct TaskUpdated {
     pub task_id: Value,
     pub state: String,
     pub title: String,
+    /// Push to talk only: the id of the recording whose transcription started
+    /// this task. Absent for typed tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_id: Option<String>,
 }
 
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.

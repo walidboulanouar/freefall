@@ -416,6 +416,14 @@ class Session:
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
+        # The client's id for the recording being transcribed now (from its
+        # input.audio.end). Echoed on the task.updated the transcription starts
+        # and on audio errors about it, so the app takes the recording the
+        # event is about rather than the oldest one (public #1731).
+        self.transcription_recording = None
+        # task id -> recording id of the task a transcription started; its
+        # task.updated carries the id while it is published.
+        self.task_recording: dict[int, str] = {}
         self.job = None
         # A task list (tasks/queue.py) runs its tasks one after another from
         # this job; each task still runs as `job`. Busy while it runs.
@@ -569,10 +577,10 @@ class Session:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, force=False):
         if value in ("Paused", "Listening"):
             self.held.clear()
-        if value != self.status:
+        if force or value != self.status:
             self.status = value
             await self.emit("computer.label.updated", label=value)
 
@@ -683,6 +691,9 @@ class Session:
             # brain reports this (public #2045).
             screen_local=egress.screen_stays_local(self.cfg),
             **({"routines": True} if "routines" in self.capabilities else {}),
+            # The app matches its recording queue by the recording_id it sends
+            # in input.audio.end; this brain echoes it (public #1731).
+            recording_ids=True,
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
@@ -914,13 +925,15 @@ class Session:
             except Exception:
                 raise exc from None
 
-    async def heard(self, text: str) -> None:
+    async def heard(self, text: str, recording: str | None = None) -> None:
         """A transcript the app made on device after this brain could not
         transcribe the recording: the same path as this brain's own (noise
         tags dropped, a stop word stops, anything else is the user's task)."""
-        await self.listen(b"", transcript=text)
+        await self.listen(b"", transcript=text, recording=recording)
 
-    async def listen(self, pcm, early=None, transcript: str | None = None):
+    async def listen(self, pcm, early=None, transcript: str | None = None, recording: str | None = None):
+        """Transcribe one push to talk. `recording` is the client's id for it:
+        the task it starts and every audio error about it carry the id back."""
         try:
             failure = None
             text = transcript
@@ -937,7 +950,7 @@ class Session:
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
             if not text:
-                await self.emit("error", code="audio", message="No speech heard")
+                await self.emit("error", code="audio", message="No speech heard", **self._recording_field(recording))
                 return
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
@@ -947,7 +960,7 @@ class Session:
                 await self.stop()
                 return
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                await self.start(text, user=True, recording=recording)  # spoken by the user
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -958,6 +971,7 @@ class Session:
                 f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
                 "a speech model on this Mac in Settings > Voice. You can still type.",
                 fallback=True,
+                recording=recording,
             )
         except SpeechOff:
             # public #1220: a local planner sends no voice to a hosted service.
@@ -967,6 +981,7 @@ class Session:
                 "speech service. Pick a speech model on this computer in Settings > Voice, or set stt to "
                 "choose one. Nothing was sent. You can still type.",
                 fallback=True,
+                recording=recording,
             )
         except AudioTooLong as exc:
             # DeepSeek takes 120 s at most: say so instead of failing silently.
@@ -974,36 +989,52 @@ class Session:
                 f"Too long ({math.ceil(exc.seconds)} s). Say it in parts.",
                 f"That was {math.ceil(exc.seconds)} s of speech; {exc.vendor_label} transcribes at most "
                 f"{exc.limit_s:.0f} s at a time. Nothing was sent. Say it in shorter parts, or type it.",
+                recording=recording,
             )
         except SpeechSetting as exc:
             # Nothing about the recording changes this: name the setting the
             # user has to fix, and keep the (credential-free) reason for brain.log.
             # This brain could not transcribe, so the app may still try its
             # own on-device speech (speech_fallback), as for any refused setting.
-            await self.audio_error(exc.short, exc.detail, fallback=True)
+            await self.audio_error(exc.short, exc.detail, fallback=True, recording=recording)
         except LocalSpeechError as exc:
-            await self.audio_error(_fit(str(exc), "Speech model not ready. See Settings."), exc.detail, fallback=True)
+            await self.audio_error(
+                _fit(str(exc), "Speech model not ready. See Settings."), exc.detail, fallback=True, recording=recording
+            )
         except MissingKey as exc:
             # Speech was recognized; the model has no key. Same code and words
             # as a typed request, so the app can send the user to Settings.
             self.last_error = str(exc)
-            await self.emit("error", code="missing_key", message=str(exc))
+            await self.emit("error", code="missing_key", message=str(exc), **self._recording_field(recording))
         except Exception as exc:
             await self.audio_error(
                 failure or _transcription_error(self.cfg.stt, exc),
                 describe_error(exc),
                 fallback=failure is None,  # only when transcription itself failed
+                recording=recording,
             )
 
-    async def audio_error(self, short: str, detail: str, fallback: bool = False) -> None:
+    @staticmethod
+    def _recording_field(recording: str | None) -> dict:
+        """`recording_id` for an event about a recording, or nothing (old clients send no id)."""
+        return {"recording_id": recording} if recording else {}
+
+    async def audio_error(self, short: str, detail: str, fallback: bool = False, recording: str | None = None) -> None:
         """A push-to-talk failure: `short` is the whole line the app's overlay
         shows (at most OVERLAY_CHARS), `detail` the reason, kept for brain.log.
         `fallback`: this computer's speech-to-text could not transcribe the
         recording, so the app may transcribe its own copy on device
-        (`speech_fallback`, Apple's on-device speech on macOS)."""
+        (`speech_fallback`, Apple's on-device speech on macOS).
+        `recording`: the client's id for the recording the error is about."""
         self.last_error = detail
         log(f"push to talk: {short} {redact(detail)}" if detail != short else f"push to talk: {short}")
-        await self.emit("error", code="audio", message=short, **({"speech_fallback": True} if fallback else {}))
+        await self.emit(
+            "error",
+            code="audio",
+            message=short,
+            **({"speech_fallback": True} if fallback else {}),
+            **self._recording_field(recording),
+        )
 
     async def receive(self, msg):
         if isinstance(msg, bytes):
@@ -1050,6 +1081,9 @@ class Session:
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
             case "input.audio.end":
+                recording = d.get("recording_id")
+                if recording is not None and (not isinstance(recording, str) or not recording or len(recording) > 64):
+                    raise ValueError("invalid recording_id")
                 if self.audio_overflow:
                     self.audio_overflow = False
                     self.drop_audio()
@@ -1057,6 +1091,7 @@ class Session:
                         f"Over {MAX_TALK_S} s. Say it in parts.",
                         f"That push to talk ran past {MAX_TALK_S} s, the most Freefall transcribes at a "
                         "time. Nothing was sent. Say it in shorter parts, or type it.",
+                        recording=recording,
                     )
                     return
                 # Both are ordinary at the talk keys, not protocol errors: a
@@ -1064,16 +1099,27 @@ class Session:
                 # second utterance can end while the first is transcribing.
                 if self.transcription and not self.transcription.done():
                     self.drop_audio()  # never prepend it to the next utterance
-                    await self.emit("error", code="audio_busy", message="Still transcribing, try again")
+                    await self.emit(
+                        "error",
+                        code="audio_busy",
+                        message="Still transcribing, try again",
+                        **self._recording_field(recording),
+                    )
                     return
                 if not self.audio:
-                    await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
+                    await self.emit(
+                        "error",
+                        code="audio_empty",
+                        message="No audio: hold the talk keys",
+                        **self._recording_field(recording),
+                    )
                     return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                self.transcription_recording = recording
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early, recording=recording))
                 self.audio.clear()
             case "input.text.append":
                 replay = d.get("replay", False)
@@ -1255,6 +1301,9 @@ class Session:
                 if not routine and self._published_tasks.get(t.id) == version:
                     continue
                 data = self.describe(t)
+                recording = self.task_recording.get(t.id)
+                if recording:
+                    data["recording_id"] = recording
                 if routine and data["state"] == "done":
                     # Always sent, even when "done" already went out without it.
                     data["routine"] = candidate.payload()
@@ -1413,7 +1462,9 @@ class Session:
             raise DryRunOnly()
         return self.brain(provider, decider, planning=True, model=model)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, carry=None):
+    async def start(
+        self, text, mode=None, provider=None, decider=None, key=None, user=False, carry=None, recording=None
+    ):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not.
@@ -1421,6 +1472,8 @@ class Session:
         carry: the brain of an earlier task of the same task list; what it
         sent counts as sent, so the planner asks before sending again
         (public #95), as within one task.
+        recording: the client's id for the push to talk whose transcription
+        started this task; its task.updated carries the id back.
 
         A request the user types or says while a planner task or a task list
         runs is queued after it (queue_next), not refused as busy. Live
@@ -1435,12 +1488,12 @@ class Session:
             and not (self.stopping or self.acting)
             and self.plain_request(text, provider)
         ):
-            return await self.queue_next(text, mode, provider, decider, user)
+            return await self.queue_next(text, mode, provider, decider, user, recording=recording)
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
         if key is None and (listed := queue.split(text)) is not None:
-            return await self.start_list(listed, mode, provider, decider, user)
+            return await self.start_list(listed, mode, provider, decider, user, recording=recording)
         self.validate_mode(mode or self.mode)
         routine = None
         if user and key is None and provider is None:
@@ -1464,7 +1517,7 @@ class Session:
                 if intent.kind == "type":
                     # "type hunter2": the task title holds the value; it is stored as its length.
                     remember_typed(intent.text)
-                return self.start_instant(text, intent, mode, decider, user=user)
+                return self.start_instant(text, intent, mode, decider, user=user, recording=recording)
         self.require_key(provider or self.cfg.provider)
         previous = self.mode
         self.mode = mode or self.mode
@@ -1476,6 +1529,10 @@ class Session:
         if carry is not None:
             b.carry_sends(carry)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        if recording:
+            self.task_recording[t.id] = recording
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
@@ -1486,7 +1543,7 @@ class Session:
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
 
-    async def start_list(self, listed, mode=None, provider=None, decider=None, user=False):
+    async def start_list(self, listed, mode=None, provider=None, decider=None, user=False, recording=None):
         """A task list (tasks/queue.py): every task goes into the task list
         at once (queued, so the app and MCP show them), the first one starts
         now through `start` exactly as a single task would (its refusals
@@ -1499,7 +1556,9 @@ class Session:
         if user:
             self.user_tasks.update(ids)
         try:
-            first = await self.start(listed.items[0], mode, provider, decider, key=ids[0], user=user)
+            first = await self.start(
+                listed.items[0], mode, provider, decider, key=ids[0], user=user, recording=recording
+            )
         except Exception:
             for tid in ids:
                 self.tasks.done(tid)
@@ -1522,7 +1581,7 @@ class Session:
         now = self.clock.now()
         return instant.match(text, last_scroll=self.last_scroll, now=now, platform=self.platform, app=app) is None
 
-    async def queue_next(self, text, mode=None, provider=None, decider=None, user=False):
+    async def queue_next(self, text, mode=None, provider=None, decider=None, user=False, recording=None):
         """A request that arrives while a task or a task list runs: the next
         task(s) of the list, after the ones already in it, instead of a
         "busy" refusal. A single task running becomes the first task of a
@@ -1536,7 +1595,7 @@ class Session:
         if self.list is None:
             if self.list_job is not None and not self.list_job.done():
                 await asyncio.wait([self.list_job])  # the list is reporting its end: start as usual
-                return await self.start(text, mode, provider, decider, user=user)
+                return await self.start(text, mode, provider, decider, user=user, recording=recording)
             if self.current is None or (running := self.tasks.get(self.current)) is None:
                 raise ValueError("busy, stop the active task first")
             self.list = (queue.TaskList([running.title]), [(running.id, None, None, None, False)])
@@ -1549,6 +1608,8 @@ class Session:
         added = []
         for item in more.items:
             t = self.tasks.add(item)
+            if recording:
+                self.task_recording[t.id] = recording
             if user:
                 self.user_tasks.add(t.id)
                 self.list_typed.add(t.id)
@@ -1872,10 +1933,12 @@ class Session:
             "for anything else, say it in more words so the model plans it"
         )
 
-    def start_instant(self, text, intent, mode=None, decider=None, user=False):
+    def start_instant(self, text, intent, mode=None, decider=None, user=False, recording=None):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
+        if recording:
+            self.task_recording[t.id] = recording
         if user:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
@@ -2141,10 +2204,13 @@ class Session:
 
     async def stop_for_guard(self):
         """The frame guard tripped: end Live and any running task now, so no
-        further model call happens in this session."""
+        further model call happens in this session. The client hears Paused:
+        the transcription it was running is cancelled and the recordings it
+        was waiting to have answered are dropped (public #1731)."""
         self.last_error = f"frame guard tripped: {self.frame_guard.tripped}"
         await self.live_stop()
         await self.stop(False)
+        await self.label("Paused", force=True)
 
     @contextmanager
     def live_turn(self):
@@ -2243,6 +2309,7 @@ class Session:
             cancelled = []
             tools = []
             self.drop_audio()
+            self.transcription_recording = None
             self.audio_overflow = False
             if self.live is not None:
                 # Live act/draw/delegate tools, not the one calling stop (the
@@ -2286,7 +2353,11 @@ class Session:
             # cancelled while waiting.
             self.stopping = False
         if notify:
-            await self.label("Paused")
+            # Say so even when the label was already Paused: a Stop (the app's
+            # button, Esc twice, a spoken stop) is how the app knows the
+            # recording it was transcribing is answered. Its label change
+            # alone missed a second stop while the brain stayed Paused.
+            await self.label("Paused", force=True)
             await self.publish_tasks()
 
     @property

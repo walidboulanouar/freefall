@@ -509,6 +509,10 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
     /// to the app that started it. Absent from any other brain.
     public var owner_proof: String? = nil
+    /// The brain echoes the recording_id sent in input.audio.end on the
+    /// task.updated a transcription starts and on audio errors about it.
+    /// Absent from older brains.
+    public var recording_ids: Bool? = nil
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {
@@ -675,10 +679,15 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
     /// "user" when the user started it (typed, spoken, re-activated); "model"
     /// for a task the model added. Memory keeps only "user" tasks.
     public var origin: String?
-    public init(taskID: String, state: String, title: String, notes: [String]? = nil, origin: String? = nil) {
+    /// Push to talk only: the id of the recording whose transcription started
+    /// this task (the one sent in input.audio.end). Absent for typed tasks.
+    public var recording_id: String?
+    public init(taskID: String, state: String, title: String, notes: [String]? = nil, origin: String? = nil,
+                recording_id: String? = nil) {
         self.task_id = taskID
         self.state = state
         self.title = title
+        self.recording_id = recording_id
         self.notes = notes
         self.origin = origin
     }
@@ -703,6 +712,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
             notes = nil
         }
         origin = try? c.decode(String.self, forKey: .origin)
+        recording_id = try? c.decode(String.self, forKey: .recording_id)
         routine = try? c.decode(RoutinePlan.self, forKey: .routine)
     }
 }
@@ -741,11 +751,14 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
     /// Push to talk only: the brain could not transcribe the recording, so the
     /// app may transcribe its own copy on device (docs/PROTOCOL.md).
     public var speech_fallback: Bool?
+    /// Push to talk only: the client's id for the recording this error is about.
+    public var recording_id: String?
 
-    public init(code: String, message: String, speech_fallback: Bool? = nil) {
+    public init(code: String, message: String, speech_fallback: Bool? = nil, recording_id: String? = nil) {
         self.code = code
         self.message = message
         self.speech_fallback = speech_fallback
+        self.recording_id = recording_id
     }
 }
 

@@ -88,3 +88,28 @@ def test_dropped_jpeg_is_not_reused(session):
         session.media(packet(2, jpeg))
     assert decode.call_count == 1
     assert session.ring.newest().changed
+
+
+def test_guard_trip_acknowledges_paused_to_drop_waiting_recordings():
+    """The frame guard cancels the transcription and drops its audio; the app
+    must hear Paused, or it keeps waiting on recordings that will never get an
+    answer (public #1731)."""
+    sent = []
+
+    async def run():
+        class WS:
+            async def send(self, msg):
+                sent.append(json.loads(msg) if isinstance(msg, str) else msg)
+
+        s = Session(Config(provider="fake:scripted", decider="local"), ws=WS())
+        try:
+            s.frame_guard = FrameGuard([[0, 0, 10, 10]])
+            s.media(packet(1, encode_jpeg(Image.new("RGB", (80, 60), "white"))))
+            async with asyncio.timeout(3):
+                while not any(e["type"] == "computer.label.updated" and e["data"]["label"] == "Paused" for e in sent):
+                    await asyncio.sleep(0.01)
+            assert s.transcription_recording is None
+        finally:
+            await s.close()
+
+    asyncio.run(run())
