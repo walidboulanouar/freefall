@@ -83,6 +83,7 @@ from ..typed_text import scrub as scrub_typed
 from ..types import Frame
 from ..platforms import resolve_platform
 from .prompt import build_context, system_prompt
+from .auto_zoom import automatic_inspect
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -910,6 +911,7 @@ class Brain:
         self._early_answers: list = []
         self._decide_blip: float | None = None  # the last _decide failed with a blip: seconds before asking again
         self.last_point = None  # PointResult of the last `point` line
+        self._zoom_attempted = False
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
@@ -2012,6 +2014,7 @@ class Brain:
         self._showed = True
         if cmd.verb == "inspect":
             self._inspected = True
+            self._zoom_attempted = True
         # Focus as planned when this line streamed in, not after the lines
         # planned since (a later click may already have moved it).
         focused = self._focus_at.pop(id(cmd), None)
@@ -2027,6 +2030,7 @@ class Brain:
         # A note belongs to the task at dispatch, even if the active task
         # changes while we wait for the client to accept the command. A CLI
         # run keeps its notes on its own task (note_task_id).
+        crop_index = len(self.extra_images)
         note_task_id: int | None = None
         if cmd.verb == "note":
             if self.note_task_id is not None:
@@ -2205,6 +2209,9 @@ class Brain:
                 if res.error == STOPPED_BEFORE_SEND:
                     self._skip_stopped(cmd, timing, held, typed_state)
                     return
+        # Keep the original crop for older clients, held frames and failed captures.
+        if cmd.verb == "inspect" and crop_index < len(self.extra_images) and res.detail is not None:
+            self.extra_images[crop_index] = res.detail
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):
             self._note_focus_moved()
@@ -2527,6 +2534,7 @@ class Brain:
 
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
+        answer_start = len(self.said)
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         # Regenerate zoom labels only if the retry still sees the same frame.
@@ -2821,6 +2829,37 @@ class Brain:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
+            # Wait for the full answer and all acknowledged lines. Never turn a
+            # truncated, interrupted or acting response into another operation.
+            if (
+                not self._zoom_attempted
+                and not self._turn_mutated
+                and not self._refused_turn
+                and not (stopped or rejected or cut or guard.missing or self._stopping())
+                and turn < self.cfg.max_turns
+                and self._showed
+            ):
+                answer = "\n".join(self.said[answer_start:] + [self._done_summary or ""])
+                request = self.transcript[-1] if self.transcript else self.task
+                line = automatic_inspect(request, answer, frame)
+                if line:
+                    cmd = parse_line(line, width=frame.width, height=frame.height)
+                    if isinstance(cmd, Command):
+                        now = self.clock.now()
+                        n_cmds += 1
+                        self._turn_commands = n_cmds
+                        timing = ActionTiming(turn, n_cmds, line, obs_t, request_t, now, now, now)
+                        await self._dispatch(cmd, timing, frame)
+                        if self._inspected and not self._stopping():
+                            self._done_summary = None
+                            fresh = any(im.label.startswith("fresh close-up") for im in self.extra_images)
+                            self.feedback.append(
+                                "Automatic zoom supplied the requested detail. Read it now and answer. "
+                                "Use the overview for coordinates."
+                                if fresh
+                                else "Automatic zoom could not obtain fresh detail. Report that limitation "
+                                "if the original crop is unreadable. Do not claim a fresh capture."
+                            )
         except (asyncio.CancelledError, Exception) as exc:
             if isinstance(exc, Exception):
                 # The dispatcher re-raises its own failures here too; only the
@@ -3865,6 +3904,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._zoom_attempted = False
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:

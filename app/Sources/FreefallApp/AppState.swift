@@ -155,6 +155,7 @@ final class AppState: ObservableObject {
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String {
         didSet {
+            if provider != oldValue { allDisplays = false }
             defaults.set(provider, forKey: "provider")
             if !pickingFirstModel { providerPickedForMe = false }  // the user chose: never picked again
         }
@@ -219,7 +220,29 @@ final class AppState: ObservableObject {
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
-    @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }
+    @Published var rememberAllDisplays = false {
+        didSet { defaults.set(rememberAllDisplays && allDisplays, forKey: "rememberAllDisplays") }
+    }
+    @Published var allDisplays = false {
+        didSet {
+            if !allDisplays { rememberAllDisplays = false }
+            if oldValue != allDisplays { captureChanged(true) }
+        }
+    }
+    @Published var adaptiveZoom = true {
+        didSet { captureChanged(allDisplays && oldValue != adaptiveZoom) }
+    }
+    var canUseAllDisplays: Bool {
+        captureMode == .screen && provider == "Local" && autoStartBrain &&
+            Disclosure.localServer(baseURL: localBaseURL) == nil && !live && !wantsLive && mode != .background
+    }
+    @Published var captureMode: CaptureMode {
+        didSet {
+            defaults.set(captureMode.rawValue, forKey: "captureMode")
+            if captureMode == .app && allDisplays { allDisplays = false }
+            else { captureChanged(oldValue != captureMode) }
+        }
+    }
     @Published var privateApp: String { didSet { defaults.set(privateApp, forKey: "privateApp"); captureChanged(oldValue != privateApp && captureMode == .app) } }
     /// The companies the user accepted in the disclosure (what Freefall
     /// sends, and to whom). Stored as a set, so turning Live on or switching
@@ -550,6 +573,10 @@ final class AppState: ObservableObject {
         // test's AppState never touches the user's history (public #1445).
         persistsHistory = store === AppState.store
         tasks = persistsHistory ? HistoryStore.load() : []
+        if d.bool(forKey: "rememberAllDisplays") && canUseAllDisplays {
+            allDisplays = true
+            rememberAllDisplays = true
+        }
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
@@ -1005,6 +1032,8 @@ final class AppState: ObservableObject {
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
+        cfg.allDisplays = allDisplays && canUseAllDisplays && cfg.ownerToken != nil
+        cfg.adaptiveZoom = cfg.allDisplays && adaptiveZoom
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
@@ -1417,6 +1446,10 @@ final class AppState: ObservableObject {
     func setLive(_ on: Bool) {
         if on == live { return }
         liveError = nil
+        if on && (session?.config.allDisplays == true || (allDisplays && canUseAllDisplays)) {
+            overlay.model.showError("Turn off All displays in Privacy before starting Live.")
+            return
+        }
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
@@ -1623,6 +1656,9 @@ final class AppState: ObservableObject {
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
         var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
+        if c.detail == true && out.ok {
+            s.text = out.observed["detail_jpeg"] == nil ? "Used overview crop" : "Captured a fresh close-up"
+        }
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }

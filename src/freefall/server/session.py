@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import os
 import struct
 import sys
 import time
@@ -67,6 +68,7 @@ TASK_PATH = frozenset(
         "WireSink",
         "scripted",
         "routines",
+        "drive_trace",
     }
 )
 _task_path_loaded = False
@@ -79,7 +81,7 @@ def load_task_modules() -> None:
     global _task_path_loaded, Image, sync_held, EarlyTranscriber, early_enabled
     global AudioTooLong, LocalURLError, MissingSTTKey, SpeechOff, make_stt, setting_detail
     global BrainConfig, REFUSED_STUCK, _http, TypedLine, Recording
-    global DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted, routines
+    global DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted, routines, drive_trace
     if _task_path_loaded:
         return
     kept = {name: value for name, value in globals().items() if name in TASK_PATH}
@@ -93,7 +95,7 @@ def load_task_modules() -> None:
     from ..safety.gate import TypedLine
     from ..tasks.routines import Recording
     from . import routines
-    from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+    from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, drive_trace, scripted
 
     globals().update(kept)
     _task_path_loaded = True
@@ -782,6 +784,10 @@ class Session:
             self._validated_jpeg = (payload, w, h)
         prev = self.ring.newest()
         meta = {"client_ts": ts, "display": self.display}
+        if self.display == 0 and 0 in self.displays and 1 < len(self.displays) <= 65:
+            meta["overview"] = self.displays
+            if "overview.detail" in self.capabilities and self.capture_mode == "screen" and self.frame_guard is None:
+                meta["adaptive_zoom"] = True
         if self._frame_generation:
             meta["hold_generation"] = self._frame_generation if self.frames_held is None else -1
         self.ring.push(
@@ -1072,6 +1078,14 @@ class Session:
                         self.resolve(current, r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
+                    if d["confirm_id"] in self.pending and d.get("resolution") in (
+                        "approved",
+                        "declined",
+                        "countdown_expired",
+                        "state_changed",
+                        "no_overlay",
+                    ):
+                        drive_trace(self, "prompt", d["resolution"])
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
                 await self.stop()
@@ -1689,6 +1703,11 @@ class Session:
                     self.last_planned = (t.id, b)  # also when stopped: what it sent was sent
             if self.list is not None and any(e[0] == t.id for e in self.list[1]):
                 self.ends[t.id] = result.status  # read by list_status
+            if os.getenv("FREEFALL_DISPLAY_DEBUG") == "1" and getattr(b, "zoom_report", ""):
+                report = b.zoom_report
+                if b.window_plan and b.window_plan.clicked:
+                    report += ", closure verified" if b.window_plan.verified else ", closure unverified"
+                log(f"task {t.id} automatic zoom: {report}")
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
