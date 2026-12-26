@@ -2922,6 +2922,8 @@ class Brain:
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
+        from ..providers.groq import is_groq_url
+
         prompt = system_prompt(
             self.space,
             pointer=self.pointer is not None and not self.cfg.guide,
@@ -2932,6 +2934,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            compact_draw=is_groq_url(getattr(self.provider, "base_url", "")),
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(

@@ -107,6 +107,14 @@ answer "text"                             (a written answer card: full detail, \
 - When the user asks a question instead of giving a task, write the answer in full with answer "...", then done.
 """
 
+# Shorter overlay/answer instructions for tightly rate-limited acting sessions
+# (e.g. Groq free tier); keeps every core mark and answer "..." while saving tokens.
+COMPACT_DRAW_SECTION = """
+Overlay / answers (shown on screen, never clicked):
+box X Y W H "label" | arrow X1 Y1 X2 Y2 "label" | step K X Y "label" | label X Y "text" | clear
+answer "text"  (written answer card, \\n for newlines; use for questions, then done)
+"""
+
 _PROMPTS = {
     "macos": _TEMPLATE.format(
         os_name="macOS", modifier="cmd", shortcuts=_MAC_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
@@ -262,6 +270,7 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    compact_draw: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -280,6 +289,8 @@ def system_prompt(
     the v1 Guide prompt and no drawing section.
     draw_visible: the drawings are in the screenshots (capability
     `draw.visible`): the prompt says which marks are the model's own.
+    compact_draw: replace DRAW_SECTION with COMPACT_DRAW_SECTION in acting
+    modes to save tokens on tightly rate-limited endpoints; Guide is untouched.
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
@@ -289,6 +300,8 @@ def system_prompt(
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
+    elif compact_draw and not guide:
+        prompt = prompt.replace(DRAW_SECTION, COMPACT_DRAW_SECTION)
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
         if guide:
