@@ -86,9 +86,32 @@ struct FrameGateDriftTests {
         #expect(MaskTests.luma(frames[0].jpeg).px[60 * 160 + 80] < 10)
         let after = MaskTests.luma(frames[1].jpeg).px
         #expect(after[60 * 160 + 80] > 240 && after[70 * 160 + 120] < 10)
-        #expect(frames[1].changedRect == [0, 0, 160, 120])
+        #expect(frames[1].changedRect == [68, 48, 64, 34])  // both locations, including padding
         #expect(frames[2].changedRect == [])
         #expect(frames.allSatisfy { $0.changedRects == nil })
+        var history = FrameHistory()
+        for (i, f) in frames.enumerated() {
+            history.record(seq: f.seq, ts: Double(i), changedRect: f.changedRect, changedRects: f.changedRects)
+        }
+        #expect(history.isStale(seq: frames[0].seq, now: 3, point: (80, 60)))
+        #expect(history.isStale(seq: frames[0].seq, now: 3, point: (120, 70)))
+        #expect(!history.isStale(seq: frames[0].seq, now: 3, point: (10, 60)))
+        #expect(!history.isStale(seq: frames[1].seq, now: 3, point: (120, 70)))
+    }
+
+    @Test func aVaultOnAnotherDisplayKeepsTheRawChangesReported() throws {
+        var frames: [CapturedFrame] = []
+        let c = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { frames.append($0) }
+        c.display = SecureFieldMaskTests.area
+        c.secureFields = { _ in .mask([]) }
+        c.passwordManagerWindows = { [] }
+        let pb = try SecureFieldMaskTests.white()
+        c.process(pb, status: nil, displayTime: nil, captured: nil)
+        c.passwordManagerWindows = { [CGRect(x: 10, y: 65, width: 10, height: 10)] }
+        corners(pb, 0)
+        c.process(pb, status: nil, displayTime: nil, captured: nil)
+        try #require(frames.count == 2)
+        #expect(frames[1].changedRects?.count == 2)
     }
 
     @Test func aChangeLostDuringAPrivacyHoldSurvivesTheNextHeartbeat() throws {

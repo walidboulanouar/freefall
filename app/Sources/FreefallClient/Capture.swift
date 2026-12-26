@@ -745,15 +745,17 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             fields = f + hiddenWindows()
             shown = nil
         }
-        let layout = FrameLayout(width: width, height: height, area: area, hidden: fields,
-                                 shown: shown?.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) })
+        let mapping = Mapping(shotW: width, shotH: height, display: area)
+        let visible = shown.map { CaptureSource.maskRects(windows: $0, mapping: mapping) }
+        let hidden = Self.fieldRects(fields, width: width, height: height, area: area, visible: visible)
+        let layout = FrameLayout(width: width, height: height, area: area, hidden: hidden, shown: visible)
         let heartbeatDigest = changed?.isEmpty == true ? pixelDigest(pb) : nil
         let jpeg: Data
         var windows: Int?
         let savedPixels: Data?
         if let digest = heartbeatDigest,
            let last = previous,
-           last.inputs.layout.sameCoverage(as: layout),
+           last.inputs.layout == layout,
            last.inputs.digest == digest,
            Self.samePixels(pb, as: last.inputs.pixels) {
             // The same picture with the same masks and identical pixel bytes: nothing to encode.
@@ -762,9 +764,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             savedPixels = last.inputs.pixels
         } else {
             savedPixels = heartbeatDigest != nil ? Self.pixelRows(pb) : nil
-            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
-            if let shown {
-                guard let out = Self.maskedJPEG(image, windows: shown, width: width, height: height, area: area,
+            let image = Self.redacted(CIImage(cvPixelBuffer: pb), rects: layout.hidden, height: height)
+            if let shown = layout.shown {
+                guard let out = Self.maskedJPEG(image, rects: shown, height: height,
                                                 quality: options.jpegQuality, context: ci) else { return }
                 jpeg = out.jpeg
                 windows = out.windows
@@ -870,24 +872,55 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     static func maskedJPEG(_ img: CIImage, windows: [(x: Double, y: Double, w: Double, h: Double)], width: Int, height: Int,
                            area: DisplayGeometry, quality: Double, context: CIContext) -> (jpeg: Data, windows: Int)? {
         let rects = CaptureSource.maskRects(windows: windows, mapping: Mapping(shotW: width, shotH: height, display: area))
+        return maskedJPEG(img, rects: rects, height: height, quality: quality, context: context)
+    }
+
+    private static func maskedJPEG(_ img: CIImage, rects: [[Int]], height: Int, quality: Double, context: CIContext)
+        -> (jpeg: Data, windows: Int)? {
         guard !rects.isEmpty, let data = jpeg(masked(img, rects: rects, height: height), quality: quality, context: context) else {
             return nil
         }
         return (data, rects.count)
     }
 
-    /// Black out `fields` (Quartz global points) in a frame showing `area`,
-    /// rounded outward with a 2 px margin; fields off this frame are ignored.
-    static func redacted(_ img: CIImage, fields: [CGRect], width: Int, height: Int, area: DisplayGeometry) -> CIImage {
-        guard !fields.isEmpty, area.widthPt > 0, area.heightPt > 0 else { return img }
+    /// Rectangles used for both JPEG redaction and change detection. Round
+    /// outward and add the 2 px margin before clipping in Core Image pixels.
+    private static func fieldRects(_ fields: [CGRect], width: Int, height: Int, area: DisplayGeometry,
+                                   visible: [[Int]]? = nil) -> Set<[Int]> {
+        guard !fields.isEmpty, area.widthPt > 0, area.heightPt > 0 else { return [] }
         let sx = Double(width) / area.widthPt, sy = Double(height) / area.heightPt
-        var out = img
+        let extent = CGRect(x: 0, y: 0, width: width, height: height)
+        // In Private mode the gaps around shared windows are already black.
+        // Changes there must not reveal a vault's bounds in the frame metadata.
+        let regions = visible?.map { ciRect($0, height: height) } ?? [extent]
+        var rects = Set<[Int]>()
         for f in fields where [f.origin.x, f.origin.y, f.size.width, f.size.height].allSatisfy(\.isFinite) && f.size.width > 0 && f.size.height > 0 {
             let top = (Double(f.minY) - area.y) * sy
             let px = CGRect(x: (Double(f.minX) - area.x) * sx, y: Double(height) - top - Double(f.height) * sy,
                             width: Double(f.width) * sx, height: Double(f.height) * sy)  // CI is bottom-left
-            let r = px.insetBy(dx: -2, dy: -2).integral.intersection(img.extent)
-            if !r.isNull && !r.isEmpty { out = CIImage(color: .black).cropped(to: r).composited(over: out) }
+            let padded = px.insetBy(dx: -2, dy: -2).integral
+            for region in regions {
+                let r = padded.intersection(region)
+                guard !r.isNull, !r.isEmpty else { continue }
+                rects.insert([Int(r.minX), height - Int(r.maxY), Int(r.width), Int(r.height)])
+            }
+        }
+        return rects
+    }
+
+    static func redacted(_ img: CIImage, fields: [CGRect], width: Int, height: Int, area: DisplayGeometry) -> CIImage {
+        redacted(img, rects: fieldRects(fields, width: width, height: height, area: area), height: height)
+    }
+
+    /// Frame pixels use a top-left origin, Core Image uses bottom left.
+    private static func ciRect(_ r: [Int], height: Int) -> CGRect {
+        CGRect(x: r[0], y: height - r[1] - r[3], width: r[2], height: r[3])
+    }
+
+    private static func redacted(_ img: CIImage, rects: Set<[Int]>, height: Int) -> CIImage {
+        var out = img
+        for r in rects {
+            out = CIImage(color: .black).cropped(to: ciRect(r, height: height)).composited(over: out)
         }
         return out
     }
@@ -896,32 +929,40 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     static func masked(_ img: CIImage, rects: [[Int]], height: Int) -> CIImage {
         var out = CIImage(color: .black).cropped(to: img.extent)
         for r in rects {
-            let ci = CGRect(x: r[0], y: height - r[1] - r[3], width: r[2], height: r[3])  // CI is bottom-left
-            out = img.cropped(to: ci).composited(over: out)
+            out = img.cropped(to: ciRect(r, height: height)).composited(over: out)
         }
         return out
     }
 
-    /// The grid sees unmasked pixels. Compare the geometry actually used
-    /// for each send, including on heartbeats. A vault can occur in both
-    /// window lists, so order and duplicate rectangles must not matter.
+    /// The grid sees unmasked pixels. Compare the masks actually applied to
+    /// each JPEG, including on heartbeats. Moving a window on another display
+    /// must not block a click on this one.
     struct FrameLayout: Equatable {
         let width: Int
         let height: Int
         let area: DisplayGeometry
-        let hidden: [CGRect]
-        let shown: [CGRect]?
+        let hidden: Set<[Int]>  // The vault can be in both the current and previous lists.
+        let shown: [[Int]]?    // Private mode also reports the number of visible windows.
 
-        func sameCoverage(as other: FrameLayout) -> Bool {
-            guard width == other.width, height == other.height, area == other.area else { return false }
-            func sameRects(_ a: [CGRect]?, _ b: [CGRect]?) -> Bool {
-                if a == b { return true }
-                guard let a, let b else { return false }
-                return a.allSatisfy(b.contains) && b.allSatisfy(a.contains)
+        /// Bound only added and removed rectangles. An unchanged field
+        /// elsewhere in the frame should not enlarge the changed box.
+        func change(from old: FrameLayout) -> CGRect? {
+            guard width == old.width, height == old.height, area == old.area,
+                  (shown == nil) == (old.shown == nil) else {
+                return CGRect(x: 0, y: 0, width: width, height: height)
             }
-            return sameRects(hidden, other.hidden) && sameRects(shown, other.shown)
+            var changes = hidden.symmetricDifference(old.hidden)
+            if let shown, let previous = old.shown, shown != previous {
+                changes.formUnion(Set(shown).symmetricDifference(previous))
+            }
+            var box = CGRect.null
+            for r in changes {
+                box = box.union(CGRect(x: r[0], y: r[1], width: r[2], height: r[3]))
+            }
+            return box.isNull ? nil : box
         }
     }
+
     private var lastSentLayout: FrameLayout?
 
     func send(_ jpeg: Data, layout: FrameLayout, changed: [Int]?, windows: Int?, captured: Double? = nil) {
@@ -929,14 +970,29 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let ts = clock.now()
         lastSent = ts
         framesSent += 1
-        let layoutChanged = lastSentLayout.map { !$0.sameCoverage(as: layout) } ?? false
+        let previous = lastSentLayout
+        let maskChange = previous.flatMap { layout.change(from: $0) }
         lastSentLayout = layout
-        // Regions describe only the current raw grid. They cannot explain
-        // a dropped change, new masks or an idle callback with no new grid.
-        let full = missedChange || layoutChanged
+        let box: [Int]?
+        var rects: [[Int]]?
+        if let previous, layout.width < previous.width || layout.height < previous.height {
+            // The new frame's bounds cannot cover all old targets. Unknown
+            // invalidates them without sending coordinates outside the frame.
+            box = nil
+        } else if missedChange {
+            box = [0, 0, layout.width, layout.height]
+        } else if var bounds = maskChange, let raw = changed, raw.isEmpty || raw.count == 4 {
+            if !raw.isEmpty {
+                bounds = bounds.union(CGRect(x: raw[0], y: raw[1], width: raw[2], height: raw[3]))
+            }
+            box = [Int(bounds.minX), Int(bounds.minY), Int(bounds.width), Int(bounds.height)]
+        } else {
+            box = changed  // an unknown raw region stays unknown
+            // The grid describes only raw changes, never a mask move,
+            // a missed frame or a heartbeat without new samples.
+            if changed?.count == 4 { rects = gate.changedRects }
+        }
         missedChange = false
-        let box = full ? [0, 0, layout.width, layout.height] : changed
-        let rects = !full && changed?.isEmpty == false ? gate.changedRects : nil
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: layout.width, height: layout.height, display: layout.area,
                               changedRect: box, changedRects: rects, cropped: layout.area != fullDisplay,
                               windows: windows, captured: captured))
