@@ -69,6 +69,10 @@ names this flag.
 | Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
 | Stop on any desktop | `freefall-linux stop`, or `kill -USR1 <pid>` | same |
 
+If the Wayland stop shortcut is removed or loses its keys, the shortcut
+session closes, or the portal restarts, the monitor stops the run. Rebinding
+the shortcut to another key combination keeps the session alive.
+
 Every run prints at its start which stops are active, for example
 `stop: press the stop shortcut (Super+Escape); or run freefall-linux stop ...;
 or run kill -USR1 4242`, and, on its own line, why one that usually works is
