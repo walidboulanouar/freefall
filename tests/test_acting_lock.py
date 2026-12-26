@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -72,8 +73,18 @@ def test_another_process_holds_it_until_it_dies():
         else:  # no clean exit: the OS lets go of the lock
             os.kill(int(pid), getattr(signal, "SIGKILL", signal.SIGTERM))
         holder.wait(10)
-    with acting.acting():
-        pass
+    # Windows can free the lock some tens of ms after wait() returns (a venv's
+    # python.exe is a launcher whose child exits a moment later): retry for up to 5 s.
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            with acting.acting():
+                pass
+            break
+        except AgentActing:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.02)
 
 
 def test_the_lock_is_fixed_per_user_not_per_data_dir(tmp_path, monkeypatch):
