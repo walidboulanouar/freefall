@@ -259,6 +259,10 @@ def test_live_gaze_moves_and_clears_on_static_screen_even_with_crop_backend():
                 assert_ring(await frames.get(), 160, 60, 32)
                 await hint(s, [])
                 assert (await frames.get()).jpeg == JPEG
+                await hint(s, [40, 50, 16])
+                assert_ring(await frames.get(), 40, 50)
+                # Lose the source without a final [] or another frame.
+                assert (await frames.get()).jpeg == JPEG
             assert s.ring.seq == 2 and agent.metrics.crops_sent == 0
         finally:
             await agent.close()

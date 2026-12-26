@@ -20,11 +20,12 @@ class GazeCircle(NamedTuple):
 
 
 Gaze = Callable[[Frame], GazeCircle | None]
+GAZE_TTL_S = 0.75
 GAZE_HINT = """
 Resolving references to visible items
-- Use gaze only when a black-outlined magenta ring appears on the latest screen. It marks approximate gaze. Never treat the overlay as a control or blindly click its center.
+- A black-outlined magenta ring on the latest screen marks approximate gaze. Ignore it when absent. Never treat the ring as a control or blindly click its center.
 - Follow explicit targets first, including names, positions, and requests about the mouse cursor. For "打开这个", "open this", or similar vague requests, prefer the matching item containing or nearest the ring's center over the cursor, keyboard focus, or first result.
-- In an X feed with several posts, "打开这个" refers to the whole post under the ring. Target its body or timestamp. Only target an embedded link, profile, image, or action button if requested.
+- In a feed, "open this" refers to the whole post under the ring. Target its body or timestamp. Only target an embedded link, profile, image, or action button if requested.
 - Keep the chosen target even if the user looks elsewhere. If the target remains unclear, ask a brief question. Gaze alone never requests or authorizes an action.
 """
 
@@ -52,7 +53,7 @@ class FrameGaze:
             self.point = GazeCircle(*value)
 
     def __call__(self, frame: Frame) -> GazeCircle | None:
-        if frame.seq == self.seq and time.monotonic() - self.updated <= 0.75:
+        if frame.seq == self.seq and time.monotonic() - self.updated <= GAZE_TTL_S:
             return self.point
         return None
 

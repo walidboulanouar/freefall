@@ -360,12 +360,7 @@ public final class ClientSession {
         tap?.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
-        gazeTimer?.invalidate()
-        gazeReader?.stop()
-        gazeReader = nil
-        gazeFrame = nil
-        gazePreview?.close()
-        gazePreview = nil
+        stopGaze()
         connection.close()
     }
 
@@ -492,7 +487,9 @@ public final class ClientSession {
     var captureRestarts = 0
     var captureRestart: DispatchWorkItem?
     /// The displays sleep: a capture cannot start until they wake.
-    var screensAsleep = false
+    var screensAsleep = false {
+        didSet { if screensAsleep { clearGazeFrame() } }
+    }
     var screenObservers: [NSObjectProtocol] = []
     var lockObservers: [NSObjectProtocol] = []
 
@@ -527,6 +524,8 @@ public final class ClientSession {
     func userStoppedSharing(_ source: ScreenCapturer) {
         guard capturer === source, !closed, !sharingStoppedByUser else { return }
         sharingStoppedByUser = true
+        clearGazeFrame()
+        stopGaze()
         cancelCaptureRestart()
         source.stop()
         events.log("capture: stopped by the user; not restarting")
@@ -565,6 +564,7 @@ public final class ClientSession {
     /// says otherwise; a newer schedule replaces a waiting one.
     func scheduleCaptureRestart(of source: ScreenCapturer, after delay: TimeInterval? = nil, why: String) {
         guard !closed, !sharingStoppedByUser else { return }
+        clearGazeFrame()
         cancelCaptureRestart()
         let wait = delay ?? Self.captureRestartDelay(after: captureRestarts)
         captureRestarts += 1
@@ -902,7 +902,7 @@ public final class ClientSession {
         if framesHeld != nil { heldFrames(nil, since: 0) }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         var meta = f.meta
-        if gazeReader != nil {
+        if gazeReader != nil && !sharingStoppedByUser && !screensAsleep && captureRestart == nil && !stopped {
             gazeFrame = f
             meta.gaze = gazePixel(f)
             lastGazeSent = clock.now()
@@ -1578,7 +1578,7 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
-            gazePreview?.hide()
+            clearGazeFrame()
             voice.flush()
             escapePressed()
         }

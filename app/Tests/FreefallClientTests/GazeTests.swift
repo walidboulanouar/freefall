@@ -61,6 +61,37 @@ import Testing
         #expect(GazeSample("[10,NaN,0]") == nil)
     }
 
+    @Test func noRingAcrossARedactedFieldOrVault() throws {
+        let sample = try #require(GazeSample("[10,-400,150]"))
+        // The 16 px ring and the redaction margin span 36 global points here.
+        for x in [-402.0, -367.0, -365.0] {
+            let hidden = CGRect(x: x, y: 140, width: 20, height: 20)
+            #expect(sample.pixel(in: map, now: 10, mask: nil, redactions: [hidden]) { nil } == nil)
+        }
+        let far = CGRect(x: -360, y: 140, width: 20, height: 20)
+        #expect(sample.pixel(in: map, now: 10, mask: nil, redactions: [far]) { nil } == [200, 100, 16])
+    }
+
+    @MainActor @Test func stoppingScreenSharingDiscardsTheSampleAndStopsTheTracker() {
+        var cfg = SessionConfig()
+        cfg.gazeSource = .udp
+        let session = ClientSession(config: cfg)
+        let source = session.newCapturer()
+        session.capturer = source
+        let frame = CapturedFrame(jpeg: Data(), seq: 1, ts: 1, width: 400, height: 200, display: map.display)
+        session.gazeFrame = frame
+        session.screensAsleep = true
+        #expect(session.gazeFrame == nil)
+        session.screensAsleep = false
+        session.gazeFrame = frame
+        session.gazeReader = GazeReader()  // no helper or socket started
+        let timer = Timer(timeInterval: 10, repeats: true) { _ in }
+        session.gazeTimer = timer
+        session.userStoppedSharing(source)
+        #expect(!timer.isValid && session.gazeReader == nil && session.gazeFrame == nil)
+        session.close()
+    }
+
     @Test func sizeChangesApplyWithoutReconnectingAndUseTheCurrentCrop() throws {
         let cfg = SessionConfig()
         #expect(!cfg.showGazeCircle && cfg.gazeRadius == 16)

@@ -27,6 +27,8 @@ public struct CapturedFrame: Sendable {
     public var captured: Double?
     /// Actual private mask used for this JPEG. Stays on the client.
     var maskRects: [[Int]]?
+    /// Password fields and hidden windows in global points. Never put these on the wire.
+    var redactions: [CGRect] = []
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
     public var meta: FrameMeta {
@@ -697,12 +699,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let jpeg: Data?
         var windows: Int?
         var mask: [[Int]]?
+        let redactions: [CGRect]
         if options.guardsFrames {
             // Private mode: only while the bound process instance is
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
             guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid)) else { return }
-            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields + hiddenWindows(), width: width, height: height,
+            redactions = fields + hiddenWindows()
+            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: redactions, width: width, height: height,
                                       area: area)
             guard let out = Self.maskedJPEG(image, windows: appWindows(id.pid),
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
@@ -714,12 +718,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             guard boundAlive(id) else { return }
         } else {
             guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
-            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields + hiddenWindows(), width: width, height: height,
+            redactions = fields + hiddenWindows()
+            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: redactions, width: width, height: height,
                                       area: area)
             jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
         }
         guard let jpeg, !stopped else { return }
-        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured, mask: mask)
+        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured,
+             mask: mask, redactions: redactions)
     }
 
     /// True while the bound process still runs under its pid. Once it exits
@@ -782,13 +788,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return out
     }
 
-    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, captured: Double? = nil, mask: [[Int]]? = nil) {
+    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, captured: Double? = nil,
+              mask: [[Int]]? = nil, redactions: [CGRect] = []) {
         seq &+= 1
         let ts = clock.now()
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows, captured: captured, maskRects: mask))
+                              cropped: area != fullDisplay, windows: windows, captured: captured, maskRects: mask, redactions: redactions))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {

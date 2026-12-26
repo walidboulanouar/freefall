@@ -42,8 +42,18 @@ struct GazeSample {
         (time, x, y) = (a[0], a[1], a[2])
     }
 
-    func pixel(in mapping: Mapping, now: Double, mask: [[Int]]?, radius: Int = 16, stack: () -> [StackedWindow]?) -> [Int]? {
+    func pixel(in mapping: Mapping, now: Double, mask: [[Int]]?, radius: Int = 16,
+               redactions: [CGRect] = [], stack: () -> [StackedWindow]?) -> [Int]? {
         guard (0...0.35).contains(now - time), let p = mapping.toShot(x, y) else { return nil }
+        // Reserve the same two-pixel margin as ScreenCapturer.redacted, on each axis.
+        if !redactions.isEmpty {
+            let d = mapping.display
+            let sx = d.widthPt / Double(mapping.shotW), sy = d.heightPt / Double(mapping.shotH)
+            let pad = radius + 2
+            let region = CGRect(x: d.x + Double(p.x - pad) * sx, y: d.y + Double(p.y - pad) * sy,
+                                width: Double(2 * pad) * sx, height: Double(2 * pad) * sy)
+            guard !redactions.contains(where: { $0.intersects(region) }) else { return nil }
+        }
         if let mask {
             // Keep the whole ring inside the exact mask
             // used to encode this frame, including on subsequent idle updates.
@@ -115,8 +125,23 @@ extension ClientSession {
     }
 
     func clearGazeFrame() {
+        if let frame = gazeFrame, connection.isOpen, !closed {
+            var meta = frame.meta
+            meta.gaze = []
+            send(EventType.mediaFrameMeta, meta)
+        }
         gazeFrame = nil
         gazePreview?.hide()
+    }
+
+    func stopGaze() {
+        gazeTimer?.invalidate()
+        gazeTimer = nil
+        gazeReader?.stop()
+        gazeReader = nil
+        gazeFrame = nil
+        gazePreview?.close()
+        gazePreview = nil
     }
 
     func negotiateGaze(_ c: SessionCreated) {
@@ -131,7 +156,8 @@ extension ClientSession {
         // ScreenCaptureKit can stop producing frames on a still screen.
         // Refresh just the hint for the same seq, never the observation clock.
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            guard let self, self.connection.isOpen, let f = self.gazeFrame else { return }
+            guard let self, self.connection.isOpen, !self.sharingStoppedByUser, !self.screensAsleep,
+                  let f = self.gazeFrame else { return }
             let now = self.clock.now()
             let due = now - self.lastGazeSent >= 0.24
             guard due || self.showGazeCircle else { return }
@@ -152,7 +178,8 @@ extension ClientSession {
         if stopped || (config.captureMode == .app && frame.maskRects == nil) {
             pixel = nil
         } else {
-            pixel = reader.sample?.pixel(in: frame.mapping, now: Date().timeIntervalSince1970, mask: frame.maskRects, radius: gazeRadius) {
+            pixel = reader.sample?.pixel(in: frame.mapping, now: Date().timeIntervalSince1970, mask: frame.maskRects,
+                                         radius: gazeRadius, redactions: frame.redactions) {
                 guard let id = self.capturer?.bound, ProcessIdentity.of(id.pid) == id else { return nil }
                 return self.executor.windowStack(for: id.pid)
             }

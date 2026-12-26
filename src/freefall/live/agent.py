@@ -27,7 +27,7 @@ from PIL import Image, ImageChops
 
 from .. import draw
 from ..audio.utterance import is_stop
-from ..brain.gaze import GAZE_HINT, Gaze, mark_gaze
+from ..brain.gaze import GAZE_HINT, GAZE_TTL_S, Gaze, mark_gaze
 from ..commands import MAX_ACT_LINES, POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
@@ -459,7 +459,9 @@ class LiveAgent:
             )
 
         while True:
-            f = await ring.wait_for(ready, timeout=5)
+            # If the tracker disappears without a clear event, a static screen
+            # must still lose its last marker. Expiry itself sends no notification.
+            f = await ring.wait_for(ready, timeout=GAZE_TTL_S if last_point else 5)
             if f is None:
                 f = ring.newest()
                 idle = getattr(self.backend, "idle_s", 0.0)

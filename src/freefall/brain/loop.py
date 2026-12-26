@@ -1086,8 +1086,12 @@ class Brain:
         """Resolve 'this/that' to an AX element near the cursor via `target`."""
         if not DEICTIC.search(utterance) or not self.ax_chain or not self.cursor or frame.display is None:
             return None
+        m = Mapping.for_frame(frame)
         try:
             gx, gy = self.cursor()
+            # A pointer parked on another display cannot identify an item in this frame.
+            if m.to_shot(gx, gy) is None:
+                return None
             chain = self.ax_chain(gx, gy)
         except Exception:
             return None
@@ -1105,7 +1109,6 @@ class Brain:
         if not answers or answers[0].choice is None:
             return None
         el = dict(labels)[answers[0].choice]
-        m = Mapping.for_frame(frame)
         center = m.to_shot(el.x + el.w / 2, el.y + el.h / 2) if el.w else None
         if center and self.space == NORM1000:
             center = (round(center[0] * 1000 / frame.width), round(center[1] * 1000 / frame.height))
@@ -2570,7 +2573,7 @@ class Brain:
         point = self.gaze(frame) if self.gaze else None
         # Don't tell the planner the user likely means a different item under the mouse.
         hints = self.hints
-        if point is None and self.cursor_hint:
+        if point is None and cursor_px is not None and self.cursor_hint:
             hints = [*hints, self.cursor_hint]
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
