@@ -1243,7 +1243,7 @@ class SessionBrain(Brain):
                         # the table for the newest frame: an earlier line of
                         # the batch may have opened a dialog.
                         newest = self.ring.newest() or frame
-                        self.table = await self.elements.wait_for(newest.seq, frame.width, frame.height)
+                        self.table = await self.elements.wait_for(newest.seq, newest.width, newest.height)
                         self._table_for = newest.seq
                     t = self.clock.now()
                     # The whole batch is known. `i` counts from 1, so
