@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import unicodedata
 
 from ..brain.loop import RunResult
 from ..clock import ActionTiming
@@ -11,7 +12,9 @@ from .dispatch import recoverable
 
 
 def _key(name: str) -> str:
-    return " ".join(name.split()).casefold()
+    # Key on the composed spelling, so a name typed with accents as a base
+    # letter plus a combining mark resolves to the routine it was saved as.
+    return " ".join(unicodedata.normalize("NFC", name).split()).casefold()
 
 
 MAX_ROUTINES = 32
