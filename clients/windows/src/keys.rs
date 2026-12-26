@@ -12,6 +12,7 @@
 //! foreground window. Freefall uses it only in drive mode. Background mode
 //! acts through UI Automation patterns on the bound target instead.
 
+use crate::background;
 use freefall_client_core::lines::Button;
 use freefall_client_core::plan::{Held, PlannedEvent};
 
@@ -354,6 +355,15 @@ impl<'a> TypingWatch<'a> {
         }
         Ok(())
     }
+}
+
+/// As in Background mode, only verify plain typing. Held keys or buttons
+/// can also change the effect of a Drive batch.
+pub fn readback_target(events: &[PlannedEvent], held: &Held) -> Option<String> {
+    if !held.is_empty() {
+        return None;
+    }
+    background::readback_target(events)
 }
 
 /// One SendInput INPUT record, before it becomes the Win32 struct.
@@ -710,6 +720,8 @@ pub fn records_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::background::{MAX_READBACK_CHARS, reads_back_control};
+    use crate::uia::control;
 
     #[test]
     fn named_letters_function_and_layout_keys() {
@@ -1828,5 +1840,79 @@ mod tests {
             let refused = records(&events, [0, 0, 1920, 1080]).expect_err(line);
             assert!(refused.contains("unsupported Windows key"), "{line}: {refused}");
         }
+    }
+
+    #[test]
+    fn readback_target_selects_plain_typing_batches_only() {
+        let empty = Held::default();
+        assert_eq!(
+            readback_target(
+                &[PlannedEvent::Unicode {
+                    text: "hello 1234".into()
+                }],
+                &empty
+            )
+            .as_deref(),
+            Some("hello 1234")
+        );
+        assert_eq!(
+            readback_target(
+                &[
+                    PlannedEvent::Unicode { text: "ab".into() },
+                    PlannedEvent::Sleep { ms: 10 },
+                    PlannedEvent::Unicode { text: "cd".into() },
+                ],
+                &empty
+            )
+            .as_deref(),
+            Some("abcd")
+        );
+        // Empty, non-typing, mixed click+type, control keys and held modifiers skip readback.
+        assert_eq!(readback_target(&[], &empty), None);
+        assert_eq!(
+            readback_target(&[PlannedEvent::Unicode { text: "".into() }], &empty),
+            None
+        );
+        assert_eq!(
+            readback_target(&[PlannedEvent::KeyDown { key: "a".into() }], &empty),
+            None
+        );
+        assert_eq!(
+            readback_target(
+                &[
+                    PlannedEvent::MouseMove { x: 1.0, y: 2.0 },
+                    PlannedEvent::Unicode { text: "hi".into() },
+                ],
+                &empty
+            ),
+            None
+        );
+        for ctrl in ["hi\n", "a\r\nb", "a\tb", "x\x08"] {
+            assert_eq!(
+                readback_target(&[PlannedEvent::Unicode { text: ctrl.into() }], &empty),
+                None,
+                "control characters can submit or shift focus: {ctrl:?}"
+            );
+        }
+        let mut holding = Held::default();
+        holding.apply(&PlannedEvent::KeyDown { key: "control".into() });
+        assert_eq!(
+            readback_target(&[PlannedEvent::Unicode { text: "hi".into() }], &holding),
+            None
+        );
+        assert_eq!(
+            readback_target(
+                &[PlannedEvent::Unicode {
+                    text: "a".repeat(MAX_READBACK_CHARS + 1),
+                }],
+                &empty
+            ),
+            None
+        );
+        assert!(reads_back_control(control::EDIT));
+        assert!(reads_back_control(control::COMBO_BOX));
+        assert!(reads_back_control(control::DOCUMENT));
+        assert!(!reads_back_control(control::BUTTON));
+        assert!(!reads_back_control(control::WINDOW));
     }
 }
