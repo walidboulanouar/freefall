@@ -28,6 +28,7 @@ DEFAULT_PING_MODELS = {
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
     "deepseek": "deepseek:deepseek-flash",
 }
+DOCTOR_PING_TIMEOUT_S = 60.0
 
 
 # --------------------------------------------------------------------- helpers
@@ -351,6 +352,15 @@ async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
     except Exception as exc:
         # Scrubbed before it is cut (describe_error): a URL token or key in the error never prints.
         return False, f"FAIL {describe_error(exc, 160)}"
+
+
+async def _doctor_ping(spec: str, cfg: Config) -> tuple[bool, str]:
+    """Bound a diagnostic without shortening benchmark calls to _ping."""
+    try:
+        async with asyncio.timeout(DOCTOR_PING_TIMEOUT_S):
+            return await _ping(spec, cfg)
+    except TimeoutError:
+        return False, f"FAIL ping timed out after {DOCTOR_PING_TIMEOUT_S:g} s (model access is unverified)"
 
 
 def _is_loopback(url: str) -> bool:
@@ -940,7 +950,7 @@ def cmd_doctor(args) -> int:
         print("\nPing (tiny text requests, provider charges may apply):")
         specs = args.ping_spec or _ping_specs(cfg)
         for spec in specs:
-            ok, message = asyncio.run(_ping(spec, cfg))
+            ok, message = asyncio.run(_doctor_ping(spec, cfg))
             print(f"  {spec:<40} {message}")
             if not ok:
                 failed_pings.append(spec)
