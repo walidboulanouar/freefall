@@ -62,6 +62,30 @@ def test_match_ax_targets_and_ordinals():
     assert get("send button") is None
 
 
+def test_match_ax_plain_client_roles():
+    # Windows/Linux clients send plain roles ("button", "field"); they must
+    # score like the macOS AX names, or "Select button" misses (#3284).
+    win = [
+        dict(role="field", placeholder="Search", id="search-field", x=907, y=558, w=259, h=20),
+        dict(role="button", label="Search", id="search-button", x=1172, y=558, w=57, h=20),
+        dict(role="button", title="Select", id="select", x=366, y=426, w=88, h=28),
+        dict(role="row", title="Jev result 1", id="result-1", x=907, y=612, w=90, h=16),
+        dict(role="row", title="Jev result 2", id="result-2", x=907, y=632, w=90, h=16),
+        dict(role="group", title="Select", id="select-group", x=366, y=460, w=88, h=28),
+    ]
+    get = lambda t: (match_ax(t, win) or ({},))[0].get("id")  # noqa: E731
+    assert get("search field") == "search-field"
+    assert get("the Search button") == "search-button"
+    assert get("select button") == "select"
+    assert get("the Select button") == "select"
+    assert get("second result") == "result-2"
+    # A plain button scores exactly like its AXButton twin.
+    plain = dict(role="button", title="Select", x=0, y=0, w=88, h=28)
+    assert match_ax("select button", [plain])[1] == match_ax("select button", [dict(plain, role="AXButton")])[1] == 1.0
+    # Non-interactive plain roles stay penalized.
+    assert match_ax("select button", [dict(plain, role="group")]) is None
+
+
 def test_voiced_and_resample():
     assert voiced(tone(0.04)) and not voiced(silence(0.04))
     out = resample_pcm16(tone(0.1), 24000, 16000)

@@ -101,6 +101,32 @@ STOP = {
 INTERACTIVE = (
     TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
 )
+# The Windows and Linux clients answer ax.query with plain normalized roles
+# ("button", "field", ...); only macOS sends AX names. Score plain roles as
+# their AX equivalent so a named role ("Select button") matches on every
+# client. "group", "terminal" and "document" stay unmapped: not interactive.
+PLAIN_ROLES = {
+    "button": "AXButton",
+    "field": "AXTextField",
+    "password": "AXSecureTextField",
+    "link": "AXLink",
+    "tab": "AXTab",
+    "menuitem": "AXMenuItem",
+    "cell": "AXCell",
+    "row": "AXRow",
+    "checkbox": "AXCheckBox",
+    "radio": "AXRadioButton",
+    "combobox": "AXComboBox",
+    "slider": "AXSlider",
+    "text": "AXStaticText",
+    "image": "AXImage",
+    "window": "AXWindow",
+}
+
+
+def ax_role(c: dict) -> str:
+    role = c.get("role", "")
+    return PLAIN_ROLES.get(role, role)
 
 
 def words(text: str) -> list[str]:
@@ -142,7 +168,7 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
             1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2)
         )
         s = hit / len(target_words)
-    role = c.get("role", "")
+    role = ax_role(c)
     if roles:
         s = s + 0.3 if role in roles else s * 0.5
     if role == "AXStaticText":
@@ -181,11 +207,9 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     group = [(s, c) for s, c in scored if s >= best - 0.15]
     counts: dict[str, int] = {}
     for _, c in group:
-        counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
+        counts[ax_role(c)] = counts.get(ax_role(c), 0) + 1
     role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))
-    group = sorted(
-        (c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
-    )
+    group = sorted((c for _, c in group if ax_role(c) == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))
     if not group:
         return None
     i = len(group) - 1 if ordinal == -1 else ordinal - 1
