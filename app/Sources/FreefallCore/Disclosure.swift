@@ -12,7 +12,7 @@ public enum Disclosure {
         case "openai", "openai-responses", "openai-realtime", "realtime": return "OpenAI"
         case "openai-decisions", "decisions": return "OpenAI"  // the safety check's Decisions API
         case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
-        case "anthropic", "claude": return "Anthropic"
+        case "anthropic", "claude", "claude-cli", "claude-code": return "Anthropic"  // Claude CLI: the same company, via the user's Claude login
         case "gemini", "google", "gemini-live", "gemini-duplex", "gemini-computer-use": return "Google"
         case "deepseek": return "DeepSeek"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
