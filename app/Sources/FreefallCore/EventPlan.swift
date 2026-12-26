@@ -76,7 +76,6 @@ public struct HeldState: Equatable, Sendable {
 
 public enum EventPlanner {
     public static let scrollPxPerLine = 40
-    public static let typeChunk = 20  // CGEventKeyboardSetUnicodeString takes up to 20 UTF-16 units
 
     public enum PlanError: Error, Equatable { case noMapping }
 
@@ -124,21 +123,10 @@ public enum EventPlanner {
             }
             return [OSEvent(.mouseMove, x: gx, y: gy, flags: f), OSEvent(.scroll, x: gx, y: gy, flags: f, dx: lines(dx), dy: lines(dy))]
         case .type(let text):
-            var evs: [OSEvent] = []
-            var chunk = ""
-            var units = 0
-            for ch in text {
-                let u = ch.utf16.count
-                if units + u > typeChunk {
-                    evs.append(OSEvent(.unicode, flags: f, text: chunk))
-                    chunk = ""
-                    units = 0
-                }
-                chunk.append(ch)
-                units += u
-            }
-            if !chunk.isEmpty { evs.append(OSEvent(.unicode, flags: f, text: chunk)) }
-            return evs
+            // One event per character, like a keyboard. Apps that read key
+            // events themselves (Calculator) take only the first character of
+            // an event: "2+2=" in one event entered just "2".
+            return text.map { OSEvent(.unicode, flags: f, text: String($0)) }
         case .press(let keys):
             let mods = keys.filter(Keys.isModifier)
             let mains = keys.filter { !Keys.isModifier($0) }
