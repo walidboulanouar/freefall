@@ -27,7 +27,9 @@ public enum OpenTarget: Equatable, Sendable {
         guard text.count <= 200, !text.contains("\\"),
               let decoded = text.removingPercentEncoding,
               decoded.rangeOfCharacter(from: .controlCharacters) == nil,
-              let url = URL(string: text, encodingInvalidCharacters: false),
+              let encoded = URL(string: text, encodingInvalidCharacters: false) == nil
+                  ? Self.percentEncodedLink(text) : text,
+              let url = URL(string: encoded, encodingInvalidCharacters: false),
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.user == nil, parts.password == nil else { throw LinkError.invalid }
         if scheme == "mailto" {
@@ -40,6 +42,45 @@ public enum OpenTarget: Equatable, Sendable {
                   parts.port.map({ (1...65535).contains($0) }) ?? true else { throw LinkError.invalid }
         }
         return url
+    }
+
+    /// `text` with its non-ASCII characters percent-encoded (UTF-8) and every
+    /// existing %HH escape left exactly as written. Foundation's
+    /// `encodingInvalidCharacters:true` re-encodes those escapes (after%3A
+    /// became after%253A), which changes the link. Nil when a % is not a valid
+    /// escape, or the text carries a character a link may not hold (whitespace,
+    /// quotes, angle brackets) — the same set Python's link_error refuses.
+    static func percentEncodedLink(_ text: String) -> String? {
+        var out = ""
+        let scalars = Array(text.unicodeScalars)
+        var i = 0
+        while i < scalars.count {
+            let s = scalars[i]
+            if s == "%" {
+                guard i + 2 < scalars.count, isHex(scalars[i + 1]), isHex(scalars[i + 2]) else { return nil }
+                out.unicodeScalars.append(s)
+                out.unicodeScalars.append(scalars[i + 1])
+                out.unicodeScalars.append(scalars[i + 2])
+                i += 3
+                continue
+            }
+            if s.isASCII {
+                if s.value < 0x20 || s.value == 0x7f { return nil }
+                if " \t\n\r\"<>".unicodeScalars.contains(s) { return nil }
+                out.unicodeScalars.append(s)
+            } else {
+                for b in String(s).utf8 { out += String(format: "%%%02X", b) }
+            }
+            i += 1
+        }
+        return out
+    }
+
+    private static func isHex(_ s: UnicodeScalar) -> Bool {
+        switch s {
+        case "0"..."9", "a"..."f", "A"..."F": return true
+        default: return false
+        }
     }
 
     /// Spoken folder names -> path under the home folder ("" = home itself),

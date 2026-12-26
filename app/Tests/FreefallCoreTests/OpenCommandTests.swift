@@ -51,4 +51,31 @@ import Testing
         #expect(resolve("Utilities/Terminal") == nil)  // app names have no slash
         #expect(resolve("~someone") == nil)
     }
+
+    @Test func linkURLPercentEncodesNonASCIIText() throws {
+        let text = "https://www.google.com/search?q=智谱+GLM+Coding+Plan+圣诞+重置+优惠+after%3A2026-12-15"
+        let url = try #require(try OpenTarget.linkURL(text))
+        #expect(url.host == "www.google.com")
+        #expect(url.absoluteString.contains("%E6%99%BA%E8%B0%B1"))
+        // An existing %HH escape is kept exactly: after%3A must not become after%253A.
+        #expect(url.absoluteString.contains("after%3A2026-12-15"))
+        #expect(!url.absoluteString.contains("after%253A"))
+        let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value
+        #expect(q?.contains("after:2026-12-15") == true)
+        #expect(q?.contains("智谱") == true)
+
+        // Mixed escapes stay intact and the query still decodes to the same text.
+        let mixed = "https://example.com/cb?next=https%3A%2F%2Fexample.com%2Fa%26b&x=%20中文%2F&y=a%25b"
+        let m = try #require(try OpenTarget.linkURL(mixed))
+        #expect(m.absoluteString.contains("next=https%3A%2F%2Fexample.com%2Fa%26b"))
+        #expect(m.absoluteString.contains("x=%20%E4%B8%AD%E6%96%87%2F"))
+        #expect(m.absoluteString.contains("y=a%25b"))
+
+        // Still refused: control characters, credentials, whitespace, bad escapes, Unicode host.
+        #expect(throws: OpenTarget.LinkError.self) { try OpenTarget.linkURL("https://example.com/a\u{0007}b") }
+        #expect(throws: OpenTarget.LinkError.self) { try OpenTarget.linkURL("https://user:pass@example.com/") }
+        #expect(throws: OpenTarget.LinkError.self) { try OpenTarget.linkURL("https://example.com/a b") }
+        #expect(throws: OpenTarget.LinkError.self) { try OpenTarget.linkURL("https://example.com/%zz") }
+        #expect(throws: OpenTarget.LinkError.self) { try OpenTarget.linkURL("https://例子.测试/路径") }
+    }
 }
