@@ -61,6 +61,10 @@ pub fn disclosure(a: &Args) -> String {
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
+    if std::env::args().skip(1).eq(["--version"]) {
+        println!("freefall-windows {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
     let a = match runner::cli_args() {
         Ok(a) => a,
         Err(code) => return code,
