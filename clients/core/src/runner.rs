@@ -196,6 +196,10 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
     }))
 }
 
+/// Recognize a first-turn instant command locally, without sending the request.
+/// The callback returns `true` when the user stopped the run and the check should abort.
+pub type InstantCheck = Box<dyn FnOnce(&str, Option<&str>, &mut dyn FnMut() -> bool) -> bool>;
+
 /// What an OS binary adds to [`run`]: the real Private-mode target and the
 /// user-input monitor (low-level hooks on Windows).
 pub struct RunHooks {
@@ -208,6 +212,8 @@ pub struct RunHooks {
     /// The consent step before the first frame. None only for `--fake`
     /// runs, which send the fixture frame, never this computer's screen.
     pub consent: Option<consent::Gate>,
+    /// Only needed if the brain reports a missing planner key.
+    pub is_instant: Option<InstantCheck>,
     /// The owner token of the brain this run started itself (Windows starts
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
@@ -222,6 +228,7 @@ impl RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
             consent: None,
+            is_instant: None,
             owner_token: None,
         }
     }
@@ -312,13 +319,39 @@ pub fn run_with_output(
         output(NO_SCREEN_SENT.into());
         return Ok(());
     };
-    // The brain has no key for its model: say how to fix it first, before the
-    // consent question and the first capture (public #2555), instead of only
-    // after both. The run goes on: instant commands ("scroll down", "type
-    // hi") need no model, and the brain runs them without a key; any other
-    // request ends with the brain's missing_key error, as before.
+    // With a bundled classifier, decide locally before asking for consent
+    // or sending a frame. Other clients retain the up-front key hint.
     if let Some(env) = created.missing_key_env.as_deref() {
-        output(missing_key_fix(env, c.cfg.platform.as_deref()));
+        let message = missing_key_fix(env, c.cfg.platform.as_deref());
+        if let Some(is_instant) = hooks.is_instant {
+            c.poll_user()?;
+            if c.stopped() {
+                output("stopped: Esc pressed twice".into());
+                return Ok(());
+            }
+            let mut poll_err = None;
+            let instant = is_instant(text, a.private.as_deref(), &mut || match c.poll_user() {
+                Ok(_) => c.stopped(),
+                Err(e) => {
+                    poll_err = Some(e);
+                    true
+                }
+            });
+            if let Some(e) = poll_err {
+                return Err(e);
+            }
+            if !c.stopped() {
+                c.poll_user()?;
+            }
+            if c.stopped() {
+                output("stopped: Esc pressed twice".into());
+                return Ok(());
+            }
+            if !instant {
+                return Err(message);
+            }
+        }
+        output(message);
     }
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
@@ -603,6 +636,7 @@ mod tests {
     struct Received {
         frames: usize,
         kinds: Vec<String>,
+        create: serde_json::Value,
     }
 
     /// A WebSocket brain on a free loopback port that answers
@@ -620,6 +654,7 @@ mod tests {
             let mut got = Received {
                 frames: 0,
                 kinds: Vec::new(),
+                create: serde_json::Value::Null,
             };
             while let Ok(msg) = ws.read() {
                 match msg {
@@ -628,7 +663,10 @@ mod tests {
                         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
                         let kind = v["type"].as_str().unwrap_or_default().to_string();
                         let reply = match kind.as_str() {
-                            ev::SESSION_CREATE => Some(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created)),
+                            ev::SESSION_CREATE => {
+                                got.create = v["data"].clone();
+                                Some(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+                            }
                             ev::INPUT_TEXT_APPEND => {
                                 let task = serde_json::json!({"task_id": 1, "state": "done", "title": "t"});
                                 Some(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, 2, &task))
@@ -693,7 +731,8 @@ mod tests {
         let (url, brain) = stub_brain(anthropic_brain());
         let a = parse_args(&s(&["--brain", &url])).unwrap();
         let path = consent_file("bare");
-        let (hooks, asked) = real_hooks(&path, &[]);
+        let (mut hooks, asked) = real_hooks(&path, &[]);
+        hooks.is_instant = Some(Box::new(|_, _, _| panic!("no task to classify")));
         let mut out = Vec::new();
         run_with_output("test", &a, fakes::backends(None).0, hooks, |l| out.push(l)).unwrap();
         let got = brain.join().unwrap();
@@ -704,6 +743,174 @@ mod tests {
             "{out:?}"
         );
         assert!(asked.borrow().is_empty(), "nothing to consent to");
+    }
+
+    #[test]
+    fn a_missing_planner_key_stops_before_consent_capture_and_text() {
+        let mut created = anthropic_brain();
+        let message = missing_key_fix("ANTHROPIC_API_KEY", Some("windows"));
+        created["missing_key_env"] = "ANTHROPIC_API_KEY".into();
+        let (url, brain) = stub_brain(created);
+        let a = parse_args(&s(&["--brain", &url, "--text", "describe this window"])).unwrap();
+        let path = consent_file("no-key");
+        let (mut hooks, asked) = real_hooks(&path, &[Some("yes")]);
+        hooks.is_instant = Some(Box::new(|_, _, _| false));
+        let (backends, h) = fakes::backends(None);
+        let result = run_with("freefall-windows/0.3", &a, backends, hooks);
+        let got = brain.join().unwrap();
+        assert_eq!(result.unwrap_err(), message);
+        assert!(asked.borrow().is_empty());
+        assert!(!path.exists());
+        assert_eq!(*h.grabs.borrow(), 0);
+        assert_eq!(got.frames, 0);
+        assert_eq!(got.kinds, [crate::protocol::ev::SESSION_CREATE]);
+        assert!(!got.create.to_string().contains("describe this window"));
+    }
+
+    #[test]
+    fn a_remembered_grant_cannot_skip_the_missing_key_check() {
+        let path = consent_file("remembered");
+        let (mut hooks, asked) = real_hooks(&path, &[Some("yes")]);
+        hooks
+            .consent
+            .as_mut()
+            .unwrap()
+            .check(&["Anthropic".into()], &mut |_| {}, &mut || {})
+            .unwrap();
+        let grant = std::fs::read(&path).unwrap();
+        asked.borrow_mut().clear();
+
+        let mut created = anthropic_brain();
+        created["missing_key_env"] = "ANTHROPIC_API_KEY".into();
+        let (url, brain) = stub_brain(created);
+        let a = parse_args(&s(&["--brain", &url, "--text", "hi"])).unwrap();
+        hooks.is_instant = Some(Box::new(|_, _, _| false));
+        let (backends, h) = fakes::backends(None);
+        let mut out = Vec::new();
+        let err = run_with_output("freefall-windows/0.3", &a, backends, hooks, |l| out.push(l)).unwrap_err();
+        assert_eq!(err, missing_key_fix("ANTHROPIC_API_KEY", Some("windows")));
+        assert!(asked.borrow().is_empty());
+        assert!(!out.iter().any(|line| line.starts_with("consent:")));
+        assert_eq!(*h.grabs.borrow(), 0);
+        assert_eq!(brain.join().unwrap().kinds, [crate::protocol::ev::SESSION_CREATE]);
+        assert_eq!(std::fs::read(&path).unwrap(), grant);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn stop_before_during_or_after_classification_skips_consent_capture_and_text() {
+        use crate::safety::{UserEvent, UserEventKind};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let double_esc = || {
+            vec![
+                UserEvent {
+                    kind: UserEventKind::KeyDown { escape: true },
+                    tag: 0,
+                    t: 0.1,
+                },
+                UserEvent {
+                    kind: UserEventKind::KeyDown { escape: true },
+                    tag: 0,
+                    t: 0.2,
+                },
+            ]
+        };
+
+        let path = consent_file("stop-classify");
+        let (mut seed_hooks, _) = real_hooks(&path, &[Some("yes")]);
+        seed_hooks
+            .consent
+            .as_mut()
+            .unwrap()
+            .check(&["Anthropic".into()], &mut |_| {}, &mut || {})
+            .unwrap();
+        let grant = std::fs::read(&path).unwrap();
+
+        let run_case = |name: &str, use_yes: bool, prequeue: bool, during: bool, after: bool| {
+            let mut created = anthropic_brain();
+            created["missing_key_env"] = "ANTHROPIC_API_KEY".into();
+            let (url, brain) = stub_brain(created);
+            let mut raw_args = vec!["--brain", &url, "--text", "scroll down"];
+            if use_yes {
+                raw_args.push("--yes");
+            }
+            let a = parse_args(&s(&raw_args)).unwrap();
+            let queue = Rc::new(RefCell::new(if prequeue { double_esc() } else { Vec::new() }));
+            let drain_queue = queue.clone();
+            let called = Rc::new(RefCell::new(false));
+            let called_ref = called.clone();
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let asked_ref = asked.clone();
+            let gate = consent::Gate::new(
+                Some(path.clone()),
+                use_yes,
+                Box::new(move |q: &str, _| {
+                    asked_ref.borrow_mut().push(q.to_string());
+                    Some("yes".into())
+                }),
+            );
+            let label = name.to_string();
+            let hooks = RunHooks {
+                consent: Some(gate),
+                user_events: Box::new(move || std::mem::take(&mut *drain_queue.borrow_mut())),
+                is_instant: Some(Box::new(move |_, _, stop| {
+                    *called_ref.borrow_mut() = true;
+                    if during {
+                        queue.borrow_mut().extend(double_esc());
+                        assert!(stop(), "{label}: stop should observe queued Esc");
+                        return false;
+                    }
+                    if after {
+                        queue.borrow_mut().extend(double_esc());
+                    }
+                    true
+                })),
+                ..RunHooks::fake()
+            };
+            let (backends, h) = fakes::backends(None);
+            let mut out = Vec::new();
+            run_with_output("freefall-windows/0.3", &a, backends, hooks, |l| out.push(l)).unwrap();
+            let got = brain.join().unwrap();
+            assert_eq!(*called.borrow(), !prequeue, "{name}: classifier call mismatch");
+            assert!(asked.borrow().is_empty(), "{name}: consent prompt should not run");
+            assert!(!out.iter().any(|l| l.starts_with("consent:")), "{name}: {out:?}");
+            assert!(out.iter().any(|l| l == "stopped: Esc pressed twice"), "{name}: {out:?}");
+            assert_eq!(*h.grabs.borrow(), 0, "{name}: no capture");
+            assert!(h.ax_reads.borrow().is_empty(), "{name}: no ax read");
+            assert_eq!(got.frames, 0, "{name}: no frame sent");
+            assert!(
+                !got.kinds.iter().any(|k| k == crate::protocol::ev::INPUT_TEXT_APPEND),
+                "{name}: text sent: {:?}",
+                got.kinds
+            );
+            assert_eq!(
+                got.kinds[0],
+                crate::protocol::ev::SESSION_CREATE,
+                "{name}: {:?}",
+                got.kinds
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), grant, "{name}: grant unchanged");
+        };
+
+        run_case("before-remembered", false, true, false, false);
+        run_case("during-remembered", false, false, true, false);
+        run_case("after-remembered", false, false, false, true);
+        run_case("after-yes", true, false, false, true);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn an_older_brain_omitting_the_hint_keeps_normal_consent() {
+        let (url, brain) = stub_brain(anthropic_brain());
+        let a = parse_args(&s(&["--brain", &url, "--text", "describe this window"])).unwrap();
+        let (mut hooks, asked) = real_hooks(&consent_file("older"), &[Some("n")]);
+        hooks.is_instant = Some(Box::new(|_, _, _| panic!("no missing key reported")));
+        let err = run_with("freefall-windows/0.3", &a, fakes::backends(None).0, hooks).unwrap_err();
+        assert_eq!(err, "no screen sent: you did not accept");
+        assert_eq!(asked.borrow().len(), 1);
+        assert_eq!(brain.join().unwrap().frames, 0);
     }
 
     #[test]

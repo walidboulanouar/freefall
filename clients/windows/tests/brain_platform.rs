@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::fakes;
 use freefall_client_core::protocol::BrainEvent;
+use freefall_client_core::runner::{self, RunHooks};
 use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 
@@ -43,6 +44,8 @@ fn brain(provider: &str) -> Option<(Brain, String)> {
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("GEMINI_API_KEY")
         .env_remove("OPENROUTER_API_KEY")
+        .env_remove("FREEFALL_OWNER_TOKEN")
+        .env_remove("FREEFALL_APP_KEYS")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -100,4 +103,53 @@ fn startup_probe_reports_a_missing_model_key_before_any_task() {
         assert!(!visible.contains("no --text: connection check only"), "{visible}");
         assert_eq!(visible.contains("OPENROUTER_API_KEY"), missing, "{visible}");
     }
+}
+
+#[test]
+fn a_keyless_windows_install_can_still_run_instant_commands() {
+    use freefall_client_core::consent::Gate;
+
+    let Some((_b, url)) = brain("openrouter:example") else {
+        return;
+    };
+    let python = PathBuf::from(std::env::var_os("FREEFALL_PYTHON").unwrap());
+    let request = |text: &str, target: Option<&str>, allow: bool| {
+        let mut args = runner::parse_args(&["--brain".into(), url.clone(), "--text".into(), text.into()]).unwrap();
+        args.private = target.map(str::to_string);
+        let (backends, h) = fakes::backends(target.map(|_| runner::FAKE_TARGET));
+        let hooks = RunHooks {
+            is_instant: Some(freefall_windows::brain::instant_check(python.clone())),
+            consent: Some(Gate::new(
+                None,
+                false,
+                Box::new(move |_, _| Some(if allow { "yes" } else { "no" }.into())),
+            )),
+            ..RunHooks::fake()
+        };
+        let outcome = runner::run_with(freefall_windows::CLIENT_NAME, &args, backends, hooks);
+        assert!(h.posted.borrow().is_empty());
+        if outcome.is_err() {
+            assert_eq!(*h.grabs.borrow(), 0, "unexpected capture for {text:?}");
+            assert!(h.ax_reads.borrow().is_empty());
+        } else {
+            assert!(*h.grabs.borrow() > 0);
+        }
+        outcome
+    };
+
+    for text in ["hi", "open the settings and turn on dark mode", "reload"] {
+        let err = request(text, None, true).unwrap_err();
+        assert!(
+            err.contains("Missing model key.") && err.contains("OPENROUTER_API_KEY"),
+            "{err}"
+        );
+    }
+    // Browser-only shortcuts depend on the Private target. Consent still applies.
+    assert_eq!(
+        request("atrás", Some("chrome"), false).unwrap_err(),
+        "no screen sent: you did not accept"
+    );
+    request("atrás", Some("chrome"), true).unwrap();
+    request("scroll down", None, true).unwrap();
+    request("zoom in", None, true).unwrap();
 }
