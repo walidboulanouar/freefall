@@ -5,10 +5,10 @@ The catalog request is a plain GET of the public model list: no key, no
 cookie, no prompt, no screen. It goes to the same host as the provider
 (`config.base_url(vendor) + "/models"`), with a client of its own so no
 default header of the model clients can ride along. The result is cached in
-the profile folder (`data_dir/catalog/<vendor>.json`) with its fetch date for
-24 hours. If a refresh fails, every row is malformed, or no text model is
-left while a cache exists, the cache is used whatever its age and its date
-is shown.
+the profile folder (`data_dir/catalog/<vendor>.json`, or a file of its own for
+each custom endpoint) with its fetch date for 24 hours. If a refresh fails,
+every row is malformed, or no text model is left while a cache exists, that
+endpoint's cache is used whatever its age and its date is shown.
 
 `tested_models.json` (committed next to this file) lists the models that
 passed the Freefall benchmark; they are marked "tested with
@@ -17,6 +17,7 @@ Freefall".
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -28,7 +29,7 @@ from typing import Any, Callable
 
 import httpx
 
-from .config import Config
+from .config import DEFAULT_BASE_URLS, Config
 
 CATALOG_VENDORS = ("openrouter", "vercel")
 TTL_S = 24 * 3600
@@ -194,7 +195,14 @@ def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
 
 
 def cache_path(cfg: Config, vendor: str) -> Path:
-    return Path(cfg.data_dir).expanduser() / "catalog" / f"{vendor}.json"
+    base_url = cfg.base_url(vendor)
+    # Keep existing caches for the public endpoints. A custom endpoint must
+    # fetch its own catalog before its results may be used offline.
+    name = vendor
+    if base_url != DEFAULT_BASE_URLS.get(vendor):
+        digest = hashlib.sha256(base_url.encode("utf-8")).hexdigest()
+        name = f"{vendor}-{digest}"
+    return Path(cfg.data_dir).expanduser() / "catalog" / f"{name}.json"
 
 
 def _valid_cached_model(row: Any) -> bool:
