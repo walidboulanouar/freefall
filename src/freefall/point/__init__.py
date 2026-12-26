@@ -9,6 +9,7 @@ scroll). Each line goes through the safety gate and the client like any other.
     pointer = "dexter"                    dexter-server at FREEFALL_DEXTER_URL
     pointer = "dexter:ws://host:8765/ws"  dexter-server at that URL
 """
+
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
@@ -23,8 +24,14 @@ __all__ = ["Pointer", "PointResult", "PointerError", "get_pointer", "pointer_url
 class Pointer(Protocol):
     name: str
 
-    async def point(self, instruction: str, *, frames, dispatch: Callable[[str], Awaitable[bool]],
-                    should_stop: Callable[[], bool] = ...) -> PointResult: ...
+    async def point(
+        self,
+        instruction: str,
+        *,
+        frames,
+        dispatch: Callable[[str], Awaitable[bool]],
+        should_stop: Callable[[], bool] = ...,
+    ) -> PointResult: ...
 
 
 def pointer_url(spec: str, cfg: Config) -> str:
@@ -38,7 +45,8 @@ def pointer_url(spec: str, cfg: Config) -> str:
     if cleartext_remote(url) and not cfg.dexter_allow_cleartext:
         raise PointerError(
             f"{url} would send app frames to another host unencrypted. Use wss:// or an SSH tunnel to a "
-            "127.0.0.1 port, or set FREEFALL_DEXTER_ALLOW_CLEARTEXT=1 on a network you trust")
+            "127.0.0.1 port, or set FREEFALL_DEXTER_ALLOW_CLEARTEXT=1 on a network you trust"
+        )
     return url
 
 
@@ -46,10 +54,15 @@ def guard_for(cfg: Config) -> Callable[[bytes], None] | None:
     """privacy.check against cfg.pointer_guard_box, or None when unset."""
     if not cfg.pointer_guard_box:
         return None
+    box = cfg.pointer_guard_box
     try:
-        x0, y0, x1, y1 = (int(v) for v in cfg.pointer_guard_box.split(","))
+        x0, y0, x1, y1 = (int(v) for v in box.split(","))
     except ValueError as exc:
-        raise PointerError("pointer_guard_box must be x0,y0,x1,y1") from exc
+        raise PointerError(f"pointer_guard_box must be x0,y0,x1,y1 (got {box!r})") from exc
+    if min(x0, y0) < 0 or x1 <= x0 or y1 <= y0:
+        # An empty or reversed box guards nothing: the privacy check would then
+        # trip on the first frame and blame the screen for a typo.
+        raise PointerError(f"pointer_guard_box must be x0,y0,x1,y1 with 0 <= x0 < x1 and 0 <= y0 < y1 (got {box!r})")
     from ..privacy import check
 
     return lambda jpeg: check(jpeg, (x0, y0, x1, y1))

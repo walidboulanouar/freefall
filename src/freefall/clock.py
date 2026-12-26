@@ -15,10 +15,13 @@ The six clocks for one action (all milliseconds):
 `line_ms` (first token of the line -> newline) is also recorded because it
 shows how long the model took to write the command itself.
 """
+
 from __future__ import annotations
 
 import time
 from dataclasses import asdict, dataclass, field
+
+from .console import pad, truncate
 
 CLOCKS = ("observation", "transport", "inference", "dispatch", "app_response", "feedback")
 
@@ -83,20 +86,48 @@ class ActionTiming:
             v = c[name]
             return f"{short}={'-' if v is None else f'{v:.0f}'}"
 
-        return " ".join(
-            [
-                f("observation", "obs"),
-                f("transport", "net"),
-                f("inference", "inf"),
-                f("line", "line"),
-                f("dispatch", "disp"),
-                f("app_response", "app"),
-                f("feedback", "fb"),
-                f("total", "total"),
-            ]
-        ) + " ms"
+        return (
+            " ".join(
+                [
+                    f("observation", "obs"),
+                    f("transport", "net"),
+                    f("inference", "inf"),
+                    f("line", "line"),
+                    f("dispatch", "disp"),
+                    f("app_response", "app"),
+                    f("feedback", "fb"),
+                    f("total", "total"),
+                ]
+            )
+            + " ms"
+        )
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["clocks"] = self.clocks()
         return d
+
+    def table_row(self) -> str:
+        c = self.clocks()
+        cells = "".join(pad("-" if c[k] is None else f"{c[k]:.0f}", 7, ">") for k in _TABLE_COLUMNS)
+        # By columns, not characters: a CJK command is twice as wide as it is
+        # long, and cutting it by length pushes every number out of its column.
+        cmd = pad(truncate(self.command, 34), 34)
+        return pad(f"{self.turn}.{self.index}", 5) + "  " + cmd + cells
+
+
+_TABLE_COLUMNS = {
+    "observation": "obs",
+    "transport": "net",
+    "inference": "inf",
+    "line": "line",
+    "dispatch": "disp",
+    "app_response": "app",
+    "feedback": "fb",
+    "total": "total",
+}
+
+
+def timing_header() -> str:
+    head = pad("#", 5, ">") + "  " + pad("command", 34) + "".join(pad(s, 7, ">") for s in _TABLE_COLUMNS.values())
+    return head + "\n" + "-" * len(head)

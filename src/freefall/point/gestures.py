@@ -12,6 +12,7 @@ A hold is never sent as a raw button press. It is remembered and sent as one
 `drag X1 Y1 X2 Y2` when Dexter lets go (or a `click` when it did not move), so
 a run that stops mid-hold leaves no button down in the target app.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ from .wire import Rect
 MOVE_MIN_PX = 3  # smaller moves are not worth a command
 DRAG_MIN_PX = 4  # a hold released closer than this is a click
 SCROLL_PX = 40  # one wheel line in Freefall's scroll grammar (EventPlan.scrollPxPerLine)
+MAX_SCROLL_TICKS = 500  # one step's scroll: past this it is not a gesture, and the client posts Int32
 
 
 @dataclass(frozen=True)
@@ -31,8 +33,9 @@ class Gesture:
     ticks: int = 0  # scroll: + up, - down (wheel lines)
 
 
-def classify(rows, held: bool, button_threshold: float = 0.5, scroll_threshold: float = 0.5,
-             scroll_gain: float = 1.0) -> Gesture:
+def classify(
+    rows, held: bool, button_threshold: float = 0.5, scroll_threshold: float = 0.5, scroll_gain: float = 1.0
+) -> Gesture:
     """The gesture one step's rows perform, given whether left was held before."""
     x, y = rows[-1][0], rows[-1][1]
     left = [r[2] > button_threshold for r in rows]
@@ -41,6 +44,7 @@ def classify(rows, held: bool, button_threshold: float = 0.5, scroll_threshold: 
     scroll = sum(r[4] for r in rows if abs(r[4]) >= scroll_threshold) * scroll_gain
     if scroll:
         ticks = int(scroll) or (1 if scroll > 0 else -1)
+        ticks = max(-MAX_SCROLL_TICKS, min(MAX_SCROLL_TICKS, ticks))
         return Gesture("scroll", x, y, ticks)
     presses = sum(1 for before, now in zip([held, *left[:-1]], left) if now and not before)
     if presses >= 2:
@@ -84,7 +88,8 @@ class Lane:
             sx, sy = self.hold_from or (x, y)
             self.hold_from = None
             if abs(sx - x) + abs(sy - y) < DRAG_MIN_PX:
-                out.append(f"click {sx} {sy}")
+                x, y = sx, sy
+                out.append(f"click {x} {y}")
             else:
                 out.append(f"drag {sx} {sy} {x} {y}")
         elif self.held:
@@ -103,7 +108,9 @@ class Lane:
             last = self.cursor
             if last is None or abs(last[0] - x) + abs(last[1] - y) >= MOVE_MIN_PX:
                 out.append(f"move {x} {y}")
-        self.cursor = (x, y)
+        # Pending holds and small moves leave the last commanded point alone.
+        if out:
+            self.cursor = (x, y)
         self.sent.extend(out)
         return out
 

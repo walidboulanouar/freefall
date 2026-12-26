@@ -17,12 +17,30 @@ pub struct Frame {
 }
 
 pub trait Capture {
+    /// Re-read the display layout before bounds are used for a frame
+    /// (#748). Default: no-op for backends that already read live
+    /// coordinates (X11) or cannot change (portal snapshots). The session
+    /// calls this at the top of every capture cycle.
+    fn refresh(&mut self) {}
     fn displays(&self) -> Vec<DisplayInfo>;
     /// `[x, y, w, h]` of a display in global points.
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
-    /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
+    /// On-screen windows of password managers (`privacy::is_password_manager`),
+    /// `[x, y, w, h]` in global points: `grab` blacks them out when the plan
+    /// lists them. Default: none, for a backend that cannot list windows
+    /// (the Wayland portal hands over finished frames).
+    fn password_manager_windows(&self) -> Vec<[f64; 4]> {
+        Vec::new()
+    }
+    /// Private mode: password manager windows when only `target_pid`'s own
+    /// windows can cover its vaults. Default: same as `password_manager_windows`.
+    fn password_manager_windows_for(&self, _target_pid: Option<u32>) -> Vec<[f64; 4]> {
+        self.password_manager_windows()
+    }
+    /// Capture what `plan` allows: its region, masked to `plan.keep` when set,
+    /// with `plan.hide` blacked out (`privacy::black_out`) before encoding.
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
@@ -50,7 +68,32 @@ pub trait Input {
     fn name(&self) -> &'static str;
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.
-    fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String>;
+    fn post(
+        &mut self,
+        events: &[PlannedEvent],
+        mode: Mode,
+        target: Option<TargetBinding>,
+    ) -> Result<&'static str, String>;
+    /// Keys and buttons the agent holds down now (`plan::Held::names`). A
+    /// backend that posts system input tracks them, leaves them out of its
+    /// "user holds a modifier" check, and lets go of them in `release_all`.
+    fn held(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Let go of everything the agent holds; returns what was released. The
+    /// session calls it on Esc twice, user takeover, a failed post, `release
+    /// all` and exit. A backend whose post fails part way through also
+    /// releases before returning the error.
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    /// Let go as a stop does (Esc twice, takeover, a failed post, exit): a
+    /// held mouse button first goes back to where it went down
+    /// (`Held::let_go_events`), so the control it was dragged onto does not
+    /// fire. Backends that hold a button override it.
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        self.release_all()
+    }
 }
 
 /// Every OS seam a client needs, boxed so the session is OS-neutral.

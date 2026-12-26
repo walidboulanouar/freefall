@@ -23,7 +23,8 @@ def test_replay_shows_timings_before_an_incomplete_final_record(tmp_path, capsys
         log_lines(
             {"t": 0, "type": "session", "provider": "fake:offline"},
             {"t": 0.4, "type": "timing", **timing.to_dict()},
-        ).encode() + tail
+        ).encode()
+        + tail
     )
 
     assert main(["replay", str(path)]) == 1
@@ -107,9 +108,7 @@ def test_replay_accepts_optional_fields_and_unrecognized_events(tmp_path, capsys
 
 def test_replay_accepts_a_valid_final_record_without_newline(tmp_path, capsys):
     path = tmp_path / "complete.jsonl"
-    path.write_text(
-        '{"t":1,"type":"run_done","status":"done","summary":"complete"}', encoding="utf-8"
-    )
+    path.write_text('{"t":1,"type":"run_done","status":"done","summary":"complete"}', encoding="utf-8")
 
     assert main(["replay", str(path)]) == 0
     captured = capsys.readouterr()
@@ -123,3 +122,10 @@ def test_read_run_remains_strict_for_benchmark_callers(tmp_path):
 
     with pytest.raises(ValueError, match="line 2"):
         read_run(path)
+
+
+def test_read_run_does_not_require_replay_display_fields(tmp_path):
+    path = tmp_path / "metrics.jsonl"
+    event = {"type": "turn", "turn": 1}
+    path.write_text(log_lines(event), encoding="utf-8")
+    assert read_run(path) == [event]

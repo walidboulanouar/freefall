@@ -1,4 +1,5 @@
 """Continuous change-gated capture loop on a background thread."""
+
 from __future__ import annotations
 
 import threading
@@ -29,6 +30,7 @@ class Capturer:
         jpeg_quality: int = 70,
         gate: ChangeGate | None = None,
         on_frame: Callable[[Frame], None] | None = None,
+        on_capture_lost: Callable[[], None] | None = None,
     ):
         self.backend = backend
         self.display = display
@@ -39,6 +41,7 @@ class Capturer:
         self.jpeg_quality = jpeg_quality
         self.gate = gate or ChangeGate()
         self.on_frame = on_frame
+        self.on_capture_lost = on_capture_lost
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.stats = {"grabs": 0, "kept": 0, "errors": 0, "grab_ms": 0.0, "encode_ms": 0.0}
@@ -72,6 +75,11 @@ class Capturer:
             diff=round(score, 2),
             meta={"grab_ms": self.stats["grab_ms"], "encode_ms": self.stats["encode_ms"], "backend": self.backend.name},
         )
+        rect = getattr(self.gate, "rect", None)
+        if rect is not None:
+            # Where it changed ([] for a heartbeat), as the Mac client reports
+            # it: the loop's caret, churn and small-change checks read it.
+            frame.meta["changed_rect"] = list(rect)
         self.ring.push(frame)
         if self.on_frame:
             self.on_frame(frame)
@@ -83,9 +91,13 @@ class Capturer:
             start = time.monotonic()
             try:
                 self.capture_once()
-            except Exception as exc:  # keep capturing; surface the last error
+            except Exception as exc:
                 self.stats["errors"] += 1
                 self.last_error = str(exc)
+                # Before the first frame there is no stale observation to act on.
+                if self.on_capture_lost is not None and not self._stop.is_set() and self.ring.newest() is not None:
+                    self.on_capture_lost()
+                    break
             elapsed = time.monotonic() - start
             self._stop.wait(max(0.0, period - elapsed))
 

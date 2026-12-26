@@ -6,12 +6,14 @@ function calling. Realtime has no video input, so every frame is a separate
 image item that stays in the context: we send changed regions when they are
 small and delete old image items so the 128K context does not fill up.
 """
+
 from __future__ import annotations
 
 import asyncio
 import base64
 import json
 import ssl
+import time
 from typing import Any, AsyncIterator, Sequence
 from urllib.parse import urlencode
 
@@ -19,9 +21,11 @@ import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
+from ..config import ws_proxy
 from ..providers.base import ProviderError
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage
+from .echo import PlaybackMatch
 
 
 def usage_from(u: dict[str, Any]) -> Usage:
@@ -43,10 +47,14 @@ def usage_from(u: dict[str, Any]) -> Usage:
 
 class OpenAIRealtimeBackend:
     max_fps = 0.5  # every image is a separate item billed on each reply
+    # For about 2 s after an act, changed frames (mostly small crops) go out
+    # faster so the model sees the result; keep_images bounds what stays billed.
+    burst_fps = 2.5
     audio_rate = 24_000
     prefers_crops = True
     keep_images = 2
     vendor = "openai"
+    function_call_event = "response.output_item.done"
 
     def __init__(
         self,
@@ -75,7 +83,7 @@ class OpenAIRealtimeBackend:
         self._seq = 0
         self.frames_sent = 0
         self.reconnects = 0
-        self._last_audio = 0
+        self._playback = PlaybackMatch() if speak and self.vendor == "openai" else None
 
     def url(self) -> str:
         return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
@@ -90,6 +98,10 @@ class OpenAIRealtimeBackend:
                 "interrupt_response": True,
             },
         }
+        if self.speak:
+            # The server's own speech threshold (0.5) is kept: a higher one
+            # also misses a soft "stop" said over the reply.
+            audio_in["noise_reduction"] = {"type": "far_field"}
         if self.transcribe:
             audio_in["transcription"] = {"model": self.transcribe}
         session: dict[str, Any] = {
@@ -106,11 +118,13 @@ class OpenAIRealtimeBackend:
         return {"type": "session.update", "session": session}
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
+        url = self.url()
         self._cm = connect(
-            self.url(),
+            url,
             ssl=ssl.create_default_context(cafile=certifi.where()),
             additional_headers={"Authorization": f"Bearer {self._key}"},
             max_size=16 << 20,
+            proxy=ws_proxy(url),
         )
         self._ws = await self._cm.__aenter__()
         await self._send(self.session_update(system, tools))
@@ -127,9 +141,10 @@ class OpenAIRealtimeBackend:
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         from .base import resample_pcm16
 
-        await self._send(
-            {"type": "input_audio_buffer.append", "audio": base64.b64encode(resample_pcm16(pcm, rate, 24000)).decode()}
-        )
+        audio = resample_pcm16(pcm, rate, 24000)
+        if self._playback is not None:
+            audio = self._playback.filter(audio, time.monotonic())
+        await self._send({"type": "input_audio_buffer.append", "audio": base64.b64encode(audio).decode()})
 
     def image_content(self, frame: Frame) -> dict:
         return {"type": "input_image", "image_url": f"data:{frame.mime};base64,{frame.b64()}"}
@@ -144,7 +159,10 @@ class OpenAIRealtimeBackend:
         if note:
             content.insert(0, {"type": "input_text", "text": note})
         await self._send(
-            {"type": "conversation.item.create", "item": {"id": item_id, "type": "message", "role": "user", "content": content}}
+            {
+                "type": "conversation.item.create",
+                "item": {"id": item_id, "type": "message", "role": "user", "content": content},
+            }
         )
         # Crops are relative to the previous update. Keep the whole chain
         # from its full screen, then replace it with a fresh full screen.
@@ -175,7 +193,9 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(result)},
             }
         )
-        await self._send({"type": "response.create"})
+        # A stopped tool must not start another spoken turn during teardown.
+        if result.get("cancelled") is not True:
+            await self._send({"type": "response.create"})
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:
@@ -189,7 +209,10 @@ class OpenAIRealtimeBackend:
             if kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == "response.output_audio.delta":
-                yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
+                audio = base64.b64decode(ev.get("delta", ""))
+                if self._playback is not None:
+                    self._playback.append(audio, time.monotonic())
+                yield LiveEvent("audio_out", audio=audio)
             elif kind == "conversation.item.input_audio_transcription.delta":
                 yield LiveEvent("transcript_in", text=ev.get("delta", ""))
             elif kind == "conversation.item.input_audio_transcription.completed":
@@ -198,7 +221,12 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("activity", active=True)
             elif kind == "input_audio_buffer.speech_stopped":
                 yield LiveEvent("activity", active=False)
-            elif kind == "response.function_call_arguments.done":
+            elif kind == self.function_call_event:
+                if kind == "response.output_item.done":
+                    # The argument stream can end even when the call is interrupted.
+                    ev = ev.get("item") or {}
+                    if ev.get("type") != "function_call" or ev.get("status") != "completed":
+                        continue
                 try:
                     args = json.loads(ev.get("arguments") or "{}")
                 except ValueError:
@@ -207,6 +235,8 @@ class OpenAIRealtimeBackend:
             elif kind == "response.done":
                 resp = ev.get("response") or {}
                 if resp.get("status") == "cancelled":
+                    if self._playback is not None:
+                        self._playback.clear()
                     yield LiveEvent("interrupted")
                 if resp.get("usage"):
                     yield LiveEvent("usage", usage=usage_from(resp["usage"]))
@@ -216,6 +246,8 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
 
     async def close(self) -> None:
+        if self._playback is not None:
+            self._playback.clear()
         cm, self._cm, self._ws = self._cm, None, None
         if cm is not None:
             try:
