@@ -95,6 +95,9 @@ def test_grammar_matches(text, kind, extra):
         "open the file in Preview",
         "type a reply to Anna",
         "type thanks, see you then",
+        'type #8 "hello"',  # an element id, not text to type
+        'type #8"hello"',  # the same id, with no space before the quotes
+        "type #8 hello",
         "press the blue button",
         "scroll down and click buy",
         "scroll down 500",
@@ -109,6 +112,11 @@ def test_grammar_matches(text, kind, extra):
 )
 def test_everything_else_goes_to_the_model(text):
     assert instant.match(text) is None
+
+
+def test_a_quoted_number_is_text_not_an_element_id():
+    # Quoted, "#8 room" is what to type; the id reading needs the raw text.
+    assert instant.match('type "#8 room"') == instant.Intent("type", text="#8 room")
 
 
 @pytest.mark.parametrize("gap", [" \t\u00a0", " " * 600], ids=["mixed", "padded"])

@@ -262,6 +262,11 @@ def match(
             return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
 
     if verb == "type" and rest:
+        # `type #8 "text"` names an element, not text to type: the planner
+        # sends that line back as an element command, and here the id would
+        # only end up typed as characters. Same word boundary as commands._ELEMENT.
+        if re.match(r"#\d+\b", rest):
+            return None
         q = _quoted(rest)
         if q is not None:
             body = q
