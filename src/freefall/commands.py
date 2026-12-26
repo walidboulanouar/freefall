@@ -274,10 +274,26 @@ def _trailing_command(tokens: list[str]) -> bool:
     annotation the brain appends to its own lines ("move 10 72  [release where
     pressed]") is not a command and is left alone.
     """
-    text = " ".join(tokens)
-    # A balanced bracket or parenthesis pair is one annotation, not words.
-    text = re.sub(r"\[[^\[\]]*\]|\([^()]*\)", " ", text)
-    return any(t[:1].isalpha() for t in text.split())
+    if not tokens:
+        return False
+    # Quoted labels can themselves contain brackets or command words.
+    parts = r"""[()\[\]]|"(?:\\.|[^"\\])*"|(?<!\w)'(?:\\.|[^'\\])*'|\b[A-Za-z_]+\b"""
+    closing: list[str] = []
+    pending = False
+    for match in re.finditer(parts, " ".join(tokens)):
+        word = match[0].lower()
+        if word in ("(", "["):
+            closing.append(")" if word == "(" else "]")
+        elif closing and word == closing[-1]:
+            closing.pop()
+            if not closing:
+                pending = False
+        elif VERB_ALIASES.get(word, word) in VERBS:
+            if not closing:
+                return True
+            # Only a complete annotation can hide a command.
+            pending = True
+    return pending
 
 
 def _nums(tokens: list[str], n: int) -> list[int] | None:
