@@ -372,3 +372,18 @@ def test_windows_cannot_disable_live_hooks(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_run_async", lambda *_: pytest.fail("unexpected live input"))
     assert cli.main(["run", "--live", "--yes-live", "--provider", "ollama:test", "--no-tap"]) == 2
     assert "requires the Esc" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        r"for /l %i in (1,1,1) do del C:\x",
+        r"if exist C:\x del C:\x",
+        r"if 1==1 rd /s /q C:\x",
+        r"for %i in (C:\x) do Remove-Item %i",
+    ],
+)
+def test_windows_deny_catches_for_do_and_if_without_start(cmd):
+    from freefall.safety.gate import windows_deny
+
+    assert windows_deny(cmd), cmd

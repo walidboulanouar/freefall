@@ -302,8 +302,12 @@ _INVISIBLE_MARKS = (
     r"\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"
 )
 _MARKS = re.compile(f"[{_INVISIBLE_MARKS}]")
+_CMD_COND_PREFIX = (
+    r"(?:\bfor\b[^;&|\r\n]{1,200}?\bdo\s++"
+    r"|\bif\s++(?:not\s++)?(?:exist\s++[^\s;&|\r\n]++|defined\s++\w++|errorlevel\s++\d++|[^\s=;&|\r\n]++==[^\s;&|\r\n]++)\s++)"
+)
 WINDOWS_DENY_TEXT = re.compile(
-    rf"""(?:(?:^|[;&|({{'\r\n"]|{_WIN_SHELL})(?:\s|[{_INVISIBLE_MARKS}])*+{_WIN_START}"""
+    rf"""(?:(?:^|[;&|({{'\r\n"]|{_WIN_SHELL}|{_CMD_COND_PREFIX})(?:\s|[{_INVISIBLE_MARKS}])*+{_WIN_START}"""
     rf"""|{_START_AFTER}{_WIN_START_WORD})"""
     r"""
         @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
