@@ -795,7 +795,7 @@ class SessionBrain(Brain):
         self._done_summary = None
         self._refused_turn = True
         self.interrupt("command rejected")
-        if self._recoveries < MAX_RECOVERIES:
+        if self._count_refusal() < MAX_RECOVERIES:
             self._recoveries += 1
             self.feedback.append(why)
         else:

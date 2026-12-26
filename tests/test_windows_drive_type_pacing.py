@@ -12,7 +12,7 @@ import pytest
 from freefall.commands import MAX_TYPE_CHARS, Command, parse_line
 from freefall.config import Config
 from freefall.providers.fake import FakeProvider
-from freefall.server.dispatch import WINDOWS_DRIVE_TYPE_CHARS, type_too_long
+from freefall.server.dispatch import MAX_RECOVERIES, WINDOWS_DRIVE_TYPE_CHARS, type_too_long
 from freefall.server.session import Session
 from freefall.types import Frame
 
@@ -142,6 +142,24 @@ def test_the_task_stops_when_the_model_keeps_sending_long_lines(monkeypatch):
     result, brain, sent = _run(_session(monkeypatch), [over] * 6, task="paste the essay")
     assert sent == []
     assert brain.killswitch.stopped and result.status == "stopped"
+
+
+def test_a_batch_ending_in_a_long_type_counts_every_turn_against_max_recoveries(monkeypatch):
+    over = "a" * 1_001
+    turns = [f'click {10 + i} 10\ntype "{over}"\n' for i in range(6)]
+    result, brain, sent = _run(_session(monkeypatch), turns, task="paste the essay")
+    assert brain.killswitch.stopped and result.status == "stopped"
+    assert result.turns == MAX_RECOVERIES + 1
+    assert sent == [f"click {10 + i} 10" for i in range(MAX_RECOVERIES + 1)]
+
+
+def test_a_clean_turn_resets_long_type_refusal_count(monkeypatch):
+    over = f'type "{"a" * 1_001}"\n'
+    turns = [over, "click 50 50\n", over, over, over, 'done "typed"\n']
+    result, brain, sent = _run(_session(monkeypatch), turns, task="paste the essay")
+    assert brain.killswitch.stopped and result.status == "stopped"
+    assert result.turns == 2 + MAX_RECOVERIES + 1
+    assert sent == ["click 50 50"]
 
 
 def test_live_and_mcp_act_refuse_the_line_before_it_gets_a_command_id(monkeypatch):
