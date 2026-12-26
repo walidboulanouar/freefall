@@ -7,9 +7,10 @@ import array
 import asyncio
 import os
 import wave
+from collections.abc import Callable
 from pathlib import Path
 from time import monotonic
-from typing import AsyncIterator
+from typing import AsyncGenerator
 
 CHUNK_MS = 30
 
@@ -81,7 +82,7 @@ def resample(pcm: bytes, src: int, dst: int) -> bytes:
 
 async def wav_chunks(
     path: str | Path, realtime: bool = True, chunk_ms: int = CHUNK_MS
-) -> AsyncIterator[tuple[bytes, int]]:
+) -> AsyncGenerator[tuple[bytes, int], None]:
     # PowerShell can pass ~ through to --voice-file. Keep explicit ./~/ paths literal.
     source = Path(path).expanduser() if str(path).startswith(("~/", "~" + os.sep)) else path
     try:
@@ -102,19 +103,37 @@ async def wav_chunks(
         yield pcm[i : i + step], rate
 
 
-async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterator[tuple[bytes, int]]:
-    """Live microphone via sounddevice (pip install 'freefall[voice]')."""
+async def mic_chunks(
+    rate: int = 16000, chunk_ms: int = CHUNK_MS, paused: Callable[[], bool] | None = None
+) -> AsyncGenerator[tuple[bytes, int], None]:
+    """Live microphone via sounddevice (pip install 'freefall[voice]').
+
+    While paused() is true the input stream is closed and the microphone is
+    released; the stream reopens once paused() becomes false.
+    """
     try:
         import sounddevice as sd
     except ImportError as exc:  # pragma: no cover - optional
         raise RuntimeError("live mic needs the voice extra: pip install 'freefall[voice]'") from exc
     loop = asyncio.get_running_loop()
-    q: asyncio.Queue[bytes] = asyncio.Queue()
-
-    def cb(indata, frames, t, status):  # pragma: no cover - needs hardware
-        loop.call_soon_threadsafe(q.put_nowait, bytes(indata))
-
     blocksize = rate * chunk_ms // 1000
-    with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb):
-        while True:
-            yield await q.get(), rate
+    while True:
+        if paused is not None:
+            while paused():
+                await asyncio.sleep(0.02)
+        q: asyncio.Queue[bytes] = asyncio.Queue()
+
+        def cb(indata, frames, t, status, q=q):  # pragma: no cover - needs hardware
+            loop.call_soon_threadsafe(q.put_nowait, bytes(indata))
+
+        with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb):
+            while True:
+                if paused is not None and paused():
+                    break
+                try:
+                    chunk = await asyncio.wait_for(q.get(), timeout=0.1)
+                except TimeoutError:
+                    continue
+                if paused is not None and paused():
+                    break
+                yield chunk, rate

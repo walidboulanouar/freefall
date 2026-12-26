@@ -43,9 +43,14 @@ class Capturer:
         self.on_frame = on_frame
         self.on_capture_lost = on_capture_lost
         self._stop = threading.Event()
+        self._paused = threading.Event()
+        self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self.stats = {"grabs": 0, "kept": 0, "errors": 0, "grab_ms": 0.0, "encode_ms": 0.0}
         self.last_error: str | None = None
+        # Completed capture attempts, including ones the change gate dropped.
+        # The CLI waits for one after resuming from idle before it starts a task.
+        self.completed = 0
 
     def capture_once(self) -> Frame | None:
         t = self.clock.now()
@@ -88,6 +93,10 @@ class Capturer:
     def _run(self) -> None:
         period = 1.0 / max(self.fps, 0.1)
         while not self._stop.is_set():
+            if self._paused.is_set():
+                self._wake.wait(0.1)
+                self._wake.clear()
+                continue
             start = time.monotonic()
             try:
                 self.capture_once()
@@ -98,8 +107,11 @@ class Capturer:
                 if self.on_capture_lost is not None and not self._stop.is_set() and self.ring.newest() is not None:
                     self.on_capture_lost()
                     break
+            finally:
+                self.completed += 1
             elapsed = time.monotonic() - start
-            self._stop.wait(max(0.0, period - elapsed))
+            self._wake.wait(max(0.0, period - elapsed))
+            self._wake.clear()
 
     def start(self) -> "Capturer":
         if self._thread is None:
@@ -107,8 +119,26 @@ class Capturer:
             self._thread.start()
         return self
 
+    @property
+    def paused(self) -> bool:
+        return self._paused.is_set()
+
+    @property
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def pause(self) -> None:
+        """Stop grabbing until resume(): no frames are captured while idle."""
+        self._paused.set()
+        self._wake.set()
+
+    def resume(self) -> None:
+        self._paused.clear()
+        self._wake.set()
+
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         if self._thread:
             self._thread.join(timeout=2.0)
             self._thread = None

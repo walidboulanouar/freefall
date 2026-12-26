@@ -244,7 +244,53 @@ freefall run --live --text "search for Jev in the browser" \
   --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
-Talk instead of typing:
+### Voice requests in the CLI
+
+Use `freefall run --voice --loop` to give another request while Freefall
+is working. Try “scroll down”, pause for half a second, then say
+“scroll back up”. The microphone stays open. Each finished request is checked
+separately and runs in order. Up to eight requests can wait. If the queue
+fills, Freefall reports that it ignored the newest request. Each task gets a
+short summary of the previous few tasks as weak context, and the current task
+still decides what to do.
+
+Install the `voice` extra for the microphone. Looping microphone input
+requires an unlocked desktop on macOS or Windows. It is not supported on Linux yet.
+Freefall starts in dry-run. Add `--live` to control the desktop with the usual
+input monitor, risk checks and confirmations.
+
+The terminal shows when listening starts and ends. If you use cloud
+speech-to-text, **every utterance is sent to the speech provider** before
+Freefall checks whether you were addressing it. This includes background
+speech, even in dry-run. The listening message warns you before the microphone
+opens. To keep audio on this computer, choose an installed on-device speech
+model or the local Whisper server described below.
+
+Say one of these commands on its own (English alternatives in brackets):
+
+- **“退出”** (`exit`) ends the session, cancels the current task and discards waiting requests.
+- **“暂停”** (`pause`) closes the microphone and pauses voice input; press **F1** from any app to resume.
+- **“停止执行”** (`stop execution`) cancels the current task and clears the queue, then keeps listening.
+
+Press **Esc twice** with the monitor on or **Ctrl+C** to stop the whole session.
+If the desktop locks, the loop pauses the microphone and task queue and resumes
+when you unlock it. Listening also stops after ten minutes without an accepted
+request, or if the microphone reports an error. A task that needs clarification,
+reaches its turn limit, gets stuck, fails or cannot be verified in live mode is
+counted as failed: Freefall reports it and keeps listening, and any waiting
+requests still run. A refused action or an errored action is also counted as
+failed and keeps the loop listening. Screen capture loss, a timeout kill switch
+or Esc twice / Ctrl+C still ends the session. Waiting requests are held only in memory.
+While waiting for the next request, screen capture is paused and resumes before
+a task starts. If one task raises an unexpected error, Freefall reports it,
+counts it as failed and keeps listening. A session summary with the succeeded
+and failed task counts prints when the session ends.
+
+To test a recording, use `freefall run --voice-file hello.wav --loop`.
+This combination is **dry-run only**. Freefall rejects `--live` and lets
+waiting requests finish when the recording ends normally.
+
+For a single request, leave out `--loop`.
 
 ```bash
 freefall run --voice --provider gemini:gemini-3.1-flash-lite           # microphone

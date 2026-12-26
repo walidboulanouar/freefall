@@ -56,6 +56,25 @@ def test_esc_keycode_is_windows_vk_escape():
     assert ks.stopped
 
 
+def test_f1_calls_on_f1_without_counting_as_user_input():
+    from freefall.act.interrupt import F1_KEYCODE, UserInputMonitor
+    from freefall.safety.killswitch import KillSwitch
+
+    assert F1_KEYCODE == 0x70
+    calls = []
+    mon = UserInputMonitor(
+        KillSwitch(),
+        on_user_input=lambda *args: calls.append("user"),
+        on_f1=lambda: calls.append("f1"),
+    )
+    mon.handle("key_down", F1_KEYCODE, tagged=False)
+    mon.handle("key_down", F1_KEYCODE, tagged=True)
+    assert calls == ["f1"]
+    assert mon.user_events == 0 and mon.last_user_input is None
+    mon.handle("key_down", F1_KEYCODE, tagged=False, now=0.0)
+    assert calls == ["f1", "f1"]
+
+
 def test_hooks_install_and_stop_cleanly():
     from freefall.act.interrupt import UserInputMonitor
     from freefall.safety.killswitch import KillSwitch

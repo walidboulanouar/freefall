@@ -1,4 +1,6 @@
 """Listen-only OS input monitor: real user input interrupts the agent, Esc x2 kills.
+F1 is reported to on_f1 (when set) without counting as user input, so it can
+resume a paused voice loop from any focused app.
 
 macOS uses a CGEvent tap (kCGEventTapOptionListenOnly); Windows uses
 WH_KEYBOARD_LL / WH_MOUSE_LL hooks. Neither modifies or blocks events. Our own
@@ -17,6 +19,7 @@ from ..safety.killswitch import KillSwitch
 from .quartz import OUR_TAG
 
 ESC_KEYCODE = 0x1B if sys.platform == "win32" else 53
+F1_KEYCODE = 0x70 if sys.platform == "win32" else 122
 
 
 class UserInputMonitor:
@@ -26,10 +29,12 @@ class UserInputMonitor:
         # (kind, keycode, at): `at` is the event's time.monotonic.
         on_user_input: Callable[[str, int | None, float], None] | None = None,
         on_kill: Callable[[], None] | None = None,
+        on_f1: Callable[[], None] | None = None,
     ):
         self.killswitch = killswitch
         self.on_user_input = on_user_input
         self.on_kill = on_kill
+        self.on_f1 = on_f1
         self.last_user_input: float | None = None  # time.monotonic
         self.user_events = 0
         self.error: str | None = None
@@ -40,6 +45,9 @@ class UserInputMonitor:
     # Exposed for tests: feed a synthetic event description.
     def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None) -> None:
         if tagged:
+            return
+        if kind == "key_down" and keycode == F1_KEYCODE and self.on_f1 is not None:
+            self.on_f1()
             return
         now = time.monotonic() if now is None else now
         if kind == "key_down" and keycode == ESC_KEYCODE:
