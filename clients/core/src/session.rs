@@ -753,7 +753,7 @@ impl<T: Transport> Client<T> {
         events: &[plan::PlannedEvent],
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String> {
-        self.b.input.post(events, self.cfg.mode, target).inspect_err(|e| {
+        self.b.input.post(events, self.cfg.mode, target, &mut *self.b.ax).inspect_err(|e| {
             // Part of the events may have gone out: let go of anything
             // the agent still holds before reporting the failure.
             let released = self.release_input();

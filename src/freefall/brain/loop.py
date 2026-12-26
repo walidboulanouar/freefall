@@ -2948,6 +2948,14 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        element_lines = table.lines(self.space) if table else None
+        if os.environ.get("FREEFALL_DUMP_ELEMENTS") == "1":
+            # Diagnosing what the planner can actually see: which controls made it
+            # into the list, and which were cut by the cap (#1966).
+            listed = element_lines or []
+            print(f"[elements] {len(listed)} listed for frame seq {frame.seq}", file=sys.stderr)
+            for line in listed:
+                print(f"[elements] {line}", file=sys.stderr)
         parts = dict(
             task=self.task,
             frame=frame,
@@ -2964,7 +2972,7 @@ class Brain:
             hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
+            elements=element_lines,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app(), windows=resolve_platform(self.cfg.platform) == "windows")

@@ -192,7 +192,8 @@ fn xvfb_end_to_end() {
         PlannedEvent::KeyDown { key: "escape".into() },
         PlannedEvent::KeyUp { key: "escape".into() },
     ];
-    xtest.post(&esc, Mode::Drive, None).unwrap();
+    let mut ax = freefall_client_core::fakes::FakeAccessibility::default();
+    xtest.post(&esc, Mode::Drive, None, &mut ax).unwrap();
     let mut seen = Vec::new();
     wait_for("the raw Escape", || {
         seen.extend(monitor.drain());
@@ -237,6 +238,7 @@ fn xvfb_end_to_end() {
             seconds: 20,
             yes: false,
             show_password_managers: false,
+            approve: false,
         };
         assert!(real.monitor.is_some(), "the XInput2 monitor started");
         let monitor = freefall_linux::require_monitor(Mode::DryRun, real.monitor).unwrap();

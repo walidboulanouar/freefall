@@ -563,3 +563,29 @@ def test_planner_history_keeps_the_last_twelve_with_their_names():
     Brain._note_element(b, parse_line("press #2", elements=table(SEARCH)), "ok")
     out = Brain._planner_history(b)
     assert len(out) == 12 and out[0] == "click 3 3 (ok)" and out[-1] == 'press #2 on button "Search" (ok)'
+def test_a_button_past_the_cap_is_still_listed():
+    # A long page used to push every control past MAX_ELEMENTS, so the model
+    # never saw a toolbar button and guessed a coordinate instead (#1966).
+    # The frame must be tall enough for every text to be on screen, or the
+    # button fits without any ranking and the test proves nothing (YichengQiao).
+    texts = [
+        dict(n=i, role="AXStaticText", value=f"line {i}", id=f"t{i}", x=0, y=i, w=10, h=10)
+        for i in range(1, 200)
+    ]
+    bold = dict(n=500, role="AXButton", title="Bold", id="bold", x=10, y=10, w=20, h=20)
+    listed = table(*texts, bold, size=(128, 256)).lines()
+    assert len(listed) <= 150
+    assert any("Bold" in line for line in listed), listed[:3]
+
+
+def test_a_text_field_past_the_cap_is_still_listed():
+    # element_role gives AXTextField -> "textfield", which the actionable set
+    # must carry or a long page drops the field the task needs.
+    texts = [
+        dict(n=i, role="AXStaticText", value=f"line {i}", id=f"t{i}", x=0, y=i, w=10, h=10)
+        for i in range(1, 200)
+    ]
+    field = dict(FIELD, n=500)
+    listed = table(*texts, field, size=(128, 256)).lines()
+    assert len(listed) <= 150
+    assert any("Search" in line for line in listed), listed[:3]

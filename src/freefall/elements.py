@@ -28,6 +28,27 @@ from .commands import element_name, element_role, quote
 # and Linux clients; AT-SPI's own name, password text).
 SECURE_ROLES = {"AXSecureTextField", "password text", "password"}
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
+
+# Roles the model can act on. When a table is longer than MAX_ELEMENTS these are
+# kept before static text: a toolbar button past entry 150 used to be invisible,
+# so the model guessed a coordinate and the click was refused (#1966).
+ACTIONABLE_ROLES = frozenset(
+    {
+        "button",
+        "checkbox",
+        "combobox",
+        "field",
+        "link",
+        "menuitem",
+        "radio",
+        "row",
+        "searchfield",
+        "slider",
+        "tab",
+        "textarea",
+        "textfield",
+    }
+)
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
 PROMPT_VALUE_CHARS = 60
@@ -194,9 +215,23 @@ def parse_table(data: dict) -> ElementTable:
         if el is None:
             continue  # not on the frame: the model cannot see it, so it does not get it
         out[n] = el
-        if len(out) >= MAX_ELEMENTS:
-            break
-    capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
+    capped = len(out) > MAX_ELEMENTS
+    if capped:
+        # Keep what the model can act on before static text: a toolbar button
+        # far down a long page used to be cut, so the model guessed a
+        # coordinate and the click was refused (#1966). Original order is kept
+        # within each group so ids still read top to bottom.
+        items = list(out.items())
+        order = {n: i for i, (n, _) in enumerate(items)}
+
+        def rank(indexed: tuple[int, tuple[int, dict]]) -> tuple[int, int, int]:
+            position, (_, el) = indexed
+            actionable = element_role(el) in ACTIONABLE_ROLES
+            enabled = el.get("enabled") is not False
+            return (0 if actionable else 1, 0 if enabled else 1, position)
+
+        kept = [kv for _, kv in sorted(enumerate(items), key=rank)[:MAX_ELEMENTS]]
+        out = dict(sorted(kept, key=lambda kv: order[kv[0]]))
     offscreen = []
     for e in hidden:
         if el := _element(e, w, h):
@@ -204,7 +239,9 @@ def parse_table(data: dict) -> ElementTable:
             offscreen.append(el)
             if len(offscreen) >= MAX_ELEMENTS:
                 break
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped, offscreen=offscreen)
+    return ElementTable(
+        table, seq, w, h, out, truncated=data.get("truncated") is True or capped, offscreen=offscreen
+    )
 
 
 def _element(e: Any, w: int, h: int) -> dict | None:
