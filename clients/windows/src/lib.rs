@@ -43,6 +43,49 @@ pub const CLIENT_NAME: &str = concat!(
     env!("CARGO_PKG_VERSION_MINOR")
 );
 
+/// The Windows client's own flags, taken out of the command line before the
+/// shared parser sees it (as the Linux client takes `--max-width`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WinFlags {
+    /// `--paste-over N`: drive mode pastes typed text of at least N
+    /// characters (core `paste`); 0 always types.
+    pub paste_over: usize,
+}
+
+pub const WIN_USAGE: &str =
+    "windows: [--paste-over N] (drive pastes typed text of N or more characters, default 40, 0 never)";
+
+/// Shared flags that take a value: their value is skipped, never read as
+/// one of ours (`--text --paste-over` types those words).
+const VALUE_FLAGS: [&str; 5] = ["--brain", "--text", "--mode", "--private", "--seconds"];
+
+/// Split `--paste-over` out of the arguments.
+pub fn take_windows_flags(args: Vec<String>) -> Result<(Vec<String>, WinFlags), String> {
+    let mut flags = WinFlags {
+        paste_over: freefall_client_core::paste::PASTE_OVER_DEFAULT,
+    };
+    let mut rest = Vec::with_capacity(args.len());
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--paste-over" => {
+                let n = it
+                    .next()
+                    .ok_or("--paste-over needs a number of characters (0 never pastes)")?;
+                flags.paste_over = n
+                    .parse()
+                    .map_err(|_| format!("--paste-over needs a number of characters, not {n:?}"))?;
+            }
+            flag if VALUE_FLAGS.contains(&flag) => {
+                rest.push(arg);
+                rest.extend(it.next());
+            }
+            _ => rest.push(arg),
+        }
+    }
+    Ok((rest, flags))
+}
+
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
@@ -61,9 +104,29 @@ pub fn disclosure(a: &Args) -> String {
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
-    let a = match runner::cli_args() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (args, flags) = match take_windows_flags(args) {
+        Ok(split) => split,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let a = match runner::parse_args(&args) {
         Ok(a) => a,
-        Err(code) => return code,
+        // --help: the usage on stdout and exit 0, as runner::cli_args.
+        Err(e) if e == runner::USAGE => {
+            println!("{e}");
+            println!("{WIN_USAGE}");
+            return 0;
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            if e.starts_with("usage:") || e.contains("\nusage:") {
+                eprintln!("{WIN_USAGE}");
+            }
+            return 2;
+        }
     };
     let print = |line: String| println!("{line}");
     let result = if a.fake {
@@ -72,14 +135,14 @@ pub fn main() -> i32 {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print).map_err(explain)
     } else {
-        run_real(&a, print)
+        run_real(&a, &flags, print)
     };
     runner::exit_code(result)
 }
 
 /// A real run, with the bundled brain started first when none listens
 /// (public #1213), before anything is shared.
-fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
+fn run_real(a: &Args, flags: &WinFlags, print: impl FnMut(String)) -> Result<(), String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
     let mut started = ensured.started;
@@ -105,7 +168,7 @@ fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
         };
         runner::run_with_output(CLIENT_NAME, a, backends, hooks, print)
     } else {
-        real(a, owner_token, print)
+        real(a, flags, owner_token, print)
     };
     match &mut started {
         // The brain this run started: if it died, its own output says why.
@@ -128,10 +191,14 @@ pub fn explain(error: String) -> String {
 }
 
 #[cfg(windows)]
-fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, flags: &WinFlags, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
+    let options = win::Options {
+        paste_over: flags.paste_over,
+    };
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let background = a.mode == freefall_client_core::protocol::Mode::Background;
+    let backends = win::backends(target, background, &options)?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -146,7 +213,7 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
 }
 
 #[cfg(not(windows))]
-fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, _: &WinFlags, owner_token: Option<String>, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
@@ -179,6 +246,38 @@ mod tests {
         assert!(disclosure(&private).contains("only the windows of notepad"));
     }
 
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn windows_flags_are_taken_out_before_the_shared_parser() {
+        let (rest, flags) = take_windows_flags(s(&["--mode", "guide", "--paste-over", "80", "--text", "hi"])).unwrap();
+        assert_eq!(rest, s(&["--mode", "guide", "--text", "hi"]));
+        assert_eq!(flags.paste_over, 80);
+        assert!(runner::parse_args(&rest).is_ok(), "the shared parser never sees them");
+        let (rest, flags) = take_windows_flags(s(&["--fake"])).unwrap();
+        assert_eq!(rest, s(&["--fake"]));
+        assert_eq!(flags.paste_over, 40, "the default");
+        assert_eq!(take_windows_flags(s(&["--paste-over", "0"])).unwrap().1.paste_over, 0);
+        // A shared flag's value is never read as ours.
+        let (rest, flags) = take_windows_flags(s(&["--text", "--paste-over", "--private", "--paste-over"])).unwrap();
+        assert_eq!(rest, s(&["--text", "--paste-over", "--private", "--paste-over"]));
+        assert_eq!(flags.paste_over, 40);
+    }
+
+    #[test]
+    fn bad_windows_flags_say_what_they_need() {
+        for (args, want) in [
+            (vec!["--paste-over"], "number of characters"),
+            (vec!["--paste-over", "-1"], "number of characters"),
+            (vec!["--paste-over", "lots"], "number of characters"),
+        ] {
+            let e = take_windows_flags(s(&args)).unwrap_err();
+            assert!(e.contains(want), "{args:?}: {e}");
+        }
+    }
+
     #[test]
     fn a_refused_brain_says_how_to_start_one() {
         let refused = "cannot reach the brain: connection refused (os error 10061)".to_string();
@@ -194,9 +293,14 @@ mod tests {
     fn real_backends_say_where_they_run() {
         #[cfg(not(windows))]
         assert!(
-            real(&runner::parse_args(&[]).unwrap(), None, |_| {})
-                .unwrap_err()
-                .contains("Windows only")
+            real(
+                &runner::parse_args(&[]).unwrap(),
+                &take_windows_flags(Vec::new()).unwrap().1,
+                None,
+                |_| {}
+            )
+            .unwrap_err()
+            .contains("Windows only")
         );
     }
 }

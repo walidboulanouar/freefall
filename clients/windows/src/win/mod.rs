@@ -3,6 +3,7 @@
 
 pub mod ax;
 pub mod capture;
+pub mod clipboard;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
@@ -50,13 +51,20 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
     )
 }
 
+/// What the Windows binary adds to the shared arguments (lib.rs).
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// `--paste-over`.
+    pub paste_over: usize,
+}
+
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
-pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {
+pub fn backends(target: Option<TargetBinding>, background: bool, options: &Options) -> Result<Backends, String> {
     Ok(Backends {
         capture: Box::new(capture::WinCapture::new(target)?),
         ax: Box::new(ax::WinAx::new(background)?),
-        input: Box::new(input::WinInput::default()),
+        input: Box::new(input::WinInput::new(options.paste_over)),
         probe: Box::new(probe::WinProbe),
     })
 }

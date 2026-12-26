@@ -34,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Interface};
 
-use super::{monitor, probe};
+use super::{clipboard, monitor, probe};
 use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
 use crate::winlist;
@@ -55,11 +55,24 @@ pub struct WinInput {
     held: Held,
     /// The layout the keys in `held` went down with (public #1561).
     held_layout: keys::HeldLayout<HKL>,
+    /// UI Automation, made on first use: background typing's readback and
+    /// the focused field's IsPassword before a drive paste.
     uia: Option<IUIAutomation>,
     last_clicked: Option<(TargetBinding, isize)>,
     /// When the last drive batch was a Start-key line (`keys::is_start_key`);
     /// any later batch that is not only pauses clears it.
     start_key_at: Option<Instant>,
+    /// `--paste-over N`: drive pastes typed text this long (0: never).
+    paste_over: usize,
+}
+
+impl WinInput {
+    pub fn new(paste_over: usize) -> Self {
+        WinInput {
+            paste_over,
+            ..Default::default()
+        }
+    }
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -684,6 +697,148 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
     }
 }
 
+/// Whether the focused element counts as a password field, by UI Automation,
+/// read right before a paste. Fails closed: no UI Automation, no focused element,
+/// an unreadable IsPassword, or focus in another process than the window in
+/// front (`front`; a Store app's frame counts as the app) all count as a
+/// password field, so the text is typed instead.
+fn focus_is_secure(uia: Option<&IUIAutomation>, front: HWND) -> bool {
+    let Some(uia) = uia else {
+        return true;
+    };
+    // SAFETY: current-property reads on the focused element.
+    unsafe {
+        let Ok(e) = uia.GetFocusedElement() else {
+            return true;
+        };
+        let pid = e.CurrentProcessId().ok().map(|p| p as u32);
+        let password = e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true);
+        let (front_pid, _) = probe::owner_of(front);
+        let elsewhere = pid.is_none_or(|p| p != front_pid && p != probe::pid_of(front));
+        password || elsewhere
+    }
+}
+
+/// The bounded wait after Ctrl+V (`keys::PASTE_WAIT_MS`), handling the
+/// clipboard owner's messages meanwhile, then up to `keys::PASTE_HUNG_MS`
+/// for the window in front to answer (a hung app may read late).
+fn paste_wait(owner: Option<HWND>, front: HWND) {
+    let end = Instant::now() + Duration::from_millis(keys::PASTE_WAIT_MS);
+    while Instant::now() < end {
+        if let Some(owner) = owner {
+            clipboard::pump(owner);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: a WM_NULL with a timeout; the answer is not used.
+    unsafe {
+        SendMessageTimeoutW(
+            front,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            keys::PASTE_HUNG_MS as u32,
+            None,
+        );
+    }
+}
+
+/// Longest wait for the keyboard hook to see a typed character go by. Once
+/// one wait runs out (the hooks were lost), the rest of the line skips it.
+const SETTLE_HOOK_MS: u64 = 200;
+/// Longest wait for each WM_NULL round trip to the window in front.
+const SETTLE_WINDOW_MS: u32 = 50;
+
+/// Typing waits for each character to land before the pause and the next
+/// one. On a busy Windows 11 Notepad, KEYEVENTF_UNICODE packets that queue up
+/// are read after a newer one replaced them, so characters drop or repeat (a
+/// four-letter word came out as its last letter four times); a fixed pause
+/// alone (public #939) was not exact on a slower laptop. First the agent's
+/// own key events must pass the keyboard hook (the raw input thread has
+/// handed them on), then the window must answer WM_NULL quickly
+/// (`settle_window`). On an idle window this costs about a millisecond per
+/// character.
+struct Settle {
+    expected: std::cell::Cell<u64>,
+    hook_lost: std::cell::Cell<bool>,
+}
+
+impl Settle {
+    fn new() -> Self {
+        Settle {
+            expected: std::cell::Cell::new(monitor::agent_key_count()),
+            hook_lost: std::cell::Cell::new(false),
+        }
+    }
+
+    /// Records Windows accepted: the key events the hook will count.
+    fn sent(&self, records: &[Record], accepted: usize) {
+        let keys = records
+            .iter()
+            .take(accepted)
+            .filter(|r| matches!(r, Record::Key { .. }))
+            .count();
+        self.expected.set(self.expected.get() + keys as u64);
+    }
+
+    fn wait(&self) {
+        if !self.hook_lost.get() {
+            let deadline = Instant::now() + Duration::from_millis(SETTLE_HOOK_MS);
+            while monitor::agent_key_count() < self.expected.get() {
+                if Instant::now() >= deadline {
+                    self.hook_lost.set(true);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        settle_window();
+    }
+}
+
+/// Longest the window in front may stay busy before typing goes on anyway.
+const SETTLE_QUIET_MS: u64 = 250;
+
+/// Wait until the window in front, and the window with keyboard focus (a
+/// XAML island's editor may run on another thread), each answer a WM_NULL
+/// quickly twice in a row: a slow answer means it is still working through
+/// earlier input. Bounded by [`SETTLE_QUIET_MS`].
+fn settle_window() {
+    let quick = Duration::from_millis(2);
+    let deadline = Instant::now() + Duration::from_millis(SETTLE_QUIET_MS);
+    let mut quiet_rounds = 0;
+    // SAFETY: plain reads, then WM_NULL with a timeout; answers unused.
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut gui = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let thread = GetWindowThreadProcessId(front, None);
+        let focus = if GetGUIThreadInfo(thread, &mut gui).is_ok() && !gui.hwndFocus.is_invalid() {
+            Some(gui.hwndFocus)
+        } else {
+            None
+        };
+        while quiet_rounds < 2 && Instant::now() < deadline {
+            let start = Instant::now();
+            for w in std::iter::once(front).chain(focus.filter(|&f| f != front)) {
+                SendMessageTimeoutW(
+                    w,
+                    WM_NULL,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    SETTLE_WINDOW_MS,
+                    None,
+                );
+            }
+            quiet_rounds = if start.elapsed() < quick { quiet_rounds + 1 } else { 0 };
+        }
+    }
+}
+
 impl WinInput {
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
         // Only the batch right after a Start-key line (a `wait` between them
@@ -743,14 +898,51 @@ impl WinInput {
         if after_start {
             watch = watch.after_start_key(&is_start);
         }
+        if let Some(text) = keys::paste_candidate(events, self.paste_over, &self.held) {
+            // The window in front now is the one Ctrl+V must reach.
+            watch.check(&self.held)?;
+            let secure = focus_is_secure(self.uia(), probe::hwnd(front()));
+            let mut clipboard = clipboard::WinClipboard::new();
+            let owner = clipboard.as_ref().map(clipboard::WinClipboard::owner);
+            let foreground = probe::hwnd(front());
+            let pasted = keys::drive_paste(
+                text,
+                secure,
+                clipboard.as_mut(),
+                &mut self.held,
+                screen,
+                &mut |held| watch.check(held),
+                &mut send,
+                &mut || paste_wait(owner, foreground),
+                &mut |warning| eprintln!("warning: {warning}"),
+            );
+            // The owner window goes with the paste; nothing is kept.
+            drop(clipboard);
+            if pasted? {
+                return Ok("hid-events");
+            }
+            // Not pasted (a password field, a clipboard that could not be
+            // saved): typed below, character by character, as before.
+        }
+        let settle = Settle::new();
+        if events.iter().any(|e| matches!(e, PlannedEvent::Unicode { .. })) {
+            // The first character too: right after a click the window may still be busy.
+            settle_window();
+        }
         let driven = keys::drive(
             events,
             screen,
             &layout_fn(layout),
             &mut self.held,
-            &mut send,
+            &mut |records| {
+                let accepted = send(records);
+                settle.sent(records, accepted);
+                accepted
+            },
             &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
             &mut |ms, held| {
+                // Between typed characters: let the last one land first.
+                settle.wait();
                 std::thread::sleep(Duration::from_millis(ms));
                 watch.check(held)
             },
