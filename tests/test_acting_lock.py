@@ -50,8 +50,11 @@ def test_held_asks_without_waiting_and_leaves_the_lock_free():
 
 
 def test_another_process_holds_it_until_it_dies():
+    # On Windows a venv's python.exe can be a redirector. Killing it leaves
+    # the interpreter holding the lock alive. Start that interpreter directly.
+    interpreter = sys._base_executable if sys.platform == "win32" else sys.executable
     holder = subprocess.Popen(
-        [sys.executable, "-c", HOLDER, str(acting.lock_path())],
+        [interpreter, "-c", HOLDER, str(acting.lock_path())],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
