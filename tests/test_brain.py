@@ -759,3 +759,217 @@ def test_window_query_asks_for_windows_only_with_a_short_timeout():
     assert reply["covers"] == [TARGET_WINDOW] and s.ax_windows == [TARGET_WINDOW] and s.ax_frame == [1280, 831]
     kind, timeout, data = sent[0]
     assert kind == "ax.query" and data["windows_only"] is True and timeout <= 0.5
+
+
+def _screen_moves_on(brain, verbs):
+    """Push a changed frame after only these command verbs (never done): the
+    screen moves because the action ran, not because the turn ended."""
+    calls = []
+    run = brain.executor.execute
+
+    async def execute(cmd, frame):
+        res = await run(cmd, frame)
+        calls.append(cmd.raw)
+        if cmd.verb in verbs:
+            brain.ring.push(
+                Frame(b"\xff\xd8moved" + bytes([brain.ring.seq]), 1280, 831, brain.ring.newest().t, display=DISPLAY)
+            )
+        return res
+
+    brain.executor.execute = execute
+    return calls
+
+
+def test_paging_keys_with_no_screen_change_give_actionable_feedback():
+    """#1663: a bare Page Up/Down/Home/End that did not move the page is told
+    so on the next turn, including key aliases normalized by the parser."""
+    for key in ("pageup", "pagedown", "home", "end", "pgup"):
+        brain, provider, _, _ = _live(
+            [f"press {key}\n", 'done "stopped"\n'],
+            decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+            early_done_threshold=None,
+        )
+        result = asyncio.run(brain.run("page the current tab"))
+        assert result.status == "done" and len(provider.calls) == 2, key
+        told = provider.calls[1]["messages"][1].content
+        assert f"No visible screen change after press {key}" in told, key
+        assert "focusing the pane first, or stop and tell the user" in told, key
+
+
+def test_paging_key_and_done_with_no_change_does_not_finish_the_run():
+    """#1663: `press pageup; done` where nothing moved is not done, the model
+    is told, and a follow-up plain done is accepted."""
+    brain, provider, _, _ = _live(
+        ['press pageup\ndone "paged up"\n', 'done "already at the top"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        early_done_threshold=None,
+    )
+    result = asyncio.run(brain.run("page up in the current tab"))
+    assert len(provider.calls) == 2, result
+    told = provider.calls[1]["messages"][1].content
+    assert "No visible screen change after press pageup" in told
+    assert "You wrote done, but your last action changed nothing on screen" in told
+    assert result.status == "done" and result.summary == "already at the top"
+
+
+def test_paging_key_that_moves_the_screen_can_finish_on_the_same_turn():
+    brain, provider, _, _ = _live(
+        ['press pageup\ndone "paged up"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        early_done_threshold=None,
+    )
+    calls = _screen_moves_on(brain, {"press"})
+    result = asyncio.run(brain.run("page up in the current tab"))
+    assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+    assert result.summary == "paged up"
+    assert calls == ["press pageup", 'done "paged up"']
+
+
+def test_scroll_with_no_screen_change_gives_actionable_feedback():
+    brain, provider, _, _ = _live(
+        ["scroll 640 400 0 500\n", 'done "stopped"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        early_done_threshold=None,
+    )
+    result = asyncio.run(brain.run("scroll to the pricing table"))
+    assert result.status == "done" and len(provider.calls) == 2
+    told = provider.calls[1]["messages"][1].content
+    assert "No visible screen change after scroll 640 400 0 500" in told
+    assert "pointer may not be over the scrollable area" in told
+
+
+def test_scroll_and_done_with_no_screen_change_does_not_finish_the_run():
+    """#1663: `scroll; done` where nothing moved is refused like a click."""
+    brain, provider, _, _ = _live(
+        ['scroll 640 400 0 500\ndone "scrolled down"\n', 'done "already at the bottom"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        early_done_threshold=None,
+    )
+    result = asyncio.run(brain.run("scroll down to the pricing table"))
+    assert len(provider.calls) == 2, result
+    told = provider.calls[1]["messages"][1].content
+    assert "No visible screen change after scroll 640 400 0 500" in told
+    assert "You wrote done, but your last action changed nothing on screen" in told
+    assert result.status == "done" and result.summary == "already at the bottom"
+
+
+def test_scroll_that_moves_the_screen_can_finish_on_the_same_turn():
+    brain, provider, _, _ = _live(
+        ['scroll 640 400 0 500\ndone "scrolled"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        early_done_threshold=None,
+    )
+    calls = _screen_moves_on(brain, {"scroll"})
+    result = asyncio.run(brain.run("scroll to the pricing table"))
+    assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+    assert result.summary == "scrolled"
+    assert not any("No visible screen change" in f for f in brain.feedback)
+    assert calls == ["scroll 640 400 0 500", 'done "scrolled"']
+
+
+def test_paging_then_a_screen_moving_action_has_no_paging_note():
+    """#1663: only the last action of the turn is judged; a paging key before
+    another action that moves the screen is not reported as a no-op."""
+    brain, provider, _, _ = _live(
+        ['press pageup\nclick 100 200\ndone "opened"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        early_done_threshold=None,
+    )
+    calls = _screen_moves_on(brain, {"click"})
+    result = asyncio.run(brain.run("page up then open the result"))
+    assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+    assert result.summary == "opened"
+    assert not any("No visible screen change" in f for f in brain.feedback)
+    assert calls == ["press pageup", "click 100 200", 'done "opened"']
+
+
+def test_paging_after_a_screen_moving_action_is_reported_as_no_change():
+    """#1663: _last_mutating_cmd tracks the LAST action of the turn: a click
+    that moved the screen does not excuse a following still paging key."""
+    brain, provider, _, _ = _live(
+        ['click 200 200\npress pageup\ndone "opened"\n', 'done "already at the top"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        early_done_threshold=None,
+    )
+    calls = _screen_moves_on(brain, {"click"})
+    result = asyncio.run(brain.run("open the result at the top"))
+    assert calls == ["click 200 200", "press pageup", 'done "opened"', 'done "already at the top"']
+    assert len(provider.calls) == 2, result
+    told = provider.calls[1]["messages"][1].content
+    assert "No visible screen change after press pageup" in told
+    assert "You wrote done, but your last action changed nothing on screen" in told
+    assert result.status == "done" and result.summary == "already at the top"
+
+
+def test_no_change_done_refusal_is_not_overtaken_by_early_done():
+    """#1663: the production default early_done_threshold must not finish on
+    the next turn after a no-change done refusal before the planner acts."""
+    for action in ("press pageup", "scroll 640 400 0 500"):
+        brain, provider, _, _ = _live(
+            [f'{action}\ndone "moved"\n', 'done "already there"\n'],
+            decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+            early_done_threshold=0.8,
+        )
+        result = asyncio.run(brain.run("move the current view"))
+        assert result.status == "done" and result.turns == 2 and result.summary == "already there", action
+        assert len(provider.calls) == 2, action
+        told = provider.calls[1]["messages"][1].content
+        assert f"No visible screen change after {action}" in told, action
+
+
+def test_rejected_typing_batch_does_not_leave_a_paging_key_pending_for_bare_done():
+    """#1663/#1313: done refused after a repeated typing batch clears the
+    pending last mutation, so the next bare done is not judged against the
+    batch's stale `press home`."""
+    brain, provider, _, _ = _live(
+        ['type "hello"\npress home\n', 'type "hello"\npress home\ndone "typed"\n', 'done "typed hello"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.95}),
+        early_done_threshold=None,
+    )
+    calls = _screen_moves_on(brain, {"type"})
+    result = asyncio.run(brain.run("replace the note with hello"))
+    assert result.status == "done" and result.turns == 3 and result.summary == "typed hello"
+    assert len(provider.calls) == 3
+    assert "done after typing exactly the same text" in provider.calls[2]["messages"][1].content
+    assert "No visible screen change after press home" not in provider.calls[2]["messages"][1].content
+    assert calls == [
+        'type "hello"',
+        "press home",
+        'type "hello"',
+        "press home",
+        'done "typed"',
+        'done "typed hello"',
+    ]
+
+
+def test_modified_paging_chords_are_not_treated_as_bare_paging_keys():
+    for chord in ("ctrl+pageup", "cmd+home"):
+        brain, provider, backend, _ = _live(
+            [f"press {chord}\n", 'done "switched"\n'],
+            decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+            early_done_threshold=None,
+        )
+        result = asyncio.run(brain.run("run the shortcut"))
+        assert result.status == "done" and len(provider.calls) == 2, chord
+        told = provider.calls[1]["messages"][1].content
+        assert "No visible screen change" not in told, chord
+        assert any(e.kind == "key_down" for e in backend.posted), chord
+
+
+def test_paging_key_under_held_modifier_is_not_treated_as_bare_paging_key():
+    """Holding a modifier turns a bare `press pageup` into a chord, even if
+    the modifier is released on the same turn before `_settle` runs."""
+    brain, provider, backend, _ = _live(
+        ["hold cmd\npress pageup\nrelease cmd\n", 'done "switched"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        early_done_threshold=None,
+    )
+    result = asyncio.run(brain.run("run the held shortcut"))
+    assert result.status == "done" and len(provider.calls) == 2
+    assert "No visible screen change" not in provider.calls[1]["messages"][1].content
+    assert [(e.kind, e.key) for e in backend.posted if e.kind in ("key_down", "key_up")] == [
+        ("key_down", "cmd"),
+        ("key_down", "pageup"),
+        ("key_up", "pageup"),
+        ("key_up", "cmd"),
+    ]

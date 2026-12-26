@@ -118,6 +118,9 @@ ANSWER_GRACE_S = 0.1
 # drag is never the click that brings the terminal forward: raised at once.
 PROMPT_MOUSE = frozenset({"user mouse_move", "user mouse_down"})
 RETURN_KEYCODES = frozenset({0x0D}) if sys.platform == "win32" else frozenset({36, 76})
+# Bare keys that page or jump through a scrollable view: on their own they
+# should move the screen, so a missing reaction is worth reporting (#1663).
+PAGING_KEYS = frozenset({"pageup", "pagedown", "home", "end"})
 # The sink saw a stop after its last await before posting the line: the
 # line was never sent (server/dispatch.py WireSink.execute).
 STOPPED_BEFORE_SEND = "stopped_before_send"
@@ -950,6 +953,8 @@ class Brain:
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
         self._last_mutating_cmd: Command | None = None
+        self._held_at_mutation: frozenset[str] = frozenset()  # keys held down when that command ran
+        self._no_change_blocks_early = False  # paging/scroll no-change refusal: no early done next turn
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
@@ -2575,6 +2580,7 @@ class Brain:
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
+                self._held_at_mutation = frozenset(self.gate.held_keys())
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
         if cmd.verb in MUTATING or cmd.verb in draw.ALL_DRAW_VERBS:  # for the done check's table proof
@@ -4107,9 +4113,9 @@ class Brain:
 
     async def _settle(self) -> bool:
         """Wait (bounded) until the screen shows a reaction to our last action.
-        True when a click or a Return since the last settle changed nothing on
-        screen (public #624): the model is told, and a done written after it
-        is not taken as done.
+        True when a click, Return, paging key or scroll since the last settle
+        changed nothing on screen (public #624, public #1663): the model is
+        told, and a done written after it is not taken as done.
 
         A client's frame can reach the brain before the action's
         acknowledgement; when the client says when it posted the input and
@@ -4120,6 +4126,7 @@ class Brain:
         another agent acts, at most settle.SETTLE_EXTRA_S past it; when nothing
         is in progress it returns on the first changed frame, as before."""
         no_change = False
+        self._no_change_blocks_early = False
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
             step = await self._act_or_wait().wait(
                 self._last_dispatch_t,
@@ -4144,7 +4151,28 @@ class Brain:
                         f"No visible screen change after {cmd.as_written}. "
                         "Verify the target position or try a different control."
                     )
+                elif (
+                    cmd.verb == "press"
+                    and not self._held_at_mutation
+                    and len(cmd.args.get("keys", [])) == 1
+                    and cmd.args["keys"][0] in PAGING_KEYS
+                ):
+                    no_change = True
+                    self._no_change_blocks_early = True
+                    self.feedback.append(
+                        f"No visible screen change after {cmd.as_written}. "
+                        "The scrollable area may not have keyboard focus or may already be at the boundary; "
+                        "try scrolling, focusing the pane first, or stop and tell the user."
+                    )
+                elif cmd.verb == "scroll":
+                    no_change = True
+                    self._no_change_blocks_early = True
+                    self.feedback.append(
+                        f"No visible screen change after {cmd.as_written}. "
+                        "The view may already be at the boundary or the pointer may not be over the scrollable area."
+                    )
             self._last_mutating_cmd = None
+            self._held_at_mutation = frozenset()
         return no_change
 
     async def screen_moved(self) -> bool | None:
@@ -4165,7 +4193,7 @@ class Brain:
         return False if newest is not None and newest.seq > self._seq_at_mutation else None
 
     def _moved_since_mutation(self, client_t: float | None) -> bool:
-        """The ring counted a changed frame since the last click or Return.
+        """The ring counted a changed frame since the last mutating action.
         Counted, not timed: a coarse clock (Windows) can stamp the frame that
         shows the change with the input's own time, and a client's frame can
         arrive before the input's acknowledgement.
@@ -4677,6 +4705,8 @@ class Brain:
                 summary = self._done_summary
                 self.print("done refused: the turn typed the same text as the last one")
                 self._log("done_check", ok=False, reason="typed the same text again")
+                self._last_mutating_cmd = None
+                self._held_at_mutation = frozenset()
                 if self._after_repeat(changes0, result):
                     break
                 self.feedback.append(
@@ -4700,6 +4730,8 @@ class Brain:
                 if no_change:
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.
+                    if self._no_change_blocks_early:
+                        self._refused_turn = True  # let the planner act on the refusal before judging completion
                     self.print("done refused: the last action changed nothing on screen")
                     self._log("done_check", ok=False, reason="no visible change after the last action")
                     self.feedback.append(
