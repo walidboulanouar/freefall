@@ -17,8 +17,32 @@ public struct AXNode: CustomStringConvertible {
         return err == .success ? value : nil
     }
 
-    public func string(_ name: String) -> String? {
-        guard let v = attr(name) else { return nil }
+    /// Several attributes in one round trip to the app. An attribute that
+    /// could not be read holds its error as an AXValue (`readFailed`).
+    func attrs(_ names: [String]) -> [CFTypeRef?] {
+        var out: CFArray?
+        switch AXUIElementCopyMultipleAttributeValues(element, names as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &out) {
+        case .success:
+            guard let values = out as? [AnyObject], values.count == names.count else { return names.map(attr) }
+            return values.map { $0 is NSNull ? nil : $0 }
+        case .notImplemented, .failure:
+            return names.map(attr)  // no batches here: one by one
+        default:
+            return names.map { _ in nil }  // gone, hung or not allowed: asking again only waits again
+        }
+    }
+
+    /// The app did not answer for this attribute, which says nothing about its value.
+    static func readFailed(_ v: CFTypeRef?) -> Bool {
+        guard let v, CFGetTypeID(v) == AXValueGetTypeID() else { return false }
+        var e = AXError.success
+        return AXValueGetValue(v as! AXValue, .axError, &e) && e != .noValue && e != .attributeUnsupported
+    }
+
+    public func string(_ name: String) -> String? { Self.text(attr(name)) }
+
+    /// A string attribute value; numbers read as their decimal text.
+    static func text(_ v: CFTypeRef?) -> String? {
         if let s = v as? String { return s }
         if let n = v as? NSNumber { return n.stringValue }
         return nil
@@ -76,12 +100,16 @@ public struct AXNode: CustomStringConvertible {
 
     /// Frame in Quartz global points (top-left origin).
     public var frame: CGRect? {
-        guard let p = attr(kAXPositionAttribute), let s = attr(kAXSizeAttribute) else { return nil }
+        Self.rect(position: attr(kAXPositionAttribute), size: attr(kAXSizeAttribute))
+    }
+
+    static func rect(position p: CFTypeRef?, size s: CFTypeRef?) -> CGRect? {
+        guard let p, let s else { return nil }
         var point = CGPoint.zero
         var size = CGSize.zero
-        guard CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
-        AXValueGetValue(p as! AXValue, .cgPoint, &point)
-        AXValueGetValue(s as! AXValue, .cgSize, &size)
+        guard CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID(),
+              AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size)
+        else { return nil }
         return CGRect(origin: point, size: size)
     }
 
