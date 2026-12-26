@@ -234,7 +234,7 @@ def action_to_lines(
         else:
             pt = _extract_xy(data, width, height)
             if pt is None:
-                pt = denormalize_point(500, 500, width, height)
+                return [_unsupported_say(action, data, "missing or invalid x/y")]
         direction = str(data.get("direction", "down")).strip().lower()
         raw_mag = data.get("magnitude_in_pixels", data.get("magnitude", DEFAULT_SCROLL_MAGNITUDE))
         try:

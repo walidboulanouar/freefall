@@ -193,6 +193,11 @@ def test_grid_denormalize_points_and_bounds():
             ["scroll 640 400 -320 0"],
         ),
         (
+            "scroll_at",
+            {"x": 200, "y": 300, "direction": "down", "magnitude": 300},
+            ["scroll 256 240 0 240"],
+        ),
+        (
             "scroll_document",
             {"direction": "down", "magnitude": 500},
             ["scroll 640 400 0 400"],
@@ -249,6 +254,12 @@ def test_action_to_lines_supported_actions(action, args, expected):
         ("press_key", {"key": "HyperKey999"}),
         ("hotkey", {"keys": ["cmd", "NotARealKey"]}),
         ("scroll", {"x": 500, "y": 500, "direction": "diagonal"}),
+        ("scroll", {}),
+        ("scroll", {"x": 200}),
+        ("scroll_at", {"x": 200}),
+        ("scroll_at", {"x": "200", "y": 300}),
+        ("scroll_at", {"x": True, "y": 300}),
+        ("scroll_document", {"x": 200}),
         ("type", {"text": ""}),
     ],
 )
