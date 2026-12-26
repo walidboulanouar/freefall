@@ -2,7 +2,7 @@
 //! implements them for tests on any OS.
 
 use crate::plan::PlannedEvent;
-use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
+use crate::privacy::{AxNode, CapturePlan, FocusRead, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
 
 /// One encoded frame.
@@ -61,6 +61,20 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// The element with keyboard focus, for `client.state.ax_focus`: of
+    /// `target` (Private mode), else of the frontmost app. One cheap read per
+    /// state, never a tree walk, never a value; a password field comes back `secure` (sent as its role
+    /// alone). The session drops a read owned by any other instance
+    /// (`privacy::focus_for_wire`). Default: unknown (nothing is sent).
+    /// Windows: UI Automation GetFocusedElement.
+    fn focused(&mut self, _target: Option<TargetBinding>) -> Result<Option<FocusRead>, String> {
+        Ok(None)
+    }
+    /// The app instance in front, for `client.state.frontmost_app` (only the
+    /// target's name is ever sent). Default: unknown.
+    fn frontmost(&mut self) -> Option<TargetBinding> {
+        None
+    }
 }
 
 pub trait Input {
@@ -79,6 +93,11 @@ pub trait Input {
     /// "user holds a modifier" check, and lets go of them in `release_all`.
     fn held(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// Where the pointer is, in global points, for `client.state`. Default:
+    /// unknown (reported as the origin).
+    fn pointer(&self) -> Option<[f64; 2]> {
+        None
     }
     /// Let go of everything the agent holds; returns what was released. The
     /// session calls it on Esc twice, user takeover, a failed post, `release

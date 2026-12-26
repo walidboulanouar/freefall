@@ -4,7 +4,7 @@
 //! here, so the mapping and the privacy rules are tested on any OS.
 
 use freefall_client_core::backend::AxAction;
-use freefall_client_core::privacy::{AxNode, SECURE_BACKGROUND_FOCUS, SECURE_ROLE, TargetBinding};
+use freefall_client_core::privacy::{AxNode, FocusRead, SECURE_BACKGROUND_FOCUS, SECURE_ROLE, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
 /// UIA_*ControlTypeId values.
@@ -265,6 +265,72 @@ pub fn locate<'a>(
         e.children.iter().find_map(|c| walk(c, el, start_time, target))
     }
     roots.iter().find_map(|r| walk(r, el, start_time, target))
+}
+
+/// Ancestors read above the focused element, at most, for its title and the
+/// dialog around it (only when the focused element changed).
+pub const FOCUS_ANCESTORS: usize = 8;
+
+/// Whose focused element `client.state` may carry: the bound target, alive,
+/// in Private mode; else the app instance in front. In full screen never a
+/// password manager whose windows every frame hides (`hidden_vault`). None:
+/// nothing is read.
+pub fn focus_app(
+    target: Option<TargetBinding>,
+    front: Option<TargetBinding>,
+    alive: &dyn Fn(TargetBinding) -> bool,
+    hidden_vault: &dyn Fn(u32) -> bool,
+) -> Option<TargetBinding> {
+    let app = match target {
+        Some(t) => t,
+        None => front.filter(|f| !hidden_vault(f.pid))?,
+    };
+    alive(app).then_some(app)
+}
+
+/// The focused element (cached properties, no children) and its ancestors,
+/// nearest first, as `client.state.ax_focus` needs it. The role is the
+/// element table's (`role`); the title its name, else its help text, else
+/// the nearest named ancestor's (a window's title is never used: it names
+/// documents); the context the name of the nearest dialog around it. None
+/// when the element is not `app`'s (another process).
+/// Never a value; a password field, or anything under one, is `secure`, with
+/// no title or context (sent as its role alone).
+pub fn focus_read(e: &UiaElement, ancestors: &[UiaElement], app: TargetBinding) -> Option<FocusRead> {
+    if e.process_id != app.pid {
+        return None;
+    }
+    // Only the app's own ancestors: a host window of another process stops the walk.
+    let own: Vec<&UiaElement> = ancestors.iter().take_while(|a| a.process_id == app.pid).collect();
+    let owner = Some(app);
+    if e.is_password || own.iter().any(|a| a.is_password) {
+        return Some(FocusRead {
+            role: SECURE_ROLE.into(),
+            secure: true,
+            owner,
+            ..Default::default()
+        });
+    }
+    let title = non_empty(&e.name)
+        .or_else(|| non_empty(&e.help_text))
+        .or_else(|| {
+            own.iter()
+                .filter(|a| a.control_type != control::WINDOW)
+                .find_map(|a| non_empty(&a.name))
+        })
+        .unwrap_or_default();
+    let context = own
+        .iter()
+        .find(|a| is_dialog(a))
+        .and_then(|d| non_empty(&d.name))
+        .unwrap_or_default();
+    Some(FocusRead {
+        role: role(e.control_type).to_string(),
+        title,
+        context,
+        secure: false,
+        owner,
+    })
 }
 
 /// What the backend does through UI Automation for one action.
@@ -701,5 +767,101 @@ mod tests {
         ));
         // Drive mode (background=false) keeps Focus.
         assert_eq!(plan_act(&button, &AxAction::Focus, None, false).unwrap(), UiaAct::Focus);
+    }
+
+    fn el(control_type: i32, name: &str, pid: u32) -> UiaElement {
+        UiaElement {
+            control_type,
+            name: name.into(),
+            process_id: pid,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_focus_is_the_targets_element_with_the_tables_role_and_never_a_value() {
+        let me = TargetBinding { pid: 42, start_time: 1 };
+        // Notepad's editor: the table's "document", by its own name.
+        let mut doc = el(control::DOCUMENT, "Text editor", 42);
+        doc.value = Some("secret draft".into());
+        let window = el(control::WINDOW, "notes.txt - Notepad", 42);
+        let f = focus_read(&doc, std::slice::from_ref(&window), me).unwrap();
+        assert_eq!(
+            f,
+            FocusRead {
+                role: "document".into(),
+                title: "Text editor".into(),
+                context: String::new(),
+                secure: false,
+                owner: Some(me),
+            }
+        );
+        // No name: the help text, then the nearest named ancestor, never the
+        // window's title (it names the document).
+        let unnamed = el(control::EDIT, "", 42);
+        let pane = el(50033, "Find what", 42);
+        assert_eq!(
+            focus_read(&unnamed, &[pane.clone(), window.clone()], me).unwrap().title,
+            "Find what"
+        );
+        assert_eq!(
+            focus_read(&unnamed, std::slice::from_ref(&window), me).unwrap().title,
+            ""
+        );
+        let mut helped = unnamed.clone();
+        helped.help_text = "Search the web".into();
+        assert_eq!(focus_read(&helped, &[pane], me).unwrap().title, "Search the web");
+        // In a dialog: its name is the context.
+        let mut dialog = el(control::WINDOW, "Save changes to notes.txt?", 42);
+        dialog.class_name = DIALOG_CLASS.into();
+        let save = el(control::BUTTON, "Save", 42);
+        let f = focus_read(&save, &[dialog, window.clone()], me).unwrap();
+        assert_eq!(
+            (f.role.as_str(), f.context.as_str()),
+            ("button", "Save changes to notes.txt?")
+        );
+    }
+
+    #[test]
+    fn a_focused_password_field_is_its_role_alone() {
+        let me = TargetBinding { pid: 42, start_time: 1 };
+        let mut pw = el(control::EDIT, "Password", 42);
+        pw.is_password = true;
+        let mut dialog = el(control::WINDOW, "Sign in", 42);
+        dialog.is_dialog = true;
+        let f = focus_read(&pw, std::slice::from_ref(&dialog), me).unwrap();
+        assert!(f.secure);
+        assert_eq!(
+            (f.role.as_str(), f.title.as_str(), f.context.as_str()),
+            (SECURE_ROLE, "", "")
+        );
+        // Anything under a password field too.
+        let inner = el(control::TEXT, "hunter2", 42);
+        let f = focus_read(&inner, &[pw, dialog], me).unwrap();
+        assert!(f.secure && f.title.is_empty());
+    }
+
+    #[test]
+    fn another_apps_focus_is_never_read() {
+        let me = TargetBinding { pid: 42, start_time: 1 };
+        let other = TargetBinding { pid: 7, start_time: 3 };
+        let none = |_: u32| false;
+        let alive = |_: TargetBinding| true;
+        // The system focus is in another app (the terminal in front).
+        assert!(focus_read(&el(control::EDIT, "Prompt", 7), &[], me).is_none());
+        // A named ancestor in another process (a host window) is not read.
+        let host = el(50033, "Host secrets", 7);
+        assert_eq!(focus_read(&el(control::EDIT, "", 42), &[host], me).unwrap().title, "");
+        // Private mode: the target only, whatever is in front.
+        assert_eq!(focus_app(Some(me), Some(other), &alive, &none), Some(me));
+        // Full screen: the app in front.
+        assert_eq!(focus_app(None, Some(other), &alive, &none), Some(other));
+        assert_eq!(focus_app(None, None, &alive, &none), None);
+        // A password manager the frames hide, in front in full screen.
+        let vault = |pid: u32| pid == 7;
+        assert_eq!(focus_app(None, Some(other), &alive, &vault), None);
+        // The target exited (its pid reused): nothing.
+        let dead = |_: TargetBinding| false;
+        assert_eq!(focus_app(Some(me), Some(me), &dead, &none), None);
     }
 }

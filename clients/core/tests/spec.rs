@@ -160,6 +160,24 @@ fn client_payloads_fit_the_spec() {
             frontmost_app: None,
             pointer: Point { x: 1.0, y: 2.0 },
             drive_consent: Some(false),
+            ax_focus: Some(AxFocus {
+                role: "document".into(),
+                title: "Text editor".into(),
+                context: Some("Save changes?".into()),
+                after_cmd: Some("c_000000000003".into()),
+            }),
+        },
+    );
+    // ax_focus: every key the client sends is in the spec, and the required ones are there.
+    let focus_schema = json!({"$defs": {"AxFocus": s["$defs"]["ClientState"]["properties"]["ax_focus"].clone()}});
+    keys_fit(
+        &focus_schema,
+        "AxFocus",
+        &AxFocus {
+            role: "button".into(),
+            title: "OK".into(),
+            context: Some("Delete?".into()),
+            after_cmd: Some("c_000000000001".into()),
         },
     );
     let me = TargetBinding { pid: 1, start_time: 2 };

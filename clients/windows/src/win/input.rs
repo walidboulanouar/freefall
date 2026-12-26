@@ -789,6 +789,13 @@ impl Input for WinInput {
         self.held.names()
     }
 
+    fn pointer(&self) -> Option<[f64; 2]> {
+        let mut p = POINT::default();
+        // SAFETY: a plain read into a valid out pointer.
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        Some([p.x as f64, p.y as f64])
+    }
+
     fn release_all(&mut self) -> Result<Vec<String>, String> {
         self.release_with(keys::release_records)
     }

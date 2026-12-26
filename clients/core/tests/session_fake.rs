@@ -921,6 +921,114 @@ fn client_state_never_names_another_app() {
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
 }
 
+fn focus(role: &str, title: &str, owner: TargetBinding) -> privacy::FocusRead {
+    privacy::FocusRead {
+        role: role.into(),
+        title: title.into(),
+        context: String::new(),
+        secure: false,
+        owner: Some(owner),
+    }
+}
+
+#[test]
+fn client_state_carries_the_targets_focus_and_the_last_command_run() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    *h.focus.borrow_mut() = Some(focus("document", "Text editor", APP));
+    *h.front.borrow_mut() = Some(APP);
+    c.report_state().unwrap();
+    let s = brain.expect("client.state");
+    // No command has run yet: no after_cmd.
+    assert_eq!(s["ax_focus"], json!({"role": "document", "title": "Text editor"}));
+    assert_eq!(s["frontmost_app"], json!("FixtureApp"));
+    assert_eq!(
+        *h.focus_reads.borrow(),
+        vec![Some(APP)],
+        "the bound target's focus, read once"
+    );
+    // Unchanged and no command since: nothing is sent.
+    c.report_state().unwrap();
+    assert!(brain.idle());
+
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c_000000000007", "line": "say \"hi\"", "mode": "background"}]),
+    );
+    assert_eq!(r[0]["ok"], json!(true));
+    // A dialog around it, its text on one line.
+    h.focus.borrow_mut().as_mut().unwrap().context = "Save   changes?\n Untitled".into();
+    c.report_state().unwrap();
+    let s = brain.expect("client.state");
+    assert_eq!(
+        s["ax_focus"],
+        json!({"role": "document", "title": "Text editor", "context": "Save changes? Untitled", "after_cmd": "c_000000000007"})
+    );
+    // Right after a command the same state goes out again (the brain trusts a
+    // focus read only once it arrives well after the command)...
+    c.report_state().unwrap();
+    assert_eq!(
+        brain.expect("client.state")["ax_focus"]["after_cmd"],
+        json!("c_000000000007")
+    );
+    // ...until one was sent after the command settled.
+    std::thread::sleep(freefall_client_core::session::STATE_SETTLE + Duration::from_millis(100));
+    c.report_state().unwrap();
+    brain.expect("client.state");
+    c.report_state().unwrap();
+    assert!(brain.idle());
+}
+
+#[test]
+fn client_state_reports_a_password_field_by_role_alone_and_never_another_apps_focus() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    let mut pw = focus("field", "Password", APP);
+    pw.secure = true;
+    pw.context = "Sign in to Contoso".into();
+    *h.focus.borrow_mut() = Some(pw);
+    c.report_state().unwrap();
+    assert_eq!(
+        brain.expect("client.state")["ax_focus"],
+        json!({"role": privacy::SECURE_ROLE, "title": ""})
+    );
+    // Another app's element (or the same pid started anew): nothing.
+    for other in [
+        TargetBinding { pid: 7, start_time: 7 },
+        TargetBinding {
+            pid: APP.pid,
+            start_time: 99,
+        },
+    ] {
+        *h.focus.borrow_mut() = Some(focus("button", "Send", other));
+        c.send_state(vec![], Point { x: 0.0, y: 0.0 }, Some(other)).unwrap();
+        let s = brain.expect("client.state");
+        assert!(s.get("ax_focus").is_none(), "{s}");
+    }
+    // A read that fails: no focus, one log line, never fatal.
+    *h.focus.borrow_mut() = Some(focus("button", "OK", APP));
+    *h.ax_fail.borrow_mut() = Some("uia: timeout".into());
+    c.send_state(vec![], Point { x: 0.0, y: 0.0 }, None).unwrap();
+    assert!(brain.expect("client.state").get("ax_focus").is_none());
+    assert!(
+        c.log.iter().any(|l| l == "focus read failed: uia: timeout"),
+        "{:?}",
+        c.log
+    );
+}
+
+#[test]
+fn full_screen_reports_the_frontmost_apps_focus_but_never_its_name() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    let front = TargetBinding { pid: 7, start_time: 7 };
+    *h.focus.borrow_mut() = Some(focus("field", "Search", front));
+    *h.front.borrow_mut() = Some(front);
+    c.report_state().unwrap();
+    let s = brain.expect("client.state");
+    assert_eq!(s["ax_focus"], json!({"role": "field", "title": "Search"}));
+    assert_eq!(s["frontmost_app"], Value::Null);
+    assert_eq!(*h.focus_reads.borrow(), vec![None], "no target: the frontmost app");
+}
+
 #[test]
 fn a_wait_holds_back_later_commands_and_the_session_stays_responsive() {
     let (mut c, mut brain, _) = session(Mode::DryRun, false);

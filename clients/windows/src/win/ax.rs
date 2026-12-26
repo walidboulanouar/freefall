@@ -12,21 +12,29 @@
 //! press choice LegacyIAccessible DoDefaultAction (classic Win32 controls with
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
+//!
+//! The focused element for `client.state.ax_focus`: one
+//! GetFocusedElementBuildCache per state (the element alone, no subtree),
+//! kept only when it is the target's (the frontmost app's in full screen,
+//! never a password manager's); its ancestors are read only when the focus
+//! changed. Never a value.
 
 use freefall_client_core::backend::{Accessibility, AxAction};
-use freefall_client_core::privacy::{AxNode, TargetBinding};
+use freefall_client_core::privacy::{self, AxNode, FocusRead, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
-    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
-    UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId,
-    UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
+    IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, TreeScope_Element,
+    TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
+    UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
+    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
+    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID,
+    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    UIA_WindowIsModalPropertyId,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::BSTR;
 
 use super::probe;
@@ -68,11 +76,61 @@ unsafe fn cached_bool(e: &IUIAutomationElement, id: i32) -> bool {
         .unwrap_or(false)
 }
 
+/// A cached element's properties (no value, no children).
+unsafe fn cached(e: &IUIAutomationElement) -> UiaElement {
+    // SAFETY: cached reads on an element from this thread's UIA client.
+    unsafe {
+        let r = e.CachedBoundingRectangle().unwrap_or_default();
+        UiaElement {
+            control_type: e.CachedControlType().map(|c| c.0).unwrap_or(0), // unknown: "group", never listed as a control
+            name: e.CachedName().map(|s| s.to_string()).unwrap_or_default(),
+            automation_id: e.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default(),
+            help_text: e.CachedHelpText().map(|s| s.to_string()).unwrap_or_default(),
+            is_enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
+            is_password: e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true), // unknown: treat as secret
+            has_keyboard_focus: e.CachedHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false),
+            native_window: e.CachedNativeWindowHandle().map(|h| h.0 as isize).unwrap_or(0),
+            process_id: e.CachedProcessId().unwrap_or(0) as u32,
+            class_name: e.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
+            is_dialog: cached_bool(e, property::IS_DIALOG),
+            is_modal: cached_bool(e, property::WINDOW_IS_MODAL),
+            // Screen rect; `tree` maps it to frame pixels.
+            rect: [
+                r.left as i64,
+                r.top as i64,
+                (r.right - r.left) as i64,
+                (r.bottom - r.top) as i64,
+            ],
+            ..Default::default()
+        }
+    }
+}
+
+/// What tells one focused element from another without reading its
+/// ancestors again: process, window, role, name, frame and secrecy.
+type FocusKey = (u32, isize, i32, String, [i64; 4], bool);
+
+fn focus_key(e: &UiaElement) -> FocusKey {
+    (
+        e.process_id,
+        e.native_window,
+        e.control_type,
+        e.name.clone(),
+        e.rect,
+        e.is_password,
+    )
+}
+
 pub struct WinAx {
     /// Background mode (#747): focus-stealing UIA actions are refused.
     background: bool,
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
+    /// The same properties for one element (TreeScope_Element): the focus read.
+    focus_cache: IUIAutomationCacheRequest,
+    walker: IUIAutomationTreeWalker,
+    /// The last focus read, for an unchanged focus (no ancestor walk).
+    last_focus: Option<(FocusKey, TargetBinding, Option<FocusRead>)>,
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
@@ -96,10 +154,24 @@ impl WinAx {
             cache
                 .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
                 .map_err(err("tree filter"))?;
+            let focus_cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
+            for id in property::CACHED {
+                focus_cache
+                    .AddProperty(UIA_PROPERTY_ID(id))
+                    .map_err(err("cache property"))?;
+            }
+            for id in property::DIALOG {
+                let _ = focus_cache.AddProperty(UIA_PROPERTY_ID(id));
+            }
+            focus_cache.SetTreeScope(TreeScope_Element).map_err(err("tree scope"))?;
+            let walker = uia.ControlViewWalker().map_err(err("control view walker"))?;
             Ok(WinAx {
                 background,
                 uia,
                 cache,
+                focus_cache,
+                walker,
+                last_focus: None,
                 store: Vec::new(),
                 last: Vec::new(),
             })
@@ -110,32 +182,11 @@ impl WinAx {
     fn read(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> Result<UiaElement, String> {
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
-            let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
-            let is_password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true); // unknown: treat as secret
-            let r = e.CachedBoundingRectangle().unwrap_or_default();
             let mut out = UiaElement {
                 handle: self.store.len(),
-                control_type,
-                name: e.CachedName().map(|s| s.to_string()).unwrap_or_default(),
-                automation_id: e.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default(),
-                help_text: e.CachedHelpText().map(|s| s.to_string()).unwrap_or_default(),
-                is_enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
-                is_password,
-                has_keyboard_focus: e.CachedHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false),
-                native_window: e.CachedNativeWindowHandle().map(|h| h.0 as isize).unwrap_or(0),
-                process_id: e.CachedProcessId().unwrap_or(0) as u32,
-                class_name: e.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
-                is_dialog: cached_bool(e, property::IS_DIALOG),
-                is_modal: cached_bool(e, property::WINDOW_IS_MODAL),
-                // Screen rect for now; mapped to frame pixels by `tree`.
-                rect: [
-                    r.left as i64,
-                    r.top as i64,
-                    (r.right - r.left) as i64,
-                    (r.bottom - r.top) as i64,
-                ],
-                ..Default::default()
+                ..cached(e)
             };
+            let (control_type, is_password) = (out.control_type, out.is_password);
             self.store.push(e.clone());
             if uia::reads_value(control_type, is_password, under_password)
                 && let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
@@ -295,4 +346,81 @@ impl Accessibility for WinAx {
         .map_err(err("act"))?;
         Ok(act.via())
     }
+
+    fn focused(&mut self, target: Option<TargetBinding>) -> Result<Option<FocusRead>, String> {
+        // Full screen: the app in front, unless it is a password manager
+        // (never reported, as its windows are blacked out of frames).
+        let (front, front_window) = match target {
+            Some(_) => (None, 0),
+            None => (self.frontmost(), foreground()),
+        };
+        let vault = |pid: u32| {
+            probe::image_path(pid).is_some_and(|exe| privacy::is_password_manager(&exe, &probe::title(front_window)))
+        };
+        let alive = |t: TargetBinding| probe::start_time(t.pid) == Some(t.start_time);
+        let Some(app) = uia::focus_app(target, front, &alive, &vault) else {
+            return Ok(None);
+        };
+        // SAFETY: UIA reads through this thread's client; the element alone is cached.
+        let mut found = unsafe { self.uia.GetFocusedElementBuildCache(&self.focus_cache) }
+            .ok()
+            .map(|e| (unsafe { cached(&e) }, e))
+            .filter(|(c, _)| c.process_id == app.pid);
+        if found.is_none()
+            && self.background
+            && target.is_some()
+            && let Ok(h) = super::input::focus_window(app)
+        {
+            // Background keys go to the target's focus window while another
+            // app is in front (Windows then reports that app's focus).
+            // SAFETY: a window of the target (focus_window checks the owner).
+            found = unsafe { self.uia.ElementFromHandleBuildCache(h, &self.focus_cache) }
+                .ok()
+                .map(|e| (unsafe { cached(&e) }, e));
+        }
+        let Some((props, element)) = found else {
+            return Ok(None);
+        };
+        let key = focus_key(&props);
+        if let Some((k, a, read)) = &self.last_focus
+            && *k == key
+            && *a == app
+        {
+            return Ok(read.clone());
+        }
+        // A new focus: its ancestors, for a title and the dialog around it.
+        let mut ancestors = Vec::new();
+        let mut at = element;
+        while ancestors.len() < uia::FOCUS_ANCESTORS {
+            // SAFETY: a parent read through this thread's client, the parent alone cached.
+            let Ok(parent) = (unsafe { self.walker.GetParentElementBuildCache(&at, &self.focus_cache) }) else {
+                break;
+            };
+            let p = unsafe { cached(&parent) };
+            if p.process_id != app.pid {
+                break; // the desktop, or a host of another process
+            }
+            ancestors.push(p);
+            at = parent;
+        }
+        let read = uia::focus_read(&props, &ancestors, app);
+        self.last_focus = Some((key, app, read.clone()));
+        Ok(read)
+    }
+
+    fn frontmost(&mut self) -> Option<TargetBinding> {
+        let h = foreground();
+        if h == 0 {
+            return None;
+        }
+        // A Store app's frame: the app inside it.
+        let (pid, _) = probe::owner_of(probe::hwnd(h));
+        probe::start_time(pid).map(|start_time| TargetBinding { pid, start_time })
+    }
+}
+
+/// The foreground window (0: none).
+fn foreground() -> isize {
+    // SAFETY: a plain query.
+    unsafe { GetForegroundWindow() }.0 as isize
 }
