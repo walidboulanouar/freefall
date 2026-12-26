@@ -23,7 +23,7 @@ from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
-from ..clock import SessionClock
+from ..clock import SessionClock, ms
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
@@ -924,18 +924,23 @@ class Session:
         try:
             failure = None
             text = transcript
-            if text is None and early is not None:
-                # Started in the pause before release; None when they spoke
-                # again after it, or it failed: then transcribe it all.
-                text = await early.take()
-                if text is not None and self.telemetry:
-                    self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
             if text is None:
+                # Count only the wait after release. A failed or superseded
+                # early attempt and the full transcription are one wait.
+                started = self.clock.now()
+                text = await early.take() if early is not None else None
+                used_early = text is not None
                 # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await self.transcribe(pcm) if heard_speech(pcm, 24000) else ""
+                if text is None and heard_speech(pcm, 24000):
+                    text = await self.transcribe(pcm)
+                if self.telemetry and text is not None:
+                    event = "stt_early" if used_early else "stt"
+                    wait_ms = round(early.stats.wait_ms, 1) if used_early else ms(started, self.clock.now())
+                    with suppress(OSError):  # a failed log write must not swallow a spoken stop
+                        self.telemetry.event(event, wait_ms=wait_ms)
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
-            text = clean_transcript(text)
+            text = clean_transcript(text or "")
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return

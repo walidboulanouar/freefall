@@ -1524,6 +1524,12 @@ def cmd_replay(args) -> int:
             safe = text.encode(file.encoding, errors="backslashreplace").decode(file.encoding)
             print(safe, file=file)
 
+    def add_ms(label: str, value: object) -> None:
+        # A zero wait is real for an early transcript. Older logs and some
+        # providers omit the measurement. Buffer it like the other rows.
+        if type(value) in (int, float) and 0 <= value <= sys.float_info.max:
+            events.append(f"           {label}: {value:.1f} ms")
+
     path = Path(args.run)
     if path.exists() and not path.is_dir() and not path.is_file():
         emit(f"cannot replay {path}: not a regular file", file=sys.stderr)
@@ -1551,9 +1557,12 @@ def cmd_replay(args) -> int:
                 events.append(
                     f"session: provider={event.get('provider')} decider={event.get('decider')} live={event.get('live')}"
                 )
+            elif kind in ("stt", "stt_early"):
+                add_ms("Transcribing (early)" if kind == "stt_early" else "Transcribing", event.get("wait_ms"))
             elif kind == "turn":
                 events.append(f"[{event['t']:7.3f}] turn {event['turn']} frame #{event['frame_seq']}")
             elif kind == "turn_done":
+                add_ms("Planning (first token)", event.get("ttft_ms"))
                 events.extend(f"           | {line}" for line in (event.get("text") or "").splitlines() if line.strip())
             elif kind == "timing":
                 timings.append(ActionTiming(**{k: event.get(k) for k in ActionTiming.__dataclass_fields__}).table_row())

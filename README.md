@@ -474,6 +474,15 @@ Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL
 
 ### Latency
 
+To see where a push-to-talk request spent time, start the server with
+`freefall serve --runs-dir runs/`, connect the client and make a request.
+`freefall replay runs/` shows the latest session. **Transcribing** measures
+how long the server waited for speech-to-text after release, including only
+the remaining wait if transcription started early. **Planning (first token)**
+shows the time from each planner request to its first token when available.
+Instant commands skip the planner. Keep these local logs private as they can
+contain requests and model replies.
+
 From releasing the talk keys to the first acknowledged action, 20 runs each on an Apple M1 Pro, offline, with a simulated app that acknowledges in 20 ms:
 
 | Request | Freefall alone (model answers at once) | With measured model times |
