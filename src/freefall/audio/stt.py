@@ -38,7 +38,7 @@ from ..redact import redact
 
 # LANGUAGES and voice_stays_local are still imported from here; they live
 # where the brain can read them at start without the HTTP clients.
-from .languages import LANGUAGES, language_name, normalize_language  # noqa: F401
+from .languages import LANGUAGES, language_name, language_phrase, normalize_language  # noqa: F401
 from .local_speech import LOCAL_VENDOR, LocalSpeechError, LocalTranscription, is_local, voice_stays_local  # noqa: F401
 
 LOCAL_RATE = 16000  # what Whisper models take; resampling here keeps the server simple
@@ -153,7 +153,7 @@ class GeminiTranscription:
     def prompt(self) -> str:
         if not self.language:
             return self._PROMPT
-        return f"The speaker uses {language_name(self.language)}. " + self._PROMPT
+        return f"The speaker uses {language_phrase(self.language)}. " + self._PROMPT
 
     @property
     def key_missing(self) -> bool:

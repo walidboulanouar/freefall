@@ -14,6 +14,7 @@ LANGUAGES = {
     "pt": "Portuguese",
     "ar": "Arabic",
     "hi": "Hindi",
+    "my": "Burmese",
     "zh": "Chinese",
     "ja": "Japanese",
     "ko": "Korean",
@@ -44,3 +45,16 @@ def normalize_language(code: str | None) -> str:
 def language_name(code: str | None) -> str:
     base = normalize_language(code)
     return LANGUAGES.get(base, base)
+
+
+def language_phrase(code: str | None) -> str:
+    """How a prompt names the spoken language.
+
+    The language's own name when Freefall knows the code, and a labelled code
+    when it does not: a bare code reads as a word ("the user speaks my"), so
+    one Freefall cannot name is written as the code it is. The code sent to
+    the speech services stays the normalized ISO 639-1 one either way."""
+    base = normalize_language(code)
+    if not base:
+        return ""
+    return LANGUAGES.get(base) or f'the language with ISO 639-1 code "{base}"'

@@ -239,9 +239,9 @@ Your own drawings (orange outlines, arrows, numbered badges, labels and cards wi
 def _language_hint(language: str) -> str:
     if not language:
         return ""
-    from ..audio.stt import language_name
+    from ..audio.stt import language_phrase
 
-    return LANGUAGE_PROMPT.format(name=language_name(language))
+    return LANGUAGE_PROMPT.format(name=language_phrase(language))
 
 
 def _guide_prompt(platform: str, draw: bool = True) -> str:
