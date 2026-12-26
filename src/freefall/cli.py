@@ -455,6 +455,7 @@ KEY_ENV_FOR = {
     "anthropic": "ANTHROPIC_API_KEY",
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
+    "opendesign": "OPENDESIGN_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
 }
@@ -465,6 +466,8 @@ KEY_ENV_FOR = {
 APP_ID = "ai.freefall.app"
 APP_PROVIDERS = {
     "openrouter": "openrouter",
+    "opendesign": "opendesign",
+    "opendesign go": "opendesign",
     "openai": "openai",
     "anthropic": "anthropic",
     "gemini": "gemini",
@@ -901,6 +904,7 @@ def cmd_doctor(args) -> int:
         "anthropic",
         "gemini",
         "openrouter",
+        "opendesign",
         "deepseek",
         "vercel",
         "openai-compatible",
