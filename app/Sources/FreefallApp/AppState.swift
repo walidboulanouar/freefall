@@ -720,6 +720,16 @@ final class AppState: ObservableObject {
         connect()
     }
 
+    /// The disclosure window closed. Without an answer Live is not wanted any
+    /// more: its company must not hold back Talk, requests or the brain.
+    func disclosureClosed() {
+        guard wantsLive else { return }
+        wantsLive = false
+        guard needsDisclosure else { return }
+        needsDisclosure = !disclosureAccepted  // another company may still need an answer
+        if !needsDisclosure, session == nil, status == .off { connect() }
+    }
+
     func acceptDisclosure() {
         let wanted = needsDisclosure  // something tried to connect before
         let liveWanted = wantsLive

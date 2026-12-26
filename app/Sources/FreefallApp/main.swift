@@ -480,6 +480,12 @@ enum AppWindows {
         let w = NSWindow(contentViewController: host)
         w.styleMask = style
         w.title = title
+        if name == "disclosure" {
+            // Accepting closes it too, with nothing left to drop then.
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: nil) {
+                [weak state] _ in MainActor.assumeIsolated { state?.disclosureClosed() }
+            }
+        }
         if name == "onboarding" {
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
