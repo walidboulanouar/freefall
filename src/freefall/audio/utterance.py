@@ -205,6 +205,15 @@ _POLITE = r"hey|ok|okay|please|freefall|s'il te plait|por favor|bitte|من فض�
 _LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
 _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
 
+# A Chinese or Japanese transcript can omit either pause in a repeated
+# stop. Keep these whole utterances out of the list of repeatable words.
+_JOINED_STOPS = {
+    form
+    for word in _STOP_WORDS
+    if re.fullmatch(r"[\u3040-\u30ff\u4e00-\u9fff]+", word)
+    for form in (word * 2, word * 3, f"{word} {word * 2}", f"{word * 2} {word}")
+}
+
 # The ASCII-only brackets the stop check removed before the fullwidth ones were
 # added to _TAGS. A fullwidth group such as "（停止）" or "【停止】" is a stop under
 # this clean, and a stop must never be lost by a wider tag list.
@@ -220,6 +229,8 @@ def _ascii_clean(text: str) -> str:
 
 def _is_stop_words(cleaned: str) -> bool:
     s = _norm(cleaned)
+    if s in _JOINED_STOPS:
+        return True
     s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
     if s in _STOP_WORDS:
         return True
