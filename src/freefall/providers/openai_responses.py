@@ -76,22 +76,33 @@ class OpenAIResponses:
                     status=response.status_code,
                     retry_after=parse_retry_after(response.headers.get("retry-after")),
                 )
-            saw_event = False
             lines = response.aiter_lines()
-            async for line in lines:
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
+            pending: list[str] = []
+            async for data in _http._sse_data(response, lines):
+                if data is _http.DONE:
                     self.timing.mark_done()
                     handed_off = True
                     _http.finish_later(response, lines)  # the connection goes back to the pool
                     return
+                if data is None:
+                    if not pending:
+                        continue
+                    raw = "\n".join(pending)
+                    pending.clear()
+                elif pending:
+                    pending.append(data)
+                    continue
+                else:
+                    # Some compatible servers omit separators between complete objects.
+                    raw = data
                 try:
-                    event = json.loads(data)
-                except json.JSONDecodeError:
+                    event = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    # Only an incomplete first line can continue after a newline.
+                    if data is not None and exc.pos == len(raw):
+                        pending.append(data)
+                        continue
                     raise ProviderError(f"{host} sent a reply that is not valid JSON") from None
-                saw_event = True
                 kind = event.get("type") if isinstance(event, dict) else None
                 if not isinstance(kind, str):
                     raise ProviderError(f"{host} sent a stream event with no type")
@@ -120,9 +131,6 @@ class OpenAIResponses:
                     "response.refusal.done",
                 ):
                     raise ProviderError(f"OpenAI Responses: {kind}" + _event_reason(event))
-            if not saw_event:
-                kind = response.headers.get("content-type", "").split(";")[0] or "no content type"
-                raise ProviderError(f"{host} sent no stream events (reply type {kind})")
             raise ProviderError("Responses stream ended prematurely")
         except httpx.HTTPError as exc:
             raise ProviderError(f"OpenAI Responses: {type(exc).__name__}") from None
