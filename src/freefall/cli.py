@@ -1814,8 +1814,19 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
     speech.set_defaults(func=cmd_speech_model)
-    mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
-    mcp.add_argument("--http", metavar="127.0.0.1:8766")
+    mcp = sub.add_parser(
+        "mcp",
+        help="expose local brain tools over stdio or HTTP",
+        description="Start the local MCP server over stdio by default.",
+    )
+    mcp.add_argument(
+        "--http",
+        metavar="127.0.0.1:8766",
+        help=(
+            "Serve /mcp on loopback only. Set FREEFALL_MCP_TOKEN to a random secret "
+            "(32+ printable ASCII characters, no spaces). Send Authorization: Bearer <token> on every request."
+        ),
+    )
     mcp.set_defaults(func=cmd_mcp)
     from .update import add_parser as add_update_parser
 

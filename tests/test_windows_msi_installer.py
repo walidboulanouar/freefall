@@ -338,6 +338,31 @@ def test_ci_and_release_install_check_and_remove_the_msi():
         assert needle in CHECK, needle
 
 
+def test_mcp_help_explains_http_setup(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-m", "freefall.cli", "mcp", "--help"],
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=60,
+        check=True,
+    )
+    help_text = " ".join(result.stdout.decode("utf-8", "replace").split())
+    assert "FREEFALL_MCP_TOKEN" in help_text
+    assert "Bearer" in help_text and "/mcp" in help_text and "stdio" in help_text
+
+
+def test_mcp_discovery_from_outside_the_checkout(tmp_path):
+    # Exercise the same probe as the Windows MSI instructions on every OS.
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", str(ROOT / "scripts" / "check_mcp.py")],
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    assert b"MCP tool discovery passed" in result.stdout
+
+
 def test_only_what_the_brain_runs_is_shipped():
     for name in ('"setuptools"', '"_distutils_hack"', '"distutils-precedence.pth"', '"pythonwin"', '"win32comext"'):
         assert name in SCRIPT, name
