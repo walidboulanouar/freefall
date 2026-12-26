@@ -1250,6 +1250,10 @@ async def _run_async(args, cfg: Config) -> int:
 
         ended = await queue.run_list(listed, run_one, stopped=lambda: killswitch.stopped)
         result = results[-1] if results else RunResult("stopped", summary=killswitch.reason or "stopped")
+        if cfg.park_pointer:
+            executor.release_all()  # a key or button still held would keep the pointer where it is
+            with brain.acting():
+                executor.park_pointer(ring.newest(), brain.user_idle() if brain.user_idle else float("inf"))
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
