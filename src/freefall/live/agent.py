@@ -571,8 +571,9 @@ class LiveAgent:
                     self._barged.discard(cid)
                     self._echoed.discard(cid)
                     self._tool_start.pop(cid, None)
-                    # Cancelled before it answered: still never run again.
-                    self._answered.setdefault(cid, {"ok": False, "error": "cancelled"})
+                    # Remember cancellations without replacing an answer already sent.
+                    if cid not in self._answered:
+                        self._remember_answer(cid, {"ok": False, "error": "cancelled"})
                     if self._tool_tasks.get(cid) is task:
                         self._tool_tasks.pop(cid, None)
 
@@ -741,11 +742,14 @@ class LiveAgent:
         print(f"live tool {ev.name}: {outcome} ({round((done - t0) * 1000)} ms)", flush=True)
         await self._reply(ev, result)
 
+    def _remember_answer(self, call_id: str, result: dict) -> None:
+        self._answered[call_id] = result
+        while len(self._answered) > 64:
+            self._answered.pop(next(iter(self._answered)))
+
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
         if ev.call_id:
-            self._answered[ev.call_id] = result
-            while len(self._answered) > 64:
-                self._answered.pop(next(iter(self._answered)))
+            self._remember_answer(ev.call_id, result)
         try:
             await self.backend.send_tool_result(ev.call_id, ev.name, result)
         except Exception as exc:
