@@ -133,6 +133,137 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(back[0].title == title && !back[0].titleIsRedacted)
 }
 
+private func typingRecord(title: String, notes: [String], lines: [String]) -> TaskRecord {
+    TaskRecord(id: "r", run: "s/1", title: title, state: "done", started: Date(timeIntervalSince1970: 0),
+               mode: "background", notes: notes, steps: lines.enumerated().map { index, line in
+                   Step(id: "c_\(index)", line: line, text: Step.words(for: line), status: .done)
+               })
+}
+
+private func roundTrip(_ record: TaskRecord) throws -> TaskRecord {
+    let data = try #require(HistoryStore.encoded([record], session: "s"))
+    let history = try JSONDecoder().decode([TaskRecord].self, from: data)
+    return try #require(history.first)
+}
+
+@Test func resavingHistoryKeepsRedactedStepsAndTheirMetadata() throws {
+    var record = typingRecord(title: "type hunter2", notes: ["hunter2", "the string [typed 7 chars]"],
+                              lines: [#"type "hunter2""#, #"type #3 "x""#, "click 10 10"])
+    record.steps[0].see = 42
+    record.steps[1].status = .failed
+    let saved = try roundTrip(record)
+    #expect(saved.steps.map(\.line) == ["type [typed 7 chars]", "type #3 [typed 1 char]", "click 10 10"])
+    #expect(saved.steps.map(\.text) == ["Typed 7 chars", "Typed 1 char", "Clicked"])
+    #expect(saved.steps[0].see == 42 && saved.steps[1].status == .failed)
+    #expect(saved.notes == ["[typed 7 chars]", "the string [typed 7 chars]"])
+    var reloaded = saved
+    for _ in 0..<3 {
+        reloaded = try roundTrip(reloaded)
+        #expect(reloaded == saved)
+    }
+}
+
+@Test func markerLookalikesWithMismatchedTextOrNonASCIIDigitsAreLive() throws {
+    var record = typingRecord(title: "ask", notes: [], lines: [
+        "type [typed 7 chars]", "type [typed 1 chars]", "type [typed ١٢٣٤٥٦ chars]",
+    ])
+    record.steps[0].text = "Typed 8 chars"
+    record.steps[1].text = "Typed 1 chars"
+    record.steps[2].text = "Typed ١٢٣٤٥٦ chars"
+    let saved = try roundTrip(record)
+    #expect(saved.steps.map(\.line) == ["type [typed 15 chars]", "type [typed 15 chars]", "type [typed 20 chars]"])
+}
+
+@Test(arguments: ["[typed 123456 chars]", "١٢٣٤٥٦", "123456 chars", "12 "])
+func notesAndInstantTitlesScrubLiveValuesThatLookLikeMarkersOrEndInSpace(value: String) throws {
+    let marker = "[typed \(value.unicodeScalars.count) chars]"
+    let record = typingRecord(title: "type \"\(value)\"", notes: ["used \(value)", "[typed \(value) chars]"],
+                              lines: ["type \"\(value)\""])
+    let saved = try roundTrip(record)
+    #expect(saved.steps.first?.line == "type \(marker)")
+    #expect(saved.title == "type \(marker)")
+    #expect(saved.notes == ["used \(marker)", "[typed \(marker) chars]"])
+}
+
+@Test func notesScrubALiveValueInsideAMarker() throws {
+    let record = typingRecord(title: "ask", notes: ["[typed 123456 chars]"], lines: [#"type "123456 chars""#])
+    #expect(try roundTrip(record).notes == ["[typed [typed 12 chars]]"])
+}
+
+@Test func notesScrubOnlyOriginalTextLongestFirst() throws {
+    let record = typingRecord(title: "ask", notes: ["secret hunter2 x123456y"], lines: [
+        #"type "secret""#, #"type "hunter""#, #"type "hunter2""#, #"type "123456""#, #"type "6 chars""#,
+    ])
+    let saved = try roundTrip(record)
+    #expect(saved.notes == ["[typed 6 chars] [typed 7 chars] x[typed 6 chars]y"])
+}
+
+@Test func notesScrubCanonicalEquivalentsAndPreserveSurroundingScalars() throws {
+    let record = typingRecord(title: "ask", notes: ["K123456 / cafe\u{0301}1\u{0301}", "a\u{0315}\u{0300}z"],
+                              lines: [#"type "K123456""#, #"type "café1""#, "type \"a\u{0300}\u{0315}z\""])
+    let saved = try roundTrip(record)
+    #expect(saved.notes == ["[typed 7 chars] / [typed 5 chars]\u{0301}", "[typed 4 chars]"])
+}
+
+@Test(arguments: [
+    ("type\u{200B}#0 \"hunter2\"", "hunter2", "type #0"),
+    ("\u{FEFF}TyPe #0\"hunter2\"", "hunter2", "type #0"),
+    ("type #0\"hunter2\"", "hunter2", "type #0"),
+    ("type #0 \"hunter2\"", "hunter2", "type #0"),
+    ("type #100001\"hunter2\"", "hunter2", "type #100001"),
+    ("type #0 : \"hunter2\"", "hunter2", "type #0"),
+    ("type #0 \"hunter2\"  ", "hunter2", "type #0"),
+    ("type #0 \"\u{0301}hunter2\"", "\u{0301}hunter2", "type #0"),
+    ("TYPE \"secret", "secret", "type"),
+    ("type \"secret", "\"secret", "type"),
+    ("type!hunter2", "!hunter2", "type"),
+    ("type[typed 123456 chars]", "[typed 123456 chars]", "type"),
+    ("`write \"hunter2\"`", "hunter2", "type"),
+])
+func historyRedactsAcceptedAndRejectedTypingLines(line: String, value: String, prefix: String) throws {
+    let record = typingRecord(title: "ask", notes: ["used \(value)"], lines: [line])
+    let saved = try roundTrip(record)
+    let count = value.unicodeScalars.count
+    #expect(saved.steps.first?.line == "\(prefix) [typed \(count) chars]")
+    #expect(saved.steps.first?.text == "Typed \(count) chars")
+    #expect(saved.notes == ["used [typed \(count) chars]"])
+}
+
+@Test func rejectedNonTypingLinesStayUnchanged() throws {
+    let lines = ["typedef \"hunter2\"", "typewriter \"hunter2\"", "type_name \"hunter2\"", "type123",
+                 "click 10 10", "scroll 10 10 0 1"]
+    let record = typingRecord(title: "ask", notes: ["used hunter2"], lines: lines)
+    #expect(try roundTrip(record) == record)
+}
+
+@Test(arguments: [
+    ("type\t hunter2", #"type "hunter2""#, "type [typed 7 chars]"),
+    ("type  hunter2", #"type "hunter2""#, "type [typed 7 chars]"),
+    ("type #0 hunter2", #"type #0 "hunter2""#, "type #0 [typed 7 chars]"),
+    ("type #0 hunter2", "type \"#0 hunter2\"", "type [typed 10 chars]"),
+    ("Write\t hunter2", #"type "hunter2""#, "Write [typed 7 chars]"),
+    (#"type "hunter2\n123""#, #"type "hunter2\\n123""#, "type [typed 12 chars]"),
+    ("type \"\u{0301}hunter2\"", "type \"\u{0301}hunter2\"", "type [typed 10 chars]"),
+])
+func instantTitleRedactsOnceAMatchingStepArrives(title: String, line: String, expected: String) throws {
+    var record = typingRecord(title: title, notes: [], lines: [])
+    #expect(try roundTrip(record).title == title)
+    record.steps = [step("c_0", line)]
+    #expect(try roundTrip(record).title == expected)
+}
+
+@Test(.serialized, arguments: [("x", 8_000), ("é", 16_000)])
+func repeatedTypedTextScrubsInLinearTime(character: String, count: Int) {
+    let value = String(repeating: character, count: count)
+    let note = value + value
+    let clock = ContinuousClock()
+    let start = clock.now
+    let scrubbed = TaskRecord.scrub(note, values: [value])
+    let elapsed = start.duration(to: clock.now)
+    #expect(scrubbed == "[typed \(count) chars][typed \(count) chars]")
+    #expect(elapsed < .milliseconds(50))
+}
+
 @MainActor
 @Test func theCurrentTaskIsNeverAStaleActiveRecordOfAnEarlierSession() {
     let s = onboardingState()  // its own settings, no history file read
