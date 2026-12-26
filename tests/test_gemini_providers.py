@@ -313,6 +313,33 @@ def test_normalize_gemini_key_aliases():
     assert normalize_gemini_key("UnknownKeyXYZ") is None
 
 
+@pytest.mark.parametrize(
+    ("action", "args"),
+    [
+        (
+            "type",
+            {
+                "x": 250,
+                "y": 500,
+                "text": "draft",
+                "clear_before_typing": "false",
+                "press_enter": "false",
+            },
+        ),
+        ("type", {"text": "hi", "clear_before_typing": "false"}),
+        ("type", {"text": "hi", "press_enter": "false"}),
+        ("type", {"text": "hi", "clear_before_typing": "0", "press_enter": "0"}),
+    ],
+)
+def test_non_boolean_type_flags_become_say(action, args):
+    lines = action_to_lines(action, args, width=1280, height=800)
+    assert len(lines) == 1
+    assert lines[0].startswith('say "')
+    joined = lines[0]
+    for dangerous in ("cmd+a", "ctrl+a", "delete", "return", 'type "'):
+        assert dangerous not in joined
+
+
 # ---------------------------------------------------------------------------
 # Mocked HTTP SSE tests for GeminiComputerUseProvider
 # ---------------------------------------------------------------------------
