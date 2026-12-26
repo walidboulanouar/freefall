@@ -895,3 +895,63 @@ def test_live_without_a_key_keeps_the_socket_and_says_which_key(monkeypatch):
         "Live needs a Gemini API key: add one in Settings > Models (GEMINI_API_KEY), then turn Live on again"
     )
     assert on["on"] is True
+
+
+def test_in_session_timeout_emits_timeout_error_and_keeps_session_connected(monkeypatch):
+    """In-session TimeoutError must emit code='timeout' (redacted), not bad_event, and keep the socket open."""
+    fake_secret = "sk-" + "ant-" + "A1b2C3d4" * 5
+
+    async def run():
+        async with client() as (ws, s):
+            real_receive = s.receive
+            raised = False
+
+            async def flaky_receive(msg):
+                nonlocal raised
+                if not raised:
+                    raised = True
+                    raise TimeoutError(f"backend timed out ({fake_secret})")
+                await real_receive(msg)
+
+            monkeypatch.setattr(s, "receive", flaky_receive)
+            await send(ws, "input.text.append", text="slow")
+            err = await until(ws, "error")
+            assert err["code"] == "timeout", err
+            assert ws.close_code is None
+            await send(ws, "input.text.append", text="after timeout")
+            cmds = await until(ws, "computer.commands")
+            return err, cmds
+
+    err, cmds = asyncio.run(run())
+    assert "timed out" in err["message"]
+    assert fake_secret not in err["message"]
+    assert "sk-ant-" not in err["message"]
+    assert len(cmds["cmds"]) >= 1
+
+
+def test_in_session_index_error_emits_bad_event_without_closing_session(monkeypatch):
+    """An IndexError after session.create must not close the socket with handshake code 1008."""
+
+    async def run():
+        async with client() as (ws, s):
+            real_receive = s.receive
+            raised = False
+
+            async def flaky_receive(msg):
+                nonlocal raised
+                if not raised:
+                    raised = True
+                    raise IndexError("empty payload")
+                await real_receive(msg)
+
+            monkeypatch.setattr(s, "receive", flaky_receive)
+            await send(ws, "input.text.append", text="bad index")
+            err = await until(ws, "error", code="bad_event")
+            assert ws.close_code is None
+            await send(ws, "input.text.append", text="after index error")
+            cmds = await until(ws, "computer.commands")
+            return err, cmds
+
+    err, cmds = asyncio.run(run())
+    assert err["message"] == "Invalid event or busy session"
+    assert len(cmds["cmds"]) >= 1
