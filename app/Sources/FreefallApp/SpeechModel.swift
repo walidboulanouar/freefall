@@ -14,7 +14,9 @@ final class SpeechModels: ObservableObject {
     @Published private(set) var removing: String?  // the model being removed
     @Published private(set) var removalErrors: [String: String] = [:]  // why the last remove failed, by model
     @Published private(set) var statusError: String?
-    private var process: Process?
+    @Published private var process: Process?
+    /// Status can still be verifying the Core ML cache after other rows arrive.
+    var busy: Bool { process != nil }
     /// The brain's command line for `speech-model ...`; a fake tool in tests.
     var tool: ([String]) throws -> (executable: String, arguments: [String]) = {
         let c = try BrainProcess.tool($0)
@@ -33,10 +35,14 @@ final class SpeechModels: ObservableObject {
         guard process == nil else { return }
         statusError = nil
         needsRuntime = false
+        flow.beginStatus()
         run(["status"]) { [weak self] line in
             if line == "unavailable" { self?.available = false }
             if line == "needs-runtime" { self?.needsRuntime = true }
-            if LocalSpeechModel.status(line: line) != nil { self?.available = true; self?.flow.status(line: line) }
+            if let status = LocalSpeechModel.status(line: line) {
+                if status.id != LocalSpeechModel.coreML.id { self?.available = true }
+                self?.flow.status(line: line)
+            }
         } end: { [weak self] ok in
             // The command's explicit unavailable response has its own instructions.
             guard !ok, self?.available == true else { return }
@@ -58,7 +64,7 @@ final class SpeechModels: ObservableObject {
     /// Removes one model; `done` gets whether it is gone, so the caller can
     /// keep it selected when the removal failed (public #594).
     func remove(_ id: String, then done: @escaping (Bool) -> Void) {
-        guard process == nil, working == nil else { return done(false) }
+        guard process == nil, working == nil, LocalSpeechModel.downloadable(id) != nil else { return done(false) }
         removing = id
         removalErrors[id] = nil
         var output: [String] = []
@@ -133,9 +139,12 @@ struct SpeechRecognitionSection: View {
         Section(header: FormHeader("Speech recognition")) {
             Picker("Understand speech with", selection: $state.speechModel) {
                 Text("Cloud").tag("")
-                ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
-                    Text($0.name + " (on this Mac)").tag($0.id)
+                ForEach(models.flow.choices(selected: state.speechModel)) { model in
+                    Text(model.name + (model == .coreML ? " · Experimental" : " (on this Mac)")).tag(model.id)
                 }
+            }
+            if state.speechModel == LocalSpeechModel.coreML.id {
+                Text(LocalSpeechModel.coreML.note).font(T.callout).foregroundStyle(P.ink2)
             }
             Text(note).font(T.callout).foregroundStyle(P.ink2)
         }
@@ -143,7 +152,7 @@ struct SpeechRecognitionSection: View {
         Section(header: FormHeader("Models on this Mac")) {
             if models.available {
                 if models.needsRuntime {
-                    Text("On-device speech is not part of this brain. Freefall.dmg includes it; for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app")
+                    Text("These downloads need the speech engine included in Freefall.dmg. For a source install with Python 3.12 or 3.13, run make app in the Freefall folder.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
                 if let error = models.statusError {
@@ -152,7 +161,7 @@ struct SpeechRecognitionSection: View {
                 }
                 ForEach(LocalSpeechModel.all) { row($0) }
             } else {
-                Text("On-device speech needs Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app")
+                Text("Downloadable speech models need Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Freefall folder, then run make app.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
@@ -169,7 +178,7 @@ struct SpeechRecognitionSection: View {
                     if models.statusError == nil { ProgressView().controlSize(.small) }
                 case .missing, .failed:
                     Button("Download") { models.install(m.id) { state.speechModel = m.id } }
-                        .disabled(models.working != nil || models.needsRuntime)
+                        .disabled(models.busy || models.needsRuntime)
                 case .downloading(let p):
                     ProgressView(value: p).frame(width: 110)
                     Text("\(Int(p * 100)) %").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
@@ -181,7 +190,7 @@ struct SpeechRecognitionSection: View {
                             if removed, state.speechModel == m.id { state.speechModel = "" }
                         }
                     }
-                    .disabled(models.working != nil)
+                    .disabled(models.busy)
                 }
             }
             Text(m.note).font(T.callout).foregroundStyle(P.ink2)
