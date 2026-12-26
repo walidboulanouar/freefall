@@ -49,11 +49,16 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    let mode_hint = if a.mode == freefall_client_core::protocol::Mode::DryRun {
+        "\nDry run. Freefall won't click or type."
+    } else {
+        ""
+    };
     format!(
         "Freefall is sharing {what} with the brain at {} until this run ends. \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
          Esc twice may not reach Freefall while a window running as administrator has focus; \
-         click another window first, or close this terminal to stop.",
+         click another window first, or close this terminal to stop.{mode_hint}",
         a.brain
     )
 }
@@ -177,6 +182,26 @@ mod tests {
         );
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
+    }
+
+    #[test]
+    fn only_dry_run_warns_that_no_input_will_be_sent() {
+        let notice = "Dry run. Freefall won't click or type.";
+        for mode in [None, Some("dry-run"), Some("guide"), Some("background")] {
+            let mut args = vec!["--text".to_owned(), "type hello".to_owned()];
+            if let Some(mode) = mode {
+                args.extend([
+                    "--mode".to_owned(),
+                    mode.to_owned(),
+                    "--private".to_owned(),
+                    "notepad".to_owned(),
+                ]);
+            }
+            let line = disclosure(&runner::parse_args(&args).unwrap());
+            let dry_run = matches!(mode, None | Some("dry-run"));
+            assert_eq!(line.lines().nth(1), dry_run.then_some(notice), "{line}");
+            assert!(!line.contains("hello"));
+        }
     }
 
     #[test]
