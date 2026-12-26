@@ -41,6 +41,8 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "dashscope": ["DASHSCOPE_API_KEY"],
     # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
     "dexter": ["FREEFALL_DEXTER_KEY"],
+    # mlx_vlm.server takes no key for chat, so another server's is never sent to it.
+    "mlx": [],
 }
 
 DEFAULT_BASE_URLS: dict[str, str] = {
@@ -54,6 +56,8 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
     "openai-compatible": "http://localhost:8000/v1",
+    # mlx_vlm.server on this Mac. Loopback only: Config.base_url refuses any other host.
+    "mlx": "http://127.0.0.1:8080/v1",
     # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
@@ -353,6 +357,13 @@ class Config:
 
     def base_url(self, vendor: str) -> str:
         url = self.base_url_unchecked(vendor)
+        if vendor == "mlx":
+            # `mlx:` promises that the screen stays on this Mac, so it has the
+            # rule of whisper-local, not the one below: a literal loopback
+            # address, whatever FREEFALL_ALLOW_CLEARTEXT_BASE_URL says.
+            from .audio.stt import loopback_url
+
+            return loopback_url(url, "the MLX server")
         if url:
             check_base_url(vendor, url)
         return url

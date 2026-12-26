@@ -6,7 +6,7 @@
 //!
 //! Same rule as the app (`Disclosure.recipient`): offline checks, push to
 //! talk turned off and speech-to-text on this computer send nothing; a
-//! self-hosted server (Ollama, LM Studio, vLLM, Nemotron, OpenAI-compatible)
+//! self-hosted server (Ollama, LM Studio, vLLM, MLX, Nemotron, OpenAI-compatible)
 //! is named only when its address is not loopback. Unlike the app, a vendor
 //! this list does not know is named by its own id rather than left out.
 
@@ -70,6 +70,7 @@ fn self_hosted(vendor: &str) -> Option<&'static str> {
         "ollama" => "Ollama",
         "lmstudio" => "LM Studio",
         "vllm" => "vLLM",
+        "mlx" => "MLX",
         "nemotron" => "Nemotron",
         "openai-compatible" => "OpenAI-compatible",
         _ => return None,
@@ -115,7 +116,7 @@ pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Optio
         return match base_url(&vendor).filter(|u| !u.trim().is_empty()) {
             Some(url) if is_loopback(host(url.trim())) => None,
             Some(url) => Some(format!("the {label} server at {}", host(url.trim()))),
-            // Ollama, LM Studio, vLLM and Nemotron default to this computer.
+            // Ollama, LM Studio, vLLM, MLX and Nemotron default to this computer.
             None if vendor != "openai-compatible" => None,
             None => Some(format!("the {label} server set in the brain's config")),
         };
@@ -308,6 +309,7 @@ mod tests {
         assert_eq!(recipient("nemotron", &none), None);
         assert_eq!(recipient("ollama:qwen2.5vl:7b", &lo), None);
         assert_eq!(recipient("vllm:x", &v6), None);
+        assert_eq!(recipient("mlx:mlx-community/Qwen3-VL-4B-Instruct-4bit", &none), None);
         assert_eq!(
             recipient("nemotron", &lan).as_deref(),
             Some("the Nemotron server at gpu-box.lan")

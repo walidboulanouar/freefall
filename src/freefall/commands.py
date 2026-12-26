@@ -756,6 +756,11 @@ def model_space(model: str) -> str:
     model = model.lower()
     # Qwen3-VL, Qwen3.5 and Holo3 (H Company's Qwen3.5 fine-tune, e.g.
     # holo-3.1) point on a 0-1000 grid. Qwen2.5-VL uses pixels.
+    # A grid point is a share of the picture, so a server that resizes the
+    # screenshot again (mlx_vlm.server --max-pixels, a multiple of 28 or 32
+    # per side) does not move it: grid_to_frame scales once, by the frame we
+    # sent. Pixels are those of the picture the model saw, so a pixel model
+    # is only as exact as the server's own resize is small.
     name = model.rsplit("/", 1)[-1]
     if re.match(r"(?:qwen3-vl|qwen3\.5|holo-?3(?:\.\d+)?)(?:$|[:-])", name):
         return NORM1000
