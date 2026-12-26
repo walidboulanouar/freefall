@@ -456,9 +456,27 @@ def test_one_text_parses_as_before_and_several_make_a_list():
     assert two.text == ["a", "b", "c"] and cli._task_texts(two) == ["a", "b", "c"]
 
 
-def test_cli_refuses_a_list_longer_than_the_limit(capsys):
+def test_cli_keep_going_does_not_use_a_task_slot(monkeypatch, tmp_path, capsys):
+    jobs = [f"task {i}" for i in range(queue.MAX_ITEMS)]
+    rc, titles, planner, out = cli_run(
+        monkeypatch, tmp_path, [*jobs, "keep going if one fails"], ['done "ok"\n'] * len(jobs), capsys
+    )
+    assert rc == 0, out
+    assert titles == [(job, "done") for job in jobs]
+    assert len(planner.calls) == len(jobs)
+
+
+def test_cli_continuation_flags_alone_do_not_start_a_session(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_run_async", lambda *_: pytest.fail("started a session"))
+    assert cli.main(["run", "--text", "keep going if one fails", "--text", "continue on errors"]) == 2
+    assert "nothing to do" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("extra", [[], ["--text", "keep going if one fails"]])
+def test_cli_refuses_a_list_longer_than_the_limit(monkeypatch, capsys, extra):
+    monkeypatch.setattr(cli, "_run_async", lambda *_: pytest.fail("started a session"))
     argv = ["run", "--no-tap"] + [a for i in range(queue.MAX_ITEMS + 1) for a in ("--text", f"task {i}")]
-    assert cli.main(argv) == 2
+    assert cli.main(argv + extra) == 2
     assert "at most" in capsys.readouterr().out
 
 

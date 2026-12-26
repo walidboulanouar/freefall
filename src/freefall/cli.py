@@ -1415,13 +1415,14 @@ def cmd_run(args) -> int:
         if sys.platform == "win32" and args.no_tap:
             print("Windows live input requires the Esc and user-input hooks. Remove --no-tap.")
             return 2
-    # Before the live confirmation and before capture starts.
-    if not (args.voice or args.voice_file or _task_texts(args)):
+    # Validate the parsed tasks before live confirmation or capture.
+    from .tasks.queue import MAX_ITEMS, from_texts
+
+    listed = from_texts(_task_texts(args))
+    if not (args.voice or args.voice_file or listed.items):
         print("nothing to do: pass --text or --voice/--voice-file")
         return 2
-    from .tasks.queue import MAX_ITEMS
-
-    if len(_task_texts(args)) > MAX_ITEMS:
+    if len(listed.items) > MAX_ITEMS:
         print(f"a task list has at most {MAX_ITEMS} tasks; nothing was run")
         return 2
     if args.live:
