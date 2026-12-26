@@ -94,8 +94,10 @@ client's process id (printed at start) does the same. A stop file left from
 before a run is removed when the run starts, so it never stops a new run.
 Ctrl+C in the client's terminal also ends the run. Esc twice on X11 and the
 stop shortcut on Wayland keep working as before, next to it, and if any of
-these watchers ends, the run stops. The Linux client sends no voice, so a
-spoken stop word does not apply to it.
+these watchers ends, the run stops. If the client loses permission to check
+the stop file or a directory blocks its path, it prints the error and stops
+the run. The Linux client sends no voice, so a spoken stop word does not
+apply to it.
 
 Background mode needs at least one working stop (Esc twice, a bound stop
 shortcut, or the stop file): without any, only dry-run and guide run, and

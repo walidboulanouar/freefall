@@ -128,11 +128,15 @@ pub fn install_signal() -> Result<(), String> {
 }
 
 /// One look: a stop file there (removed, so the next run is not stopped by
-/// it) or a signal since the last look.
-pub fn check(path: &Path, signal: Option<&AtomicBool>) -> bool {
-    let file = std::fs::remove_file(path).is_ok();
+/// it) or a signal since the last look. Only a missing file is a quiet poll.
+pub fn check(path: &Path, signal: Option<&AtomicBool>) -> std::io::Result<bool> {
+    let file = match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(err),
+    };
     let signalled = signal.is_some_and(|s| s.swap(false, Ordering::SeqCst));
-    file || signalled
+    Ok(file || signalled)
 }
 
 /// Watch `path` (and SIGUSR1 when `signal` is set) on a thread, sending a
@@ -141,11 +145,7 @@ pub fn check(path: &Path, signal: Option<&AtomicBool>) -> bool {
 pub fn watch(path: PathBuf, signal: bool, tx: Sender<Signal>) -> Result<(), String> {
     let dir = path.parent().ok_or("the stop file has no folder")?;
     private_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-    match std::fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(format!("old stop file {}: {err}", path.display())),
-    }
+    check(&path, None).map_err(|err| format!("old stop file {}: {err}", path.display()))?;
     let flag: Option<&'static AtomicBool> = if signal {
         install_signal()?;
         SIGNALLED.store(false, Ordering::SeqCst);
@@ -157,7 +157,15 @@ pub fn watch(path: PathBuf, signal: bool, tx: Sender<Signal>) -> Result<(), Stri
         .name("freefall-stop-file".into())
         .spawn(move || {
             loop {
-                if check(&path, flag) && tx.send(Signal::Stop).is_err() {
+                let stop = match check(&path, flag) {
+                    Ok(stop) => stop,
+                    Err(err) => {
+                        // Dropping the sender tells ChannelMonitor to stop once.
+                        eprintln!("cannot watch stop file {}: {err}", path.display());
+                        return;
+                    }
+                };
+                if stop && tx.send(Signal::Stop).is_err() {
                     return;
                 }
                 std::thread::sleep(POLL);
@@ -182,7 +190,9 @@ mod tests {
     fn wait_for_stop(m: &mut ChannelMonitor) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
-            if !m.drain().is_empty() {
+            let events = m.drain();
+            if !events.is_empty() {
+                assert_eq!(events.len(), 2, "one stop is two Escape presses");
                 return true;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -203,6 +213,22 @@ mod tests {
         std::thread::sleep(POLL * 3);
         assert!(!path.exists(), "the watcher removed it");
         assert!(m.drain().is_empty(), "one request, one stop");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn losing_access_to_the_stop_path_stops_the_run_once() {
+        let d = dir("lost-path");
+        let path = d.join(".freefall").join(FILE);
+        let (mut m, tx) = ChannelMonitor::new();
+        watch(path.clone(), false, tx).unwrap();
+
+        // A directory blocks the stop command even when tests run as root.
+        std::fs::create_dir(&path).unwrap();
+        assert!(request_stop(&path).is_err());
+        assert!(wait_for_stop(&mut m), "a broken stop path must end the run");
+        std::thread::sleep(POLL * 3);
+        assert!(m.drain().is_empty(), "one failure, one stop");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -265,8 +291,8 @@ mod tests {
         let path = d.join(".freefall").join(FILE);
         request_stop(&path).unwrap();
         request_stop(&path).unwrap();
-        assert!(check(&path, None));
-        assert!(!check(&path, None));
+        assert!(check(&path, None).unwrap());
+        assert!(!check(&path, None).unwrap());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -275,11 +301,11 @@ mod tests {
         let flag = AtomicBool::new(false);
         let d = dir("signal");
         let path = d.join(FILE);
-        assert!(!check(&path, Some(&flag)));
+        assert!(!check(&path, Some(&flag)).unwrap());
         flag.store(true, Ordering::SeqCst);
-        assert!(check(&path, Some(&flag)));
-        assert!(!check(&path, Some(&flag)), "taken");
-        assert!(!check(&path, None));
+        assert!(check(&path, Some(&flag)).unwrap());
+        assert!(!check(&path, Some(&flag)).unwrap(), "taken");
+        assert!(!check(&path, None).unwrap());
     }
 
     #[cfg(unix)]
