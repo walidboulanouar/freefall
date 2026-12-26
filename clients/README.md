@@ -46,9 +46,17 @@ commands and stops.
 
 ```
 freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
-               [--max-width N]
+               [--window-title TITLE] [--max-width N]
 freefall-linux stop     stop the running client (see "Stop on any desktop")
 ```
+
+Use `--private APP --window-title TITLE` to target one open window of an
+app, including apps that run several windows in one process. The exact title
+must identify one visible AT-SPI window of the app. Freefall uses that
+window's accessibility controls and a synthetic blank frame. This works
+without screen sharing on X11 and Wayland. Use dry-run to check the
+available controls and Background mode to act through them. Closing or
+hiding the selected window ends the run.
 
 Screenshots are scaled down by a whole factor to at most 1920 px wide.
 `--max-width N` (320 to 7680) sets another cap. A vision model on this
