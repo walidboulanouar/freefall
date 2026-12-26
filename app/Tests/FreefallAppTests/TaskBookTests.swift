@@ -1,4 +1,5 @@
 import Foundation
+import FreefallClient
 import FreefallCore
 import Testing
 @testable import FreefallApp
@@ -54,6 +55,67 @@ private func step(_ id: String, _ line: String) -> Step {
     """
     let tasks = try JSONDecoder().decode([TaskRecord].self, from: Data(json.utf8))
     #expect(tasks.count == 1 && tasks[0].id == "2" && tasks[0].run == nil && tasks[0].steps.count == 1)
+    #expect(tasks[0].steps[0].error == nil)
+}
+
+@Test func stepErrorRoundTripsAndLegacyStepsDecodeWithoutIt() throws {
+    let failed = Step(id: "c1", line: "type \"Hi\"", text: "Typed \"Hi\"", status: .failed, ok: false,
+                      via: "pid-events", error: "type_not_delivered")
+    let data = try JSONEncoder().encode(failed)
+    let decoded = try JSONDecoder().decode(Step.self, from: data)
+    #expect(decoded == failed)
+    #expect(decoded.error == "type_not_delivered")
+
+    let legacy = """
+    {"id":"c2","line":"click 1 1","text":"Clicked","status":"done","ok":true,"via":"ax-press"}
+    """
+    let old = try JSONDecoder().decode(Step.self, from: Data(legacy.utf8))
+    #expect(old.error == nil && old.ok)
+}
+
+@Test func commandDoneKeepsTheFailureReason() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("freefall-history-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let suite = "ai.freefall.app.taskbook-tests-\(UUID().uuidString)"
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    store.set("OpenAI", forKey: "provider")
+    store.set("gpt-6-luna", forKey: "model")
+    let state = AppState(store: store, memory: MemoryStore(directory: tempDir), historyDirectory: tempDir)
+    state.tasks = []
+    state.brainSession = "s_test"
+    TaskBook.update(TaskUpdated(taskID: "1", state: "active", title: "Type"),
+                    session: "s_test", mode: "background", in: &state.tasks)
+    let command = WireCommand(cmdID: "c_1", line: "type \"Hi\"")
+    state.commandDone(command, ExecOutcome(ok: false, error: "type_not_delivered", via: "pid-events"))
+    let step = state.tasks.first?.steps.first
+    #expect(step?.status == .failed && step?.ok == false)
+    #expect(step?.error == "type_not_delivered")
+
+    state.taskUpdated(TaskUpdated(taskID: "1", state: "done", title: "Type"))
+    let saved = try Data(contentsOf: tempDir.appendingPathComponent("history.json"))
+    let records = try JSONDecoder().decode([TaskRecord].self, from: saved)
+    #expect(records.first?.steps.first?.error == "type_not_delivered")
+}
+
+@Test func historyStoreExplicitDirectoryIgnoresDisabledSwitch() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("freefall-history-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    // `--self-test` and shots turn the global switch off while tests run in
+    // parallel; an explicit directory still works and never resolves `url`.
+    let file = tempDir.appendingPathComponent("history.json")
+    #expect(HistoryStore.fileURL(in: tempDir, enabled: false) == file)
+    #expect(HistoryStore.fileURL(in: nil, enabled: false) == nil)
+
+    let record = TaskRecord(id: "r", run: "s/1", title: "Saved", state: "done",
+                            started: Date(timeIntervalSince1970: 0), mode: "background")
+    HistoryStore.save([record], session: "s", to: tempDir)
+    #expect(HistoryStore.load(from: tempDir).map(\.id) == ["r"])
 }
 
 @Test func taskHistoryRetainsOnlyNewestFinishedRunsWithoutDroppingPendingRuns() {
@@ -122,6 +184,32 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(back[0].notes == ["signed in with [typed 14 chars]"])
     #expect(back[0].title == "sign in" && !back[0].titleIsRedacted)
     #expect(back[1].title == "type [typed 11 chars]" && back[1].titleIsRedacted)  // Replay is off for it
+}
+
+@Test func historyFileKeepsStepErrorsAndScrubsTypedTextFromThem() throws {
+    let secret = "hunter2-Secret"
+    let record = TaskRecord(id: "r", run: "s/1", title: "sign in", state: "done", started: Date(timeIntervalSince1970: 0),
+                            mode: "background",
+                            steps: [
+                                Step(id: "c_1", line: "type \"\(secret)\"", text: Step.words(for: "type \"\(secret)\""),
+                                     status: .failed, ok: false, via: "pid-events", error: "type_not_delivered"),
+                                Step(id: "c_2", line: "click 1 1", text: "Clicked", status: .failed, ok: false,
+                                     via: "ax-press", error: "type_unverified"),
+                                Step(id: "c_3", line: "type \"\(secret)\"", text: Step.words(for: "type \"\(secret)\""),
+                                     status: .failed, ok: false, via: "pid-events",
+                                     error: "type_unverified: expected \"\(secret)\""),
+                                step("c_4", "click 10 10"),
+                            ])
+    let data = try #require(HistoryStore.encoded([record], session: "s"))
+    let saved = String(decoding: data, as: UTF8.self)
+    #expect(!saved.contains(secret))
+    let back = try JSONDecoder().decode([TaskRecord].self, from: data)
+    #expect(back[0].steps.map(\.error) == [
+        "type_not_delivered",
+        "type_unverified",
+        "type_unverified: expected \"[typed 14 chars]\"",
+        nil,
+    ])
 }
 
 @Test func aTitleThatOnlyMentionsATypedValueStaysAsAsked() throws {

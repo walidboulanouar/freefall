@@ -332,6 +332,11 @@ public final class Executor {
     /// falling back to key events (which would otherwise insert a duplicate copy).
     public var axTypeSettleTimeout: Double = 0.2
     var axTypeSleep: (useconds_t) -> Void = { usleep($0) }
+    /// Accessibility permission, replaceable in tests.
+    var isAccessibilityTrusted: () -> Bool = { AXIsProcessTrusted() }
+    /// Background `type` verification timeout override, in seconds, keyed by
+    /// the typed text's length. nil uses `backgroundTypeTimeout(forLength:)`.
+    var fallbackTypeTimeout: ((Int) -> TimeInterval)?
 
     public init(mode: InputMode, targetApp: String? = nil, poster: EventPoster? = nil, clock: SessionClock = SessionClock()) {
         self.mode = mode
@@ -632,7 +637,7 @@ public final class Executor {
                 }
             }
         case .type(let text):
-            if let out = axType(text, app: app, planned: planned) { return out }
+            if let out = backgroundAXType(text, app: app, planned: planned) { return out }
         case .press(let keys) where Self.isSelectAll(keys, held: planHeld):
             if let node = app.focused, node.pid == pid, node.isText, !node.isSecure {
                 guard let process = ProcessIdentity.of(pid) else { return fail("stale_target") }
@@ -666,6 +671,10 @@ public final class Executor {
         }
 
         // Fallback: events to the process; the real pointer stays put.
+        if preferAX, case .type(let text) = cmd, !text.isEmpty {
+            return backgroundTypeFallback(text, planned: planned, pid: pid, field: backgroundField(app: app),
+                                          cursor: cursor)
+        }
         let t = clock.now()
         do {
             try postAll(planned, to: .process(pid))
@@ -788,6 +797,130 @@ public final class Executor {
         let built = top.map { w in w.first(maxNodes: 2000) { $0.role == "AXWebArea" } != nil } ?? false
         return Self.provenNative(roles, pageTreeBuilt: built)
     }
+    /// The focused (or last focused) text field of the target app, as the
+    /// seam `backgroundAXType` / `backgroundTypeFallback` operate on.
+    func backgroundField(app: AXNode) -> AXTextField? {
+        let candidates = [app.focused, lastFocused].compactMap { $0 }.filter { $0.isText && $0.pid == app.pid }
+        guard let node = candidates.first else { return nil }
+        return AXTextField(node, app: app)
+    }
+
+    /// AX typing for background `type`: try the focused field, else
+    /// `lastFocused`. If AX inserts nothing while that field is not focused,
+    /// focus it through AX and retry once before falling back to pid events.
+    func backgroundAXType(_ text: String, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
+        guard !text.isEmpty else { return nil }
+        let focused = app.focused
+        let candidates = [focused, lastFocused].compactMap { $0 }.filter { $0.isText && $0.pid == app.pid }
+        guard let node = candidates.first else { return nil }
+        let field = AXTextField(node, app: app)
+        let isFocused = focused.map { $0.isText && $0.pid == app.pid && CFEqual($0.element, node.element) } ?? false
+        return backgroundAXType(text, focusedField: isFocused ? field : nil,
+                                lastFocusedField: isFocused ? nil : field,
+                                planned: planned, onRefocus: { self.lastFocused = node })
+    }
+
+    /// Testable seam for background AX typing: choose the focused field if
+    /// present, else the last focused one, and retry once after focusing.
+    func backgroundAXType(_ text: String, focusedField: AXTextField?, lastFocusedField: AXTextField?,
+                          planned: [OSEvent], onRefocus: () -> Void = {}) -> ExecOutcome? {
+        guard !text.isEmpty, let field = focusedField ?? lastFocusedField else { return nil }
+        let out = axType(text, field: field, planned: planned)
+        if let out, !(focusedField == nil && out.error == "stale_target" && !field.isFocused()) {
+            return out
+        }
+        guard !field.isFocused(), field.focus() else { return out }
+        onRefocus()
+        return axType(text, field: field, planned: planned)
+    }
+
+    /// Background `type` verification wait: 0.5 s plus 10 ms per typed
+    /// character, capped at 3 s.
+    static func backgroundTypeTimeout(forLength count: Int) -> TimeInterval {
+        min(3.0, 0.5 + 0.01 * Double(count))
+    }
+
+    /// Background `type` fallback: post keys to the process, then confirm
+    /// through AX that the target field received `text`. A secure field is
+    /// never read back or logged: posted events are trusted as they are.
+    /// A readable field that did not change is `type_not_delivered`; when
+    /// nothing can be read back (no Accessibility permission, no field, or a
+    /// nil AX value) the outcome is `type_unverified`.
+    func backgroundTypeFallback(_ text: String, planned: [OSEvent], pid: pid_t, field: AXTextField?,
+                                observed base: [String: String] = [:], cursor: CGPoint? = nil) -> ExecOutcome {
+        let trusted = isAccessibilityTrusted()
+        let secure = field?.isSecure ?? false
+        var before: String?
+        var beforeRange: NSRange?
+        if trusted, !secure, let field {
+            before = field.readValue()
+            beforeRange = field.readRange()
+        }
+        let t = clock.now()
+        do {
+            try postAll(planned, to: .process(pid))
+        } catch let refused as RefusedKeys {
+            return ExecOutcome(ok: false, error: refused.message, via: "none", planned: planned, cursor: cursor)
+        } catch {
+            return ExecOutcome(ok: false, error: "\(error)", via: "none", planned: planned, cursor: cursor)
+        }
+        let via = planned.isEmpty ? "noop" : "pid-events"
+        var observed = base
+        observed["pid"] = String(pid)
+        if let field {
+            var summary = field.summary()
+            if field.isSecure { summary.removeValue(forKey: "value") }
+            observed.merge(summary, uniquingKeysWith: { a, _ in a })
+        }
+        if secure {
+            return ExecOutcome(ok: true, via: via, postedAt: t, observed: observed, planned: planned, cursor: cursor)
+        }
+        guard trusted else {
+            observed["accessibility"] = "not_granted"
+            return ExecOutcome(ok: false, error: "type_unverified", via: via, postedAt: t,
+                               observed: observed, planned: planned, cursor: cursor)
+        }
+        guard let field, let before else {
+            observed["reason"] = "no_readable_field"
+            return ExecOutcome(ok: false, error: "type_unverified", via: via, postedAt: t,
+                               observed: observed, planned: planned, cursor: cursor)
+        }
+        let timeout = fallbackTypeTimeout?(text.count) ?? Self.backgroundTypeTimeout(forLength: text.count)
+        let requireCountIncrease = (beforeRange?.length ?? 0) == 0
+        let replacingSameText = Self.isSameTextSelection(text, before: before, beforeRange: beforeRange)
+        var fuzzyCandidate: String?
+        var sawReadableValue = false
+        guard let after = waitForAXValue(field, timeout: timeout, matching: { value in
+            sawReadableValue = true
+            if Self.didAXInsertVerbatim(text, before: before, after: value,
+                                        requireCountIncrease: requireCountIncrease,
+                                        allowWholeFieldReplacement: beforeRange == nil) {
+                return true
+            }
+            if replacingSameText,
+               Self.didReplaceSameTextSelection(text, before: before, beforeRange: beforeRange,
+                                                after: value, afterRange: field.readRange()) {
+                return true
+            }
+            guard Self.didAXInsertFuzzy(text, before: before, after: value) else {
+                fuzzyCandidate = nil
+                return false
+            }
+            let stable = fuzzyCandidate == value
+            fuzzyCandidate = value
+            return stable
+        }) else {
+            // With readable post-write values, an unchanged/mismatched field
+            // proves the keys were not delivered. If every post-write read
+            // failed, delivery could not be checked at all.
+            let error = sawReadableValue ? "type_not_delivered" : "type_unverified"
+            return ExecOutcome(ok: false, error: error, via: via, postedAt: t,
+                               observed: observed, planned: planned, cursor: cursor)
+        }
+        observed["value"] = String(after.prefix(200))
+        return ExecOutcome(ok: true, via: via, postedAt: t, observed: observed, planned: planned, cursor: cursor)
+    }
+
     /// How far up a point's ancestry is followed to place it.
     static let nativeWalkLimit = 64
 
@@ -1017,8 +1150,14 @@ public final class Executor {
         var summary: () -> [String: String]
         var readRange: () -> NSRange? = { nil }
         var setRange: (NSRange) -> Bool = { _ in false }
+        var isFocused: () -> Bool = { true }
+        var focus: () -> Bool = { false }
 
-        init(_ node: AXNode) {
+        init(_ node: AXNode, app: AXNode? = nil) {
+            self.init(node, focusedElement: { app?.focused })
+        }
+
+        init(_ node: AXNode, focusedElement: @escaping () -> AXNode?) {
             isSecure = node.isSecure
             readValue = { node.value }
             isSettable = { node.isSettable($0) }
@@ -1035,16 +1174,27 @@ public final class Executor {
                 guard let value = AXValueCreate(.cfRange, &r) else { return false }
                 return node.set(kAXSelectedTextRangeAttribute, value)
             }
+            isFocused = {
+                guard let focused = focusedElement() else { return false }
+                return CFEqual(focused.element, node.element)
+            }
+            focus = { node.set(kAXFocusedAttribute, kCFBooleanTrue) }
         }
 
         init(isSecure: Bool = false, readValue: @escaping () -> String?, isSettable: @escaping (String) -> Bool,
-             set: @escaping (String, String) -> Bool, summary: @escaping () -> [String: String] = { ["role": "AXTextArea"] })
+             set: @escaping (String, String) -> Bool, summary: @escaping () -> [String: String] = { ["role": "AXTextArea"] },
+             readRange: @escaping () -> NSRange? = { nil }, setRange: @escaping (NSRange) -> Bool = { _ in false },
+             isFocused: @escaping () -> Bool = { true }, focus: @escaping () -> Bool = { false })
         {
             self.isSecure = isSecure
             self.readValue = readValue
             self.isSettable = isSettable
             self.set = set
             self.summary = summary
+            self.readRange = readRange
+            self.setRange = setRange
+            self.isFocused = isFocused
+            self.focus = focus
         }
     }
 
@@ -1100,6 +1250,26 @@ public final class Executor {
         s.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .replacingOccurrences(of: "\u{00A0}", with: " ")
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{201C}", with: "\"")
+            .replacingOccurrences(of: "\u{201D}", with: "\"")
+            .replacingOccurrences(of: "\u{2013}", with: "-")
+            .replacingOccurrences(of: "\u{2014}", with: "-")
+            .replacingOccurrences(of: "\u{2026}", with: "...")
+    }
+
+    /// The UTF-16 substring of `text` covered by `range`, or nil when the
+    /// range is invalid or its endpoints split a character.
+    static func selectedSubstring(in text: String, range: NSRange) -> String? {
+        let utf16 = text.utf16
+        guard range.location >= 0, range.length > 0,
+              range.location <= utf16.count, range.length <= utf16.count - range.location else { return nil }
+        let startOffset = utf16.index(utf16.startIndex, offsetBy: range.location)
+        let endOffset = utf16.index(startOffset, offsetBy: range.length)
+        guard let start = String.Index(startOffset, within: text),
+              let end = String.Index(endOffset, within: text) else { return nil }
+        return String(text[start..<end])
     }
 
     static func occurrenceCount(of needle: String, in haystack: String) -> Int {
@@ -1113,31 +1283,216 @@ public final class Executor {
         return count
     }
 
-    /// True when `after` reflects inserting `text` into `before`, allowing
-    /// editor normalization (e.g. Electron/Chromium `contenteditable` reporting
-    /// `"\n"` when empty and `text + "\n"` after insert, or NBSP spaces).
-    static func didAXInsert(_ text: String, before: String, after: String, requireCountIncrease: Bool) -> Bool {
+    /// True when `after` reflects inserting `text` into `before` verbatim,
+    /// allowing editor normalization (e.g. Electron/Chromium `contenteditable`
+    /// reporting `"\n"` when empty and `text + "\n"` after insert, or NBSP
+    /// spaces). When `requireCountIncrease` is set, an existing occurrence of
+    /// `text` must appear more often unless the whole field became `text`.
+    static func didAXInsertVerbatim(_ text: String, before: String, after: String, requireCountIncrease: Bool,
+                                    allowWholeFieldReplacement: Bool = false) -> Bool {
         let normText = normalizeAXText(text)
         guard !normText.isEmpty else { return false }
         let normBefore = normalizeAXText(before)
         let normAfter = normalizeAXText(after)
         guard normAfter != normBefore, normAfter.contains(normText) else { return false }
-        if requireCountIncrease && normBefore.contains(normText) {
+        if requireCountIncrease && normBefore.contains(normText)
+            && !(allowWholeFieldReplacement && normAfter == normText)
+        {
             return occurrenceCount(of: normText, in: normAfter) > occurrenceCount(of: normText, in: normBefore)
         }
         return true
     }
 
-    func waitForAXInsert(_ text: String, before: String, field: AXTextField, requireCountIncrease: Bool) -> String? {
-        waitForAXValue(field) { Self.didAXInsert(text, before: before, after: $0, requireCountIncrease: requireCountIncrease) }
+    /// True when `beforeRange` selects a substring of `before` whose normalized
+    /// text already equals `text`.
+    static func isSameTextSelection(_ text: String, before: String, beforeRange: NSRange?) -> Bool {
+        guard let beforeRange, let selected = selectedSubstring(in: before, range: beforeRange) else { return false }
+        return normalizeAXText(selected) == normalizeAXText(text)
     }
 
-    func waitForAXValue(_ field: AXTextField, matching accept: (String) -> Bool) -> String? {
+    /// True when `after` shows `text` replacing a selection whose normalized
+    /// text already matched it: the normalized value is unchanged and the
+    /// selection collapsed to a caret at the exact end of the replaced span.
+    static func didReplaceSameTextSelection(_ text: String, before: String, beforeRange: NSRange?,
+                                            after: String, afterRange: NSRange?) -> Bool {
+        guard let beforeRange,
+              isSameTextSelection(text, before: before, beforeRange: beforeRange),
+              normalizeAXText(after) == normalizeAXText(before),
+              let afterRange,
+              afterRange.length == 0 else { return false }
+        let expectedCaret = beforeRange.location + beforeRange.length + (after.utf16.count - before.utf16.count)
+        return afterRange.location == expectedCaret
+    }
+
+    /// True when `after` looks like an autocorrect / typographic substitution
+    /// or a selected-text replacement of `text`. Beyond the length change, the
+    /// actually changed portion must still share most of the typed characters
+    /// within a small edit distance, so unrelated values or truncated repeats
+    /// are never accepted as fuzzy matches.
+    static func didAXInsertFuzzy(_ text: String, before: String, after: String) -> Bool {
+        let normText = normalizeAXText(text)
+        guard !normText.isEmpty else { return false }
+        let normBefore = normalizeAXText(before)
+        let normAfter = normalizeAXText(after)
+        guard !normAfter.isEmpty, normAfter != normBefore, !normAfter.contains(normText) else { return false }
+
+        let foldedText = fuzzyNormalize(normText)
+        let foldedBefore = fuzzyNormalize(normBefore)
+        let foldedAfter = fuzzyNormalize(normAfter)
+        guard !foldedText.isEmpty, !foldedAfter.isEmpty, foldedAfter != foldedBefore else { return false }
+
+        let beforeChars = Array(foldedBefore)
+        let afterChars = Array(foldedAfter)
+        var prefix = 0
+        while prefix < beforeChars.count, prefix < afterChars.count,
+              beforeChars[prefix] == afterChars[prefix] {
+            prefix += 1
+        }
+        var suffix = 0
+        while suffix < beforeChars.count - prefix, suffix < afterChars.count - prefix,
+              beforeChars[beforeChars.count - 1 - suffix] == afterChars[afterChars.count - 1 - suffix] {
+            suffix += 1
+        }
+        let changedChars = afterChars[prefix..<(afterChars.count - suffix)]
+        guard !changedChars.isEmpty else { return false }
+
+        let changed = String(changedChars)
+        if fuzzyContentMatches(text: String(foldedText), candidate: changed) { return true }
+        // Only compare the whole field when `before` itself was partially or
+        // fully overwritten (e.g. replacing `"teh"` with `"the"` where `"t"`
+        // sits in the common prefix); pure appends must match `changed` alone.
+        return prefix + suffix < beforeChars.count
+            && fuzzyContentMatches(text: String(foldedText), candidate: String(afterChars))
+    }
+
+    /// Case- and diacritic-insensitive comparison form for fuzzy AX readback.
+    static func fuzzyNormalize(_ s: String) -> String {
+        normalizeAXText(s).folding(options: [.caseInsensitive, .diacriticInsensitive],
+                                   locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    /// Whether `candidate` is close enough to `text` to be an autocorrect or
+    /// typographic edit of it: bounded optimal-string-alignment distance,
+    /// substantial character overlap, and no pure prefix truncation.
+    static func fuzzyContentMatches(text: String, candidate: String) -> Bool {
+        guard !text.isEmpty, !candidate.isEmpty else { return false }
+        if candidate == text { return true }
+        if candidate.count != text.count,
+           candidate.hasPrefix(text) || text.hasPrefix(candidate) { return false }
+        let maxEdits = min(3, max(1, text.count / 4))
+        guard abs(text.count - candidate.count) <= maxEdits else { return false }
+        guard optimalStringAlignmentDistance(text, candidate) <= maxEdits else { return false }
+        let longer = max(text.count, candidate.count)
+        var counts: [Character: Int] = [:]
+        for ch in text { counts[ch, default: 0] += 1 }
+        var shared = 0
+        for ch in candidate {
+            if let n = counts[ch], n > 0 {
+                counts[ch] = n - 1
+                shared += 1
+            }
+        }
+        return Double(shared) / Double(longer) >= 0.5
+    }
+
+    /// Edit distance with adjacent transpositions counted as one edit.
+    static func optimalStringAlignmentDistance(_ a: String, _ b: String) -> Int {
+        let left = Array(a), right = Array(b)
+        let n = left.count, m = right.count
+        if n == 0 { return m }
+        if m == 0 { return n }
+        var prev2 = [Int](repeating: 0, count: m + 1)
+        var prev = Array(0...m)
+        var curr = [Int](repeating: 0, count: m + 1)
+        for i in 1...n {
+            curr[0] = i
+            for j in 1...m {
+                let cost = left[i - 1] == right[j - 1] ? 0 : 1
+                var value = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+                if i > 1, j > 1, left[i - 1] == right[j - 2], left[i - 2] == right[j - 1] {
+                    value = min(value, prev2[j - 2] + 1)
+                }
+                curr[j] = value
+            }
+            prev2 = prev
+            swap(&prev, &curr)
+        }
+        return prev[m]
+    }
+
+    /// True when `after` reflects inserting `text` into `before`, allowing
+    /// editor normalization and autocorrect-shaped fuzzy matches.
+    static func didAXInsert(_ text: String, before: String, after: String, requireCountIncrease: Bool) -> Bool {
+        didAXInsertVerbatim(text, before: before, after: after, requireCountIncrease: requireCountIncrease,
+                            allowWholeFieldReplacement: true)
+            || didAXInsertFuzzy(text, before: before, after: after)
+    }
+
+    /// Result of verifying an AX setter write by polling the field's value.
+    /// Distinguishes a confirmed verbatim insertion from an unreadable field,
+    /// a confirmed no-op, and a readback that changed to something else.
+    enum AXInsertVerification {
+        case verified(String)
+        case unchanged
+        case changed(String)
+        case unverified
+    }
+
+    /// AX setter writes (`axType`) verify verbatim/normalized delivery only;
+    /// keyboard autocorrect fuzzy matching stays scoped to `backgroundTypeFallback`.
+    /// When `beforeRange` selects text already matching `text`, an unconfirmed
+    /// unchanged readback returns `.unverified` rather than `.unchanged` so
+    /// `axType` fails closed instead of appending a duplicate via `kAXValueAttribute`.
+    /// The same applies to a selection insert (`requireCountIncrease == false`)
+    /// whose initial range is unreadable when the field already contains `text`:
+    /// a silent no-op cannot be told apart from a same-text replacement.
+    func waitForAXInsertVerification(_ text: String, before: String, field: AXTextField,
+                                     requireCountIncrease: Bool,
+                                     beforeRange: NSRange? = nil) -> AXInsertVerification {
+        let replacingSameText = Self.isSameTextSelection(text, before: before, beforeRange: beforeRange)
+        let settle = axTypeSettleTimeout
         let stepUs: useconds_t = 10_000  // 10 ms
-        let maxPolls = max(0, Int((axTypeSettleTimeout * 1000 / 10).rounded()))
+        let maxPolls = max(0, Int((settle * 1000 / 10).rounded()))
+        let deadline = Date().addingTimeInterval(max(0, settle))
+        var lastRead: String?
         for attempt in 0...maxPolls {
+            if attempt > 0 {
+                if Date() >= deadline { break }
+                axTypeSleep(stepUs)
+            }
+            let after = field.readValue()
+            lastRead = after
+            if let after,
+               Self.didAXInsertVerbatim(text, before: before, after: after, requireCountIncrease: requireCountIncrease)
+                || (replacingSameText && Self.didReplaceSameTextSelection(
+                    text, before: before, beforeRange: beforeRange,
+                    after: after, afterRange: field.readRange())) {
+                return .verified(after)
+            }
+        }
+        guard let lastRead else { return .unverified }
+        let normLast = Self.normalizeAXText(lastRead)
+        let normBefore = Self.normalizeAXText(before)
+        if normLast != normBefore { return .changed(lastRead) }
+        if replacingSameText { return .unverified }
+        if !requireCountIncrease, beforeRange == nil {
+            let normText = Self.normalizeAXText(text)
+            if !normText.isEmpty, normBefore.contains(normText) { return .unverified }
+        }
+        return .unchanged
+    }
+
+    func waitForAXValue(_ field: AXTextField, timeout: TimeInterval? = nil, matching accept: (String) -> Bool) -> String? {
+        let settle = timeout ?? axTypeSettleTimeout
+        let stepUs: useconds_t = 10_000  // 10 ms
+        let maxPolls = max(0, Int((settle * 1000 / 10).rounded()))
+        let deadline = Date().addingTimeInterval(max(0, settle))
+        for attempt in 0...maxPolls {
+            if attempt > 0 {
+                if Date() >= deadline { break }
+                axTypeSleep(stepUs)
+            }
             if let after = field.readValue(), accept(after) { return after }
-            if attempt < maxPolls { axTypeSleep(stepUs) }
         }
         return nil
     }
@@ -1146,36 +1501,133 @@ public final class Executor {
     func axType(_ text: String, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
         let candidates = [app.focused, lastFocused].compactMap { $0 }.filter { $0.isText && $0.pid == app.pid }
         guard let node = candidates.first else { return nil }
-        return axType(text, field: AXTextField(node), planned: planned)
+        return axType(text, field: AXTextField(node, app: app), planned: planned)
     }
 
     func axType(_ text: String, field: AXTextField, planned: [OSEvent]) -> ExecOutcome? {
         guard !text.isEmpty else { return nil }
-        let before = field.isSecure ? "" : (field.readValue() ?? "")
         let t = clock.now()
+        // Secure fields are never read back or logged: try to write and trust success.
+        if field.isSecure {
+            var observable = field.summary()
+            observable.removeValue(forKey: "value")
+            if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, text) {
+                return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: observable, planned: planned)
+            }
+            if field.isSettable(kAXValueAttribute), field.set(kAXValueAttribute, text) {
+                return ExecOutcome(ok: true, via: "ax-value", postedAt: t, observed: observable, planned: planned)
+            }
+            return nil
+        }
+        // A failed read does not prove the field is empty: overwriting a draft
+        // we could not read would destroy it.
+        guard let before = field.readValue() else { return nil }
+        let beforeRange = field.readRange()
         // 1) Replace the selection (inserts at the caret, like typing).
         if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, text) {
-            if field.isSecure {
-                return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: field.summary(), planned: planned)
-            }
-            if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: false) {
+            switch waitForAXInsertVerification(text, before: before, field: field, requireCountIncrease: false,
+                                               beforeRange: beforeRange) {
+            case .verified(let after):
                 var obs = field.summary()
-                obs["value"] = after
+                obs["value"] = String(after.prefix(200))
                 return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: obs, planned: planned)
+            case .unverified:
+                return ExecOutcome(ok: false, error: "type_unverified", via: "ax-insert", postedAt: t,
+                                   observed: field.summary(), planned: planned)
+            case .changed(let after):
+                // The selection insert already mutated the field; fail closed so
+                // neither kAXValueAttribute nor key-event fallback writes again.
+                var obs = field.summary()
+                obs["value"] = String(after.prefix(200))
+                return ExecOutcome(ok: false, error: "type_unverified", via: "ax-insert", postedAt: t,
+                                   observed: obs, planned: planned)
+            case .unchanged:
+                break
             }
         }
-        // 2) Set the whole value. Empty Chromium/Electron `contenteditable`
-        // fields report `"\n"` as their empty-block sentinel; drop it so we do
-        // not prepend a stray leading newline/space before the dictated text.
-        let nextValue = (before == "\n" || before == "\r\n") && !text.hasPrefix("\n") ? text : before + text
-        if field.isSettable(kAXValueAttribute), field.set(kAXValueAttribute, nextValue) {
-            if field.isSecure {
-                return ExecOutcome(ok: true, via: "ax-value", postedAt: clock.now(), observed: field.summary(), planned: planned)
+        // 2) Set the whole value only when no non-empty selection is active;
+        // appending `before + text` over a selection would corrupt the draft
+        // instead of replacing the selected range (let key events handle it).
+        guard (beforeRange?.length ?? 0) == 0 else { return nil }
+        // An interior caret (e.g. Chrome textarea) cannot be reproduced by
+        // appending to the whole value: splice at the caret and restore it.
+        if let range = beforeRange, range.location != before.utf16.count,
+           before != "\n", before != "\r\n" {
+            guard field.isSettable(kAXValueAttribute) else { return nil }
+            guard range.location >= 0, range.location <= before.utf16.count else {
+                return ExecOutcome(ok: false, error: "stale_target", via: "none")
             }
-            if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: true) {
+            let insertion = String.Index(before.utf16.index(before.utf16.startIndex, offsetBy: range.location),
+                                         within: before)
+            guard let insertion else {
+                return ExecOutcome(ok: false, error: "stale_target", via: "none")
+            }
+            var expected = before
+            expected.insert(contentsOf: text, at: insertion)
+            let caret = NSRange(location: range.location + text.utf16.count, length: 0)
+            guard caret.location <= expected.utf16.count,
+                  String.Index(expected.utf16.index(expected.utf16.startIndex, offsetBy: caret.location),
+                               within: expected) != nil else {
+                return ExecOutcome(ok: false, error: "stale_target", via: "none")
+            }
+            guard field.isFocused(),
+                  field.readRange() == range,
+                  field.readValue()?.utf16.elementsEqual(before.utf16) == true else {
+                return ExecOutcome(ok: false, error: "stale_target", via: "none")
+            }
+            let posted = clock.now()
+            func unverified() -> ExecOutcome {
                 var obs = field.summary()
-                obs["value"] = after
-                return ExecOutcome(ok: true, via: "ax-value", postedAt: clock.now(), observed: obs, planned: planned)
+                if let current = field.readValue() { obs["value"] = String(current.prefix(200)) }
+                return ExecOutcome(ok: false, error: "type_unverified", via: "ax-value", postedAt: posted,
+                                   observed: obs, planned: planned)
+            }
+            guard field.set(kAXValueAttribute, expected),
+                  waitForAXValue(field, matching: { $0.utf16.elementsEqual(expected.utf16) }) != nil,
+                  field.isFocused(),
+                  field.setRange(caret),
+                  waitForAXValue(field, matching: {
+                      $0.utf16.elementsEqual(expected.utf16) && field.readRange() == caret
+                  }) != nil else {
+                return unverified()
+            }
+            var observed = field.summary()
+            observed["value"] = String(expected.prefix(200))
+            return ExecOutcome(ok: true, via: "ax-value", postedAt: posted, observed: observed, planned: planned)
+        }
+        // Empty Chromium/Electron `contenteditable` fields report `"\n"` as
+        // their empty-block sentinel; drop it so we do not prepend a stray
+        // leading newline/space before the dictated text.
+        let nextValue = (before == "\n" || before == "\r\n") && !text.hasPrefix("\n") ? text : before + text
+        if field.isSettable(kAXValueAttribute) {
+            let posted = clock.now()
+            if field.set(kAXValueAttribute, nextValue) {
+                switch waitForAXInsertVerification(text, before: before, field: field, requireCountIncrease: true) {
+                case .verified(let after):
+                    var obs = field.summary()
+                    obs["value"] = String(after.prefix(200))
+                    let endCaret = NSRange(location: after.utf16.count, length: 0)
+                    if beforeRange != nil, field.readRange() != endCaret {
+                        guard field.setRange(endCaret),
+                              waitForAXValue(field, matching: {
+                                  $0.utf16.elementsEqual(after.utf16) && field.readRange() == endCaret
+                              }) != nil else {
+                            return ExecOutcome(ok: false, error: "type_unverified", via: "ax-value",
+                                               postedAt: posted, observed: obs, planned: planned)
+                        }
+                    }
+                    return ExecOutcome(ok: true, via: "ax-value", postedAt: posted, observed: obs, planned: planned)
+                case .unverified:
+                    return ExecOutcome(ok: false, error: "type_unverified", via: "ax-value", postedAt: posted,
+                                       observed: field.summary(), planned: planned)
+                case .changed(let after):
+                    var obs = field.summary()
+                    obs["value"] = String(after.prefix(200))
+                    return ExecOutcome(ok: false, error: "type_unverified", via: "ax-value", postedAt: posted,
+                                       observed: obs, planned: planned)
+                case .unchanged:
+                    return nil
+                }
             }
         }
         return nil
@@ -1504,13 +1956,10 @@ public final class Executor {
             }
             var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus, axOnly: axOnly,
                                       axInsert: {
-                                          // The field took AX focus: insert into it first. What the
-                                          // app reports focused (a combo box's inner field) only
-                                          // while that sits with the field, never a dialog's own field.
-                                          if focusedNode, node.isText,
-                                             let inserted = self.axType(text, field: AXTextField(node), planned: []) { return inserted }
-                                          guard AXSearch.fieldFocus(node, app: app) == .inField else { return nil }
-                                          return self.axType(text, app: app, planned: [])
+                                          self.elementAXInsert(text, node: node, app: app, isText: node.isText,
+                                                               focusedNode: focusedNode,
+                                                               fieldFocus: { AXSearch.fieldFocus(node, app: app) },
+                                                               appType: { self.axType(text, app: app, planned: []) })
                                       },
                                       clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) },
                                       fieldFocus: { AXSearch.fieldFocus(node, app: app) })
@@ -1616,6 +2065,24 @@ public final class Executor {
     static let focusLeftFieldRefusal = ExecOutcome(
         ok: false, error: "stale_target", via: "none",
         observed: ["detail": "focus is in a sheet, dialog or menu outside the field; nothing was typed"])
+
+    /// The AX insert step of `type #N`: when the element took AX focus and is
+    /// a text field, insert into it first. Wrapping it with the app
+    /// (`AXTextField(node, app: app)`) keeps `isFocused` in step with AX focus,
+    /// which interior-caret verification requires. What the app reports
+    /// focused (a combo box's inner field) is used only while that sits with
+    /// the field, never a dialog's own field. `field` is replaceable in tests.
+    func elementAXInsert(_ text: String, node: AXNode, app: AXNode, isText: Bool, focusedNode: Bool,
+                         field: AXTextField? = nil,
+                         fieldFocus: () -> FocusGuard<AXContainer>.FieldFocus,
+                         appType: () -> ExecOutcome?) -> ExecOutcome? {
+        if focusedNode, isText {
+            let target = field ?? AXTextField(node, app: app)
+            if let inserted = axType(text, field: target, planned: []) { return inserted }
+        }
+        guard fieldFocus() == .inField else { return nil }
+        return appType()
+    }
 
     /// Key events go to whatever has focus. `fieldFocus` says where that is
     /// (`FocusGuard.fieldFocus`). In a sheet, dialog or menu outside the

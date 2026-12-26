@@ -14,6 +14,7 @@ struct Step: Identifiable, Codable, Equatable {
     var status: Status
     var ok = true
     var via = ""
+    var error: String? = nil
     var see: Double?, send: Double?, think: Double?, act: Double?, app: Double?, check: Double?
     var waitedMs: Double?  // confirmation wait inside Act
     var totalMs: Double { [see, send, think, act, app, check].compactMap { $0 }.reduce(0, +) }
@@ -489,16 +490,19 @@ final class AppState: ObservableObject {
     var brainSession: String?
     /// Set once in init: see `saveHistory`.
     var persistsHistory = true
+    private let historyDirectory: URL?
 
     /// `store`: where settings persist (default: `AppState.store`, read once here).
+    /// `historyDirectory`: where history.json is read and written; nil: the user's own store.
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
-         mic: any MicrophoneStreaming = MicStreamer()) {
+         mic: any MicrophoneStreaming = MicStreamer(), historyDirectory: URL? = nil) {
         self.defaults = store
         self.memory = memory
         self.loginItem = loginItem
         self.microphones = microphones
         self.mic = mic
+        self.historyDirectory = historyDirectory
         let d = store
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
@@ -571,10 +575,11 @@ final class AppState: ObservableObject {
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
-        // Only the app's own store reads and writes the task history file: a
-        // test's AppState never touches the user's history (public #1445).
-        persistsHistory = store === AppState.store
-        tasks = persistsHistory ? HistoryStore.load() : []
+        // Only the app's own store, or a test's own history folder, reads and
+        // writes the task history file: an AppState never touches the user's
+        // history unless it is the app's own (public #1445).
+        persistsHistory = historyDirectory != nil || store === AppState.store
+        tasks = persistsHistory ? HistoryStore.load(from: historyDirectory) : []
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
@@ -833,7 +838,7 @@ final class AppState: ObservableObject {
 
     /// Writes the task history file, for the app's own store only (`persistsHistory`).
     private func saveHistory() {
-        if persistsHistory { HistoryStore.save(tasks, session: brainSession) }
+        if persistsHistory { HistoryStore.save(tasks, session: brainSession, to: historyDirectory) }
     }
 
     /// Tasks belong to one brain session and cannot resume on a new
@@ -1823,7 +1828,8 @@ final class AppState: ObservableObject {
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
-        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
+        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed,
+                     ok: out.ok, via: out.via, error: out.error)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
@@ -1901,13 +1907,21 @@ enum HistoryStore {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("history.json")
     }
-    static func load() -> [TaskRecord] {
-        guard enabled, let d = try? Data(contentsOf: url) else { return [] }
+    /// An explicit directory (tests, `--self-test`) is independent of the
+    /// global switch and never resolves `url`, which would create the user's
+    /// Application Support folder as a side effect.
+    static func fileURL(in directory: URL?, enabled: Bool? = nil) -> URL? {
+        if let directory { return directory.appendingPathComponent("history.json") }
+        guard enabled ?? HistoryStore.enabled else { return nil }
+        return url
+    }
+    static func load(from directory: URL? = nil) -> [TaskRecord] {
+        guard let file = fileURL(in: directory), let d = try? Data(contentsOf: file) else { return [] }
         return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
     }
-    static func save(_ t: [TaskRecord], session: String?) {
-        guard enabled else { return }
-        if let d = encoded(t, session: session) { try? d.write(to: url, options: .atomic) }
+    static func save(_ t: [TaskRecord], session: String?, to directory: URL? = nil) {
+        guard let file = fileURL(in: directory) else { return }
+        if let d = encoded(t, session: session) { try? d.write(to: file, options: .atomic) }
     }
     /// The file's bytes: the kept records, each typed value only as its length.
     static func encoded(_ t: [TaskRecord], session: String?) -> Data? {
@@ -1917,14 +1931,18 @@ enum HistoryStore {
 
 extension TaskRecord {
     /// What history.json keeps of this record: its steps' typed text as
-    /// lengths, the values those steps typed scrubbed from its notes (a done
-    /// summary may quote one), and a request that was itself typing (the
-    /// instant `type hello world`) as `type [typed 11 chars]`. Any other
-    /// title stays as asked: Replay runs it again.
+    /// lengths, the values those steps typed scrubbed from its step errors and
+    /// notes (a done summary may quote one), and a request that was itself
+    /// typing (the instant `type hello world`) as `type [typed 11 chars]`. Any
+    /// other title stays as asked: Replay runs it again.
     var persisted: TaskRecord {
         let typed = steps.compactMap(\.typedText)
         var r = self
-        r.steps = steps.map(\.persisted)
+        r.steps = steps.map { step in
+            var s = step.persisted
+            s.error = s.error.map { Self.scrub($0, values: typed) }
+            return s
+        }
         r.notes = notes.map { Self.scrub($0, values: typed) }
         if let value = Self.typedRequest(title), typed.contains(value) {
             r.title = "\(title.split(separator: " ", maxSplits: 1)[0]) \(Self.length(value))"
