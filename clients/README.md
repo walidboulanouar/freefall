@@ -5,7 +5,7 @@ client is the Swift package in `app/` (moving to `clients/macos/`). Layout,
 technology choice and first tasks: `MONOREPO.md`.
 
 ```
-make test-clients       # every Rust test, plus end-to-end runs against the real brain with the fake model
+make test-clients       # every cross-platform Rust test, plus client-against-brain tests with the fake model
 make test-windows       # Windows crate only
 make check-windows      # type-check the real Windows backends from any OS (needs the msvc target in rustup)
 make test-linux         # Linux crate only
@@ -16,14 +16,24 @@ make build-clients      # release binaries
 ```
 
 The Windows client's real backends, its fixture app, end-to-end test and MSI
-packaging: `windows/README.md`.
+packaging: `windows/README.md`. The Linux client's backends, its Xvfb
+end-to-end test and AppImage packaging: `linux/README.md`.
 
-Every test runs on any OS: the OS seams (`core/src/backend.rs`: capture,
+Most tests run on any OS: the OS seams (`core/src/backend.rs`: capture,
 accessibility, input, process identity) have fakes (`core/src/fakes.rs`) that
-never capture the real screen or touch the real pointer or keyboard. The
-end-to-end tests start the brain with the scripted fake model
-(`scripts/fake_brain.py`, loopback only, no key) when `FREEFALL_PYTHON` points
-at a Python with the brain installed; `make test-clients` sets it.
+never capture the real screen or touch the real pointer or keyboard. Tests
+that drive the real backends against a desktop are OS integration tests and
+are skipped elsewhere: on Linux, `linux/tests/xvfb_e2e.rs` runs via
+`make e2e-linux` against Xvfb, at-spi2-core and GTK fixture windows in a
+private D-Bus session (Linux only; nothing on the real screen is captured);
+on Windows, `windows/tests/e2e_windows.rs` runs against the Win32 fixture app
+and real input only when `FREEFALL_WINDOWS_E2E=1` (Windows only). The
+cross-platform client-against-brain tests (`core/tests/brain_e2e.rs`,
+`windows/tests/brain_platform.rs`) use the fake backends, and the integration
+tests also start the brain with the scripted fake model
+(`scripts/fake_brain.py`, loopback only, no key). They run when
+`FREEFALL_PYTHON` points at a Python with the brain installed;
+`make test-clients` and `make e2e-linux` set it.
 
 Try a client against a local brain, with the fakes:
 
@@ -198,10 +208,12 @@ not verified, as for any brain this launch did not start.
 Consent before the first frame: a run without `--text` connects, prints
 "connected, no screen sent" and exits. It sends no frame, and the client
 builds no screen or input backend for it (on Wayland no screen-share dialog).
-A real run with `--text` names those hosted services, and the brain itself
-when `--brain` is on another machine, then waits for Enter before its first
-frame (`--yes` accepts without asking; no terminal and no `--yes` sends no
-frame). What is shared and how to stop is printed after the yes. The yes is
+A real run with `--text` builds its backends before asking consent (on
+Wayland this opens the screen-share dialog and PipeWire stream), then connects,
+names those hosted services and the brain itself when `--brain` is on another
+machine, and waits for Enter before it sends its first frame (`--yes` accepts
+without asking; no terminal and no `--yes` sends no frame). What is shared and
+how to stop is printed after the yes. The yes is
 kept per recipient in `~/.freefall/client-consent.json`
 (`%USERPROFILE%\.freefall` on Windows), and a run that names a service not
 accepted yet asks again, as the Mac app's disclosure does. `--fake` runs send
