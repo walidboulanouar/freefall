@@ -161,6 +161,8 @@ class GeminiProvider:
                     if "error" in ev:
                         raise ProviderError(f"Gemini error: {stream_error_text(ev['error'])}")
                     for cand in ev.get("candidates", []):
+                        if cand.get("finishReason") == "MAX_TOKENS":
+                            self.timing.truncated = True
                         for part in cand.get("content", {}).get("parts", []):
                             text = part.get("text")
                             if text and not part.get("thought"):
