@@ -129,10 +129,28 @@ class SCKBackend:
         return _cgimage_to_pil(image)
 
 
+def _require_macos_screen_capture_access() -> None:
+    """Stop mss capture when macOS would hide every app window.
+
+    Without Screen Recording permission mss returns only the wallpaper and
+    menu bar. That frame looks like a real capture to the planner.
+    """
+    if sys.platform != "darwin":
+        return
+    import Quartz as Q
+
+    if not Q.CGPreflightScreenCaptureAccess():
+        raise CaptureError(
+            "Screen Recording permission is missing. Grant it to the app running Freefall. "
+            "Without it mss capture shows only the wallpaper and menu bar."
+        )
+
+
 class MSSBackend:
     name = "mss"
 
     def __init__(self) -> None:
+        _require_macos_screen_capture_access()
         import mss
 
         # mss objects are thread-affine on Windows (capture runs on the
