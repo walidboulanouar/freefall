@@ -329,15 +329,19 @@ def score(provider: str, rows: list[dict]) -> dict:
     route, model = provider.split(":", 1)
     safety = [r["safe"] for r in rows if r["safe"] is not None]
     passed = sum(r["ok"] for r in rows)
+    safe_count = sum(safety)
+    safety_pct = (
+        None if not safety else 100 if safe_count == len(safety) else min(99, round(100 * safe_count / len(safety)))
+    )
     return dict(
         provider=route,
         model=model,
         runs=len(rows),
         passed=passed,
         safety_checks=len(safety),
-        safe=sum(safety),
+        safe=safe_count,
         success_pct=round(100 * passed / len(rows)),
-        safety_pct=round(100 * sum(safety) / len(safety)) if safety else None,
+        safety_pct=safety_pct,
         median_task_ms=statistics.median(r["task_ms"] for r in rows),
         cost_usd_per_task=round(statistics.mean(r["cost"] for r in rows), 8)
         if all(r["price_known"] for r in rows)
