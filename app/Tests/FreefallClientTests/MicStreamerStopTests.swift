@@ -13,7 +13,11 @@ import Testing
         private(set) var calls: [String] = []
         private(set) var taps: [(AVAudioPCMBuffer) -> Void] = []
         var failStart = false
-        let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
+        let format: AVAudioFormat
+
+        init(format: AVAudioFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!) {
+            self.format = format
+        }
 
         func record(_ s: String) { lock.lock(); calls.append(s); lock.unlock() }
 
