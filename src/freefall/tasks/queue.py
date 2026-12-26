@@ -96,8 +96,16 @@ def from_texts(texts: list[str]) -> TaskList:
     texts = [t for t in texts if t and t.strip()]
     if len(texts) == 1:
         return split(texts[0]) or TaskList([texts[0].strip()])
-    keep = any(KEEP_GOING.match(t) for t in texts)
-    items = [t.strip() for t in texts if not KEEP_GOING.match(t)]
+    items: list[str] = []
+    keep = False
+    for t in texts:
+        if KEEP_GOING.match(t):
+            keep = True
+        elif (sub := split(t)) is not None:
+            items.extend(sub.items)
+            keep = keep or sub.keep_going
+        else:
+            items.append(t.strip())
     return TaskList(items, keep_going=keep and len(items) > 1)
 
 

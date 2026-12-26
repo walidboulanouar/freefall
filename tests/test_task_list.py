@@ -62,6 +62,20 @@ def test_cli_texts_make_a_list_and_the_keep_going_line_is_not_a_task():
     assert queue.from_texts(["1. a\n2. b"]).items == ["a", "b"]
 
 
+def test_cli_texts_split_multiline_lists_alongside_other_texts():
+    listed = queue.from_texts(["1. open Notes\n2. open Safari", "keep going if one fails"])
+    assert listed.items == ["open Notes", "open Safari"] and listed.keep_going
+
+    before = queue.from_texts(["keep going if one fails", "1. open Notes\n2. open Safari"])
+    assert before.items == ["open Notes", "open Safari"] and before.keep_going
+
+    combined = queue.from_texts(["1. open Notes\n2. open Safari\nkeep going if one fails", "open Mail"])
+    assert combined.items == ["open Notes", "open Safari", "open Mail"] and combined.keep_going
+
+    single = queue.from_texts(["make a note with:\n- milk\n- eggs", "keep going if one fails"])
+    assert single.items == ["make a note with:\n- milk\n- eggs"] and not single.keep_going
+
+
 # --------------------------------------------------------------------- runner
 def run(items, statuses, keep=False, stop_at=None):
     ran = []
