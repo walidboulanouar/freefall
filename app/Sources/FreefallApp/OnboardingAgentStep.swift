@@ -66,7 +66,8 @@ struct OnboardingKeyForm {
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        ("Gemini Computer Use", "Gemini CU"), ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"),
+        ("Local", "Ollama"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
