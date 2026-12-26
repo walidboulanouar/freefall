@@ -215,3 +215,18 @@ def test_ollama_api_key_is_scrubbed_from_provider_errors(mock, monkeypatch):
     mock(lambda r: httpx.Response(401, json={"error": {"message": f"bad key {odd_ollama}"}}))
     err = fail_with(get_provider("ollama:llava", Config()))
     assert odd_ollama not in err and MARK in err
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "{'x-api-key': 'mysecretkey123456'}",
+        "{'Authorization': 'Token mysecretkey123456'}",
+        "{'Authorization': 'rawsecretkey123456'}",
+        "{'api_key': 'mysecretkey123456'}",
+        "AccountKey='mysecretkey123456'",
+    ],
+)
+def test_redact_scrubs_single_quoted_header_and_key_values(sample):
+    out = redact(sample)
+    assert "mysecretkey123456" not in out and "rawsecretkey123456" not in out and MARK in out
