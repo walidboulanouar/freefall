@@ -98,6 +98,18 @@ STOP = {
     "press",
     "tap",
 }
+SPATIAL_HINTS = {
+    "left",
+    "right",
+    "top",
+    "bottom",
+    "upper",
+    "lower",
+    "sidebar",
+    "header",
+    "footer",
+    "toolbar",
+}
 INTERACTIVE = (
     TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
 )
@@ -124,6 +136,10 @@ class Found:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
 
 
+def candidate_name_text(c: dict) -> str:
+    return " ".join(str(c.get(k) or "") for k in ("title", "label", "placeholder", "id"))
+
+
 def candidate_text(c: dict) -> str:
     return " ".join(str(c.get(k) or "") for k in ("title", "label", "placeholder", "id", "value"))
 
@@ -133,14 +149,33 @@ def describe(c: dict) -> str:
     return f"{c.get('role', '')} '{name}'".strip()
 
 
+def _word_hit(w: str, name_words: set[str], value_words: set[str]) -> float:
+    """Score one target word against a candidate's name vs value words.
+
+    Exact word matches beat forward prefixes (`x.startswith(w)`), and matches
+    in the control's own name (`title`/`label`/`placeholder`/`id`) beat matches
+    that appear only inside `value` (such as a browser URL bar containing the
+    page's title). Reverse prefixes (`w.startswith(x)`) are intentionally
+    disallowed so `"mouse"` cannot tie `"Mousepads"`.
+    """
+    if w in name_words:
+        return 1.0
+    if len(w) >= 3 and any(x.startswith(w) for x in name_words):
+        return 0.85
+    if w in value_words:
+        return 0.75
+    if len(w) >= 3 and any(x.startswith(w) for x in value_words):
+        return 0.6
+    return 0.0
+
+
 def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) -> float:
-    cw = set(words(candidate_text(c)))
+    name_words = set(words(candidate_name_text(c)))
+    value_words = set(words(str(c.get("value") or "")))
     if not target_words:
         s = 0.6 if roles else 0.0
     else:
-        hit = sum(
-            1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2)
-        )
+        hit = sum(_word_hit(w, name_words, value_words) for w in target_words)
         s = hit / len(target_words)
     role = c.get("role", "")
     if roles:
@@ -154,6 +189,47 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
     return min(s, 1.0)
 
 
+def _name_tightness(target_words: list[str], c: dict) -> float:
+    """Prefer controls whose own name closely matches the target words."""
+    if not target_words:
+        return 0.0
+    name_words = set(words(candidate_name_text(c)))
+    if not name_words:
+        return 0.0
+    exact = sum(1 for w in target_words if w in name_words)
+    return exact / max(len(name_words), len(target_words))
+
+
+def _named_hints(hints: set[str], c: dict) -> set[str]:
+    """The direction words that are part of this control's own name."""
+    return hints & set(words(candidate_name_text(c))) if hints else set()
+
+
+def _name_phrase(toks: list[str], c: dict) -> bool:
+    """The control's title or label is said word for word in the target."""
+    for k in ("title", "label"):
+        name = words(str(c.get(k) or ""))
+        if name and any(toks[i : i + len(name)] == name for i in range(len(toks))):
+            return True
+    return False
+
+
+def _spatial_rank(hints: set[str], c: dict) -> tuple[float, float]:
+    """Higher tuple wins when scores tie. Defaults to higher on screen (-y)."""
+    x = float(c.get("x", 0))
+    y = float(c.get("y", 0))
+    primary = 0.0
+    if "right" in hints:
+        primary += x
+    elif "left" in hints or "sidebar" in hints:  # a sidebar is on the left unless the target says right
+        primary -= x
+    if "bottom" in hints or "lower" in hints or "footer" in hints:
+        secondary = y
+    else:
+        secondary = -y
+    return (primary, secondary)
+
+
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
     """Best AX candidate for a description, with ordinals ("second result")."""
     toks = words(target)
@@ -162,23 +238,56 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     for t in toks:
         if t in ROLE_WORDS:
             roles = (roles or set()) | ROLE_WORDS[t]
-    content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
-    scored = [(score_candidate(content, roles, c), c) for c in candidates]
-    scored = [(s, c) for s, c in scored if s > 0]
+    raw_content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
+    hints = {t for t in raw_content if t in SPATIAL_HINTS}
+    core_content = [t for t in raw_content if t not in SPATIAL_HINTS]
+    # Use spatial words as positioning hints only when other content words exist
+    # (so literal labels like "(Top)" keep "top" as the content word).
+    content = core_content if core_content else raw_content
+    if not core_content:
+        hints = set()
+
+    def _score_all(cw: list[str]) -> list[tuple[float, dict]]:
+        out = [(score_candidate(cw, roles, c), c) for c in candidates]
+        return [(s, c) for s, c in out if s > 0]
+
+    scored = _score_all(content)
+    # If spatial words were actually part of a control's literal title and
+    # stripping them found nothing above threshold, fall back to raw_content.
+    if hints and (not scored or max(s for s, _ in scored) < threshold):
+        scored = _score_all(raw_content)
+        content = raw_content
+        hints = set()
     if not scored:
         return None
     best = max(s for s, _ in scored)
     if best < threshold:
         return None
     if ordinal is None:
-        # Equal matches: what sits in an open menu, popover, sheet or dialog
-        # wins (it is on top; the one behind may be covered), then the higher.
-        s, c = max(scored, key=lambda sc: (sc[0], bool(sc[1].get("layer")), -sc[1].get("y", 0)))
+        # Equal matches: open menu/popover/sheet/dialog wins, then tighter
+        # control-name match, then position (or higher on screen). A direction
+        # word in a control's own name counts as its name ("Move Left" next to
+        # "Move Right"); as a position only for controls not named with it.
+        def rank(sc):
+            s, c = sc
+            named = _named_hints(hints, c)
+            return (
+                round(s, 4),
+                bool(c.get("layer")),
+                round(_name_tightness(content + sorted(named), c), 4),
+                len(named),
+                bool(named) and _name_phrase(toks, c),
+                _spatial_rank(hints - named, c),
+            )
+
+        s, c = max(scored, key=rank)
         return c, s
     # Ordinals: among good matches, keep the most common role (rows of
     # results rather than the heading that also says "results"), then count
     # in reading order.
     group = [(s, c) for s, c in scored if s >= best - 0.15]
+    if any(_named_hints(hints, c) and _name_phrase(toks, c) for _, c in group):
+        group = [(s, c) for s, c in group if _name_phrase(toks, c)]  # "second Move Right" skips "Move Left"
     counts: dict[str, int] = {}
     for _, c in group:
         counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
