@@ -1065,8 +1065,8 @@ class Brain:
                 answers = await self.decider.decide(questions, text=text, images=list(images))
         except Exception as exc:
             self._decide_blip = BLIP_WAIT_S if isinstance(exc, TimeoutError) else blip_delay(exc)
-            self.print(f"decide {','.join(q.name for q in questions)} failed: {type(exc).__name__}: {str(exc)[:120]}")
-            self._log("decision_error", questions=[q.name for q in questions], error=str(exc)[:300])
+            self.print(f"decide {','.join(q.name for q in questions)} failed: {error_text(exc, limit=120)}")
+            self._log("decision_error", questions=[q.name for q in questions], error=error_text(exc, limit=300))
             return None
         ms = (time.perf_counter() - t0) * 1000
         self._log(

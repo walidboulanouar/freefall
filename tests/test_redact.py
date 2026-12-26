@@ -215,3 +215,43 @@ def test_ollama_api_key_is_scrubbed_from_provider_errors(mock, monkeypatch):
     mock(lambda r: httpx.Response(401, json={"error": {"message": f"bad key {odd_ollama}"}}))
     err = fail_with(get_provider("ollama:llava", Config()))
     assert odd_ollama not in err and MARK in err
+
+
+def test_brain_decide_redacts_exception_before_logging_and_printing(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from brain_host import as_brain_host
+    from freefall.brain.loop import Brain, BrainConfig
+    from freefall.decide.base import Question
+    from freefall.providers.fake import FakeProvider
+    from freefall.safety.gate import SafetyGate
+    from freefall.telemetry import Telemetry
+
+    as_brain_host(monkeypatch, "macos")
+
+    class LeakyDecider:
+        async def decide(self, questions, **kw):
+            raise RuntimeError("GET https://api.example.com?key=secretkey123456 failed")
+
+    printed = []
+    clock = SimpleNamespace(now=lambda: 0.0)
+    tel = Telemetry(tmp_path, clock)
+    brain = Brain(
+        provider=FakeProvider(),
+        decider=LeakyDecider(),
+        ring=SimpleNamespace(newest=lambda: None),
+        executor=SimpleNamespace(killswitch=None),
+        gate=SafetyGate(platform="macos"),
+        clock=clock,
+        telemetry=tel,
+        config=BrainConfig(),
+        printer=printed.append,
+    )
+    try:
+        out = asyncio.run(brain._decide([Question("risk", "safe?", "return 0-4")], text="click 1 1", images=()))
+    finally:
+        tel.close()
+    assert out is None
+    log_text = tel.path.read_text(encoding="utf-8")
+    assert "secretkey123456" not in "\n".join(printed) and "https://api.example.com/…" in "\n".join(printed)
+    assert "secretkey123456" not in log_text and "https://api.example.com/" in log_text
