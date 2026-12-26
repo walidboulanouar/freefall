@@ -29,6 +29,11 @@ ISSUE = "issue #63"
 TMP_PATH = "hard-codes /tmp, which Windows does not have"
 
 WINDOWS_KNOWN_FAILURES: dict[str, str] = {
+    # tests/bench/everyday_requests (test_first_try_score skips itself when a case is skipped)
+    "tests/bench/everyday_requests/test_everyday_requests.py::test_everyday_request_first_try": (
+        "races on the Windows runners: a different case ends with its task still active each run "
+        "(the model is a stub, so it is timing, not the brain); bring it back once the race is found"
+    ),
     # tests/test_chatgpt_provider.py
     "tests/test_chatgpt_provider.py::test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app": TMP_PATH,
     "tests/test_chatgpt_provider.py::test_relative_empty_and_current_folder_path_entries_never_run": "PATH lookup differs on Windows (the current folder and PATHEXT)",
