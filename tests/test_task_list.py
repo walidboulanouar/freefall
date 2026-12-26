@@ -370,6 +370,32 @@ def test_a_single_task_is_unchanged():
     with_session(body)
 
 
+def test_a_rejected_follow_up_does_not_turn_a_single_task_into_a_list():
+    log = []
+
+    async def body(s):
+        hold = asyncio.Event()
+        scripted(s, ["hold"], log, hold)
+        await s.start("make a note milk", user=True)
+        await asyncio.sleep(0.05)
+
+        too_many = "\n".join(f"{i}. task {i}" for i in range(1, queue.MAX_ITEMS + 1))
+        with pytest.raises(ValueError, match="at most"):
+            await s.start(too_many, user=True)
+        assert s.list is None and s.list_job is None
+
+        with pytest.raises(ValueError, match="mode unavailable"):
+            await s.start("then write a summary", mode="bogus", user=True)
+        assert s.list is None and s.list_job is None
+
+        hold.set()
+        await s.job
+        assert log == ["make a note milk"]
+        assert s.list is None and s.list_job is None
+
+    with_session(body)
+
+
 # ------------------------------------------------------------------------ CLI
 def cli_run(monkeypatch, tmp_path, texts, script, capsys):
     _fake_capture(monkeypatch)

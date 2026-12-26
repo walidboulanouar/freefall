@@ -1539,12 +1539,17 @@ class Session:
                 return await self.start(text, mode, provider, decider, user=user)
             if self.current is None or (running := self.tasks.get(self.current)) is None:
                 raise ValueError("busy, stop the active task first")
+            existing = 1
+        else:
+            running = None
+            existing = len(self.list[1])
+        if existing + len(more.items) > queue.MAX_ITEMS:
+            raise ValueError(f"busy: a task list has at most {queue.MAX_ITEMS} tasks")
+        self.validate_mode(mode or self.mode)
+        if self.list is None:
             self.list = (queue.TaskList([running.title]), [(running.id, None, None, None, False)])
             self.list_job = asyncio.create_task(self.run_list())
         listed, entries = self.list
-        if len(entries) + len(more.items) > queue.MAX_ITEMS:
-            raise ValueError(f"busy: a task list has at most {queue.MAX_ITEMS} tasks")
-        self.validate_mode(mode or self.mode)
         listed.keep_going = listed.keep_going or more.keep_going
         added = []
         for item in more.items:
