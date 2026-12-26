@@ -497,6 +497,25 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
+# The Linux background client refuses pointer and key lines and posts
+# nothing (#2113). Its error is a generic bad_command, so match the refusal
+# itself, not the code: other bad_command errors still stop the task.
+LINUX_BACKGROUND_REFUSAL = "bad_command: background mode on Linux acts on elements only"
+LINUX_BACKGROUND_RECOVERY = (
+    "background mode on Linux acts on elements only. Use press #N or type #N from this "
+    "turn's element list; clicks, coordinates, focus and key presses (including press return) are refused "
+    "here and need Drive mode. If the page needs a key no element can send, say so with say."
+)
+
+
+LINUX_BACKGROUND_FOCUS_RECOVERY = (
+    "focusing that element would bring its app to the front, which Background mode never does, and "
+    "clicks and coordinates are refused on Linux too. Type into it with type #N, or press #N on a "
+    "control that is not a text field; if it really needs focus, say so with say and ask the user "
+    "to switch to Drive mode."
+)
+
+
 def _host(link: str) -> str:
     """https://www.claude.ai/new -> claude.ai (lowercase, no www., no port)."""
     host = (urlsplit(link).hostname or "").lower()
@@ -544,13 +563,17 @@ def not_installed(name: str) -> str:
     return f"No app named “{shown}” is on this Mac. Freefall does not search the web or download apps for it."
 
 
-def recoverable(error, mode):
+def recoverable(error, mode, platform=None):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str) or mode not in ("background", "dry-run", "drive"):
         return None
     code = error_code(error)
     if mode == "drive":
         return DRIVE_HINTS.get(code) if code in DRIVE_RECOVERABLE else None
+    if error.startswith(LINUX_BACKGROUND_REFUSAL):
+        return LINUX_BACKGROUND_RECOVERY
+    if code == "background_focus" and mode == "background" and platform == "linux":
+        return LINUX_BACKGROUND_FOCUS_RECOVERY
     return RECOVERY_HINTS.get(code)
 
 
@@ -922,10 +945,10 @@ class SessionBrain(Brain):
                 if self._not_found is None and self._count_refusal() < MAX_RECOVERIES:
                     self._not_found = (self._turn_no, cmd.args.get("text", ""))
                     self._recoveries += 1
-                    self.feedback.append(f"{cmd.raw} did not run (open_not_found): {recoverable(error, s.mode)}")
+                    self.feedback.append(f"{cmd.raw} did not run (open_not_found): {recoverable(error, s.mode, s.platform)}")
                 else:
                     self.killswitch.trigger(not_installed(self._not_found[1] if self._not_found else cmd.args["text"]))
-            elif (hint := recoverable(error, s.mode)) and self._count_refusal() < MAX_RECOVERIES:
+            elif (hint := recoverable(error, s.mode, s.platform)) and self._count_refusal() < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1

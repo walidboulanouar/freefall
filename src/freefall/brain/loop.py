@@ -2952,7 +2952,13 @@ class Brain:
             encode_ms=(frame.meta or {}).get("encode_ms"),
         )
 
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
+        parser = LineParser(
+            width=frame.width,
+            height=frame.height,
+            space=self.space,
+            elements=table if table else None,
+            elements_only=self.cfg.background and resolve_platform(self.cfg.platform) == "linux",
+        )
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         unfinished = 0  # lines queued or dispatching: a streamed say waits for none
