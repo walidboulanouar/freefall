@@ -29,8 +29,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GUITHREADINFO, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsChild, IsHungAppWindow, IsWindow,
-    IsWindowVisible, PostMessageW, RealGetWindowClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL, WindowFromPoint,
+    IsWindowVisible, PostMessageW, RealGetWindowClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL, WindowFromPoint,
 };
 use windows::core::{BOOL, Interface};
 
@@ -60,6 +60,8 @@ pub struct WinInput {
     /// When the last drive batch was a Start-key line (`keys::is_start_key`);
     /// any later batch that is not only pauses clears it.
     start_key_at: Option<Instant>,
+    /// The button mapping for any presses still held in drive mode.
+    swapped: bool,
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -620,7 +622,7 @@ impl WinInput {
     }
 }
 
-fn input(r: &Record) -> Option<INPUT> {
+fn input(r: &Record, swapped: bool) -> Option<INPUT> {
     Some(match *r {
         Record::Mouse { dx, dy, data, flags } => INPUT {
             r#type: INPUT_MOUSE,
@@ -629,7 +631,7 @@ fn input(r: &Record) -> Option<INPUT> {
                     dx,
                     dy,
                     mouseData: data as u32,
-                    dwFlags: MOUSE_EVENT_FLAGS(flags),
+                    dwFlags: MOUSE_EVENT_FLAGS(if swapped { keys::swap_buttons(flags) } else { flags }),
                     time: 0,
                     dwExtraInfo: EXTRA_INFO,
                 },
@@ -652,8 +654,8 @@ fn input(r: &Record) -> Option<INPUT> {
 }
 
 /// One SendInput call; returns how many records Windows accepted.
-fn send(records: &[Record]) -> usize {
-    let inputs: Vec<INPUT> = records.iter().filter_map(input).collect();
+fn send(records: &[Record], swapped: bool) -> usize {
+    let inputs: Vec<INPUT> = records.iter().filter_map(|r| input(r, swapped)).collect();
     if inputs.is_empty() {
         return records.len();
     }
@@ -743,12 +745,17 @@ impl WinInput {
         if after_start {
             watch = watch.after_start_key(&is_start);
         }
+        // A partial send can need a second call to release the same button.
+        self.swapped = keys::swap_for_batch(&self.held, events, self.swapped, || {
+            // SAFETY: a plain system metric read.
+            unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 }
+        });
         let driven = keys::drive(
             events,
             screen,
             &layout_fn(layout),
             &mut self.held,
-            &mut send,
+            &mut |records| send(records, self.swapped),
             &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
             &mut |ms, held| {
                 std::thread::sleep(Duration::from_millis(ms));
@@ -811,7 +818,7 @@ impl WinInput {
         let records = records_for(&self.held, screen, &layout_fn(layout));
         // Forget them either way: retrying a blocked release would only repeat.
         self.held.clear();
-        if send(&records) < records.len() {
+        if send(&records, self.swapped) < records.len() {
             return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
         }
         Ok(names)

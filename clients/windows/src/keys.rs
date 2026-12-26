@@ -375,6 +375,31 @@ fn buttons(b: Button) -> (u32, u32) {
     }
 }
 
+/// Use the same physical buttons until all left/right presses have been
+/// released, even across commands. A held keyboard modifier does not pin them.
+pub fn swap_for_batch(held: &Held, events: &[PlannedEvent], previous: bool, read: impl FnOnce() -> bool) -> bool {
+    let left_or_right = |event: &PlannedEvent| match event {
+        PlannedEvent::MouseDown { button } | PlannedEvent::MouseUp { button } => {
+            matches!(button, Button::Left | Button::Right)
+        }
+        _ => false,
+    };
+    if !events.iter().any(left_or_right) {
+        return previous;
+    }
+    if !held.is_empty() && held.release_events().iter().any(left_or_right) {
+        return previous;
+    }
+    read()
+}
+
+/// SendInput button flags are physical: with the primary button set to the
+/// right (SM_SWAPBUTTON, a left-handed mouse), the user's left click is the
+/// physical right button. Swaps the left and right down/up bits.
+pub fn swap_buttons(flags: u32) -> u32 {
+    (flags & !0x001E) | ((flags & 0x0006) << 2) | ((flags & 0x0018) >> 2)
+}
+
 /// `dwExtraInfo` of every INPUT record the agent sends: the low-level hooks
 /// see it and the arbiter ignores the agent's own input.
 pub const EXTRA_INFO: usize = freefall_client_core::safety::EVENT_TAG as usize;
@@ -1828,5 +1853,32 @@ mod tests {
             let refused = records(&events, [0, 0, 1920, 1080]).expect_err(line);
             assert!(refused.contains("unsupported Windows key"), "{line}: {refused}");
         }
+    }
+
+    #[test]
+    fn button_mapping_survives_a_hold_but_refreshes_after_release() {
+        let mut held = Held::default();
+        let down = PlannedEvent::MouseDown { button: Button::Left };
+        let up = PlannedEvent::MouseUp { button: Button::Left };
+        held.apply(&PlannedEvent::KeyDown { key: "shift".into() });
+        let swapped = swap_for_batch(&held, std::slice::from_ref(&down), false, || true);
+        assert!(swapped);
+        held.apply(&down);
+        assert!(swap_for_batch(&held, &[], swapped, || false));
+        assert!(swap_for_batch(&held, std::slice::from_ref(&up), swapped, || false));
+        held.apply(&up);
+        assert!(!swap_for_batch(&held, &[down], swapped, || false));
+    }
+
+    #[test]
+    fn swapped_buttons_trade_left_and_right_only() {
+        for (from, to) in [(0x0002, 0x0008), (0x0004, 0x0010), (0x0008, 0x0002), (0x0010, 0x0004)] {
+            assert_eq!(swap_buttons(from), to);
+        }
+        let move_abs = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        for other in [0x0020, 0x0040, MOUSEEVENTF_WHEEL, MOUSEEVENTF_HWHEEL, move_abs] {
+            assert_eq!(swap_buttons(other), other);
+        }
+        assert_eq!(swap_buttons(move_abs | 0x0002), move_abs | 0x0008);
     }
 }
