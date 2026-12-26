@@ -224,3 +224,17 @@ def test_the_line_spans_the_session_not_one_gate(monkeypatch):
     out, line = asyncio.run(go())
     assert [v.action for v in out] == ["allow", "allow", "deny"], [(v.action, v.reason) for v in out]
     assert out[-1].reason.endswith(TYPED_LINE_NOTE) and line.text == "sudo ls", "a denied Return leaves the line"
+
+
+def test_single_key_press_does_not_bypass_typed_line_deny(monkeypatch):
+    from freefall.decide.fake import FakeDecider
+
+    as_brain_host(monkeypatch, "macos")
+    g = SafetyGate(FakeDecider({"risk": 0}), platform="macos", confirmations=False)
+    verdicts = []
+    for raw in ('type "sud"', "press o", "press space", 'type "ls"', "press return"):
+        cmd = parse_line(raw)
+        v = asyncio.run(g.check(cmd))
+        verdicts.append(v)
+    assert [v.action for v in verdicts] == ["allow", "allow", "allow", "allow", "deny"]
+    assert verdicts[-1].reason.endswith(TYPED_LINE_NOTE)

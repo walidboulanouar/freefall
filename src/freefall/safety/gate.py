@@ -2962,6 +2962,14 @@ class SafetyGate:
             line = self.typed_line + "\n"  # a backslash continues the line
         elif cmd.verb == "press" and cmd.args["keys"] == ["delete"]:
             line = self.typed_line[:-1]
+        elif cmd.verb == "press" and not self.chords():
+            keys = cmd.args["keys"]
+            if keys == ["space"]:
+                line = self.typed_line + " "
+            elif len(keys) == 1 and len(keys[0]) == 1:
+                line = self.typed_line + keys[0]
+            else:
+                return
         else:
             return
         if len(line) > TYPED_LINE_CAP:
