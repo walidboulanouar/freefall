@@ -28,11 +28,102 @@ CONFIG_PATH = Path(__file__).resolve().parent / "assistant.json"
 APP_ID = "com.freefall.assistant"
 
 
+def preferences_path(config: Path) -> Path:
+    import hashlib
+
+    key = hashlib.sha256(os.fsencode(config.resolve())).hexdigest()[:16]
+    return Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "freefall" / f"preferences-{key}.json"
+
+
+def preferences(values: dict) -> dict:
+    if not isinstance(values, dict):
+        return {}
+    clean = {k: values[k] for k in ("thinking", "speak_default") if type(values.get(k)) is bool}
+    if isinstance(values.get("server"), str) and values["server"]:
+        clean["server"] = values["server"]
+    model = values.get("chat_model")
+    if isinstance(model, str) and model.strip() and model.isprintable() and len(model) <= 200:
+        clean["chat_model"] = model.strip()
+    for key, lo, hi in (("say_speed", 110, 240), ("panel_opacity", 35, 95)):
+        if type(values.get(key)) is int and lo <= values[key] <= hi:
+            clean[key] = values[key]
+    return clean
+
+
+def save_preferences(config: Path, values: dict) -> None:
+    path = preferences_path(config)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as tmp:
+        try:
+            json.dump(preferences(values), tmp)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+def model_choices(rows: list, selected: str) -> list[str]:
+    """Only offer available vision models, once per alias group. Never silently change the selection."""
+    groups = {}
+    candidates = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not preferences({"chat_model": row.get("id")}):
+            continue
+        name = row["id"].strip()
+        aliases = row.get("aliases") or []
+        architecture = row.get("architecture") or {}
+        if not isinstance(aliases, list) or not isinstance(architecture, dict):
+            continue
+        status = row.get("status")
+        if isinstance(status, dict):
+            status = status.get("value")
+        if status in ("offline", "unloaded", "disabled", "failed", "stopped"):
+            continue
+        inputs = architecture.get("input_modalities", ["image"])
+        if not isinstance(inputs, list) or "image" not in inputs:
+            continue
+        group = {name, *(a for a in aliases if isinstance(a, str) and a)}
+        for alias in tuple(group):
+            group.update(groups.get(alias, ()))
+        for alias in group:
+            groups[alias] = group
+        candidates.append(name)
+    choices = []
+    for name in candidates:
+        group = groups[name]
+        if not group.intersection(choices):
+            choices.append(selected if selected in group else name)
+    return choices
+
+
+def route_settings(cfg, values):
+    servers = cfg.get("servers")
+    if not servers:
+        return values
+    server = values.get("server", cfg.get("server", next(iter(servers))))
+    if server not in servers:
+        raise ValueError("Saved server is no longer configured. Select a server in Settings.")
+    profile = servers[server]
+    return {
+        **values,
+        "server": server,
+        "chat_url": profile["chat_url"],
+        "auth_provider": profile.get("auth_provider"),
+        "chat_model": values.get("chat_model", profile["chat_model"]),
+    }
+
+
 def load_config(path: Path) -> dict:
     with path.open(encoding="utf-8") as handle:
         cfg = json.load(handle)
     if not isinstance(cfg, dict):
         raise SystemExit(f"{path}: expected a JSON object")
+    try:
+        saved = preferences(json.loads(preferences_path(path).read_text()))
+    except (OSError, ValueError):
+        saved = {}
+    cfg.update(route_settings(cfg, saved))
     return cfg
 
 
@@ -303,11 +394,32 @@ def overlay_css(cfg: dict) -> str:
     one rounded translucent panel carries everything, buttons are icon-sized."""
     o = cfg.get("overlay") or {}
     try:
-        alpha = float(o.get("opacity", 0.62))
+        alpha = cfg["panel_opacity"] / 100 if "panel_opacity" in cfg else float(o.get("opacity", 0.62))
     except (TypeError, ValueError):
         alpha = 0.62
     alpha = round(min(0.95, max(0.25, alpha)), 2)
     return f"""
+.ff-panel.ff-settings {{ padding: 12px 16px; background-color: #16191f; color: #f6f7fa; font-size: 14px; }}
+.ff-settings .ff-heading {{ font-size: 19px; font-weight: bold; }}
+.ff-settings .ff-caption {{ font-size: 12px; font-weight: bold; color: #c5cbd6; margin: 5px 2px 0; }}
+.ff-settings .ff-group {{ background-color: #242831; border-radius: 10px; }}
+.ff-settings .ff-row {{ padding: 9px 14px; min-height: 28px; }}
+.ff-settings separator {{ background: rgba(255,255,255,.09); margin: 0 14px; }}
+.ff-settings .ff-detail {{ font-size: 12px; color: #b6bfce; }}
+.ff-settings .ff-value {{ color: #f1f4fa; font-size: 13px; font-feature-settings: "tnum"; }}
+.ff-settings button.ff-save {{ padding: 5px 18px; color: white; background: #b84014; font-weight: bold; }}
+.ff-settings button.ff-save:hover {{ background: #ce4817; }}
+.ff-settings dropdown > button {{ background: #353b46; color: white; padding: 4px 10px; }}
+.ff-settings dropdown > button:disabled {{ opacity: 1; }}
+.ff-settings switch {{ background: #525866; }}
+.ff-settings switch:checked, .ff-settings scale highlight {{ background: #e95420; }}
+.ff-settings scale trough {{ background: #505766; }}
+.ff-settings button:focus-visible, .ff-settings switch:focus-visible {{ outline: 2px solid #ff976c; }}
+.ff-settings button.ff-save, .ff-settings dropdown > button, .ff-settings switch, .ff-settings switch slider,
+.ff-settings scale trough, .ff-settings scale highlight, .ff-settings scale slider {{ border: none; box-shadow: none; }}
+.ff-settings switch slider, .ff-settings scale slider {{ background: #f4f5f7; }}
+.ff-settings scale trough, .ff-settings scale highlight {{ min-height: 4px; margin: 0; }}
+.ff-settings scale slider {{ min-height: 16px; min-width: 16px; margin: -6px; }}
 window.ff-overlay, window.ff-overlay.background {{ background-color: transparent; box-shadow: none; }}
 .ff-panel {{ background-color: rgba(16, 18, 24, {alpha}); border-radius: 14px;
              border: 1px solid rgba(255, 255, 255, 0.10); padding: 6px; }}
@@ -832,6 +944,9 @@ def tool_computer(args: dict, ctx: dict) -> dict:
                 "chat_url": cfg.get("chat_url", DEFAULT_CHAT_URL),
                 "chat_model": cfg.get("chat_model", ""),
                 "thinking": bool(cfg.get("thinking", False)),
+                "clip_images": cfg.get("clip_images", False),
+                "chat_timeout_seconds": cfg.get("chat_timeout_seconds", 90),
+                "auth_provider": cfg.get("auth_provider"),
             },
             cancel=spoken_to(ctx),
         ),
@@ -1388,7 +1503,11 @@ def chat_once(cfg: dict, messages: list, tools: list, tool_choice: str, cancel=l
     for pause in (2, 4, 8, None):
         try:
             return ff_llm.complete(
-                cfg["chat_url"], payload, idle=float(cfg.get("chat_timeout_seconds", 90)), cancel=cancel
+                cfg["chat_url"],
+                payload,
+                idle=float(cfg.get("chat_timeout_seconds", 90)),
+                cancel=cancel,
+                auth_provider=cfg.get("auth_provider"),
             )
         except OSError as exc:
             if pause is None or isinstance(exc, TimeoutError) or 400 <= getattr(exc, "status", 0) < 500:
@@ -1916,7 +2035,29 @@ def input_stream(ui: dict):
     return stream if ui.get("visible_stream") is stream else None
 
 
-def build_ui(cfg: dict) -> int:
+def apply_settings(cfg, config_path, values):
+    clean = preferences(values)
+    resolved = route_settings(cfg, clean)
+    save_preferences(config_path, clean)
+    cfg.update(resolved)
+
+
+def available_models(endpoint, current, provider=None):
+    if not endpoint.endswith("/chat/completions"):
+        return []
+    url = endpoint.removesuffix("/chat/completions") + "/models"
+    request = urllib.request.Request(url)
+    for k, v in ff_llm.auth_headers(url, provider).items():
+        request.add_unredirected_header(k, v)
+    with urllib.request.urlopen(request, timeout=4) as response:
+        return model_choices(json.loads(response.read(256 * 1024)).get("data", []), current)
+
+
+def minimize_window(window):
+    window.minimize()
+
+
+def build_ui(cfg: dict, config_path: Path = CONFIG_PATH) -> int:
     import gi
 
     gi.require_version("Gtk", "4.0")
@@ -2052,6 +2193,15 @@ def build_ui(cfg: dict) -> int:
     # --- actions ------------------------------------------------------------
     def run_chat(text: str, shown: bool = False) -> None:
         desk_ui["stop"] = False
+        turn_cfg = cfg.copy()
+        state["turn"] = turn_cfg
+
+        def waiting():
+            if state["busy"] and state.get("turn") is turn_cfg and status_label.get_text() == "working":
+                set_status("Waiting for the model · Stop to cancel")
+            return False
+
+        GLib.timeout_add_seconds(8, waiting)
         before = list(history)
         if shown:  # the user said it while the last request was ending
             while before and before[-1]["role"] == "user":
@@ -2094,7 +2244,7 @@ def build_ui(cfg: dict) -> int:
                 )
                 with turn:
                     result = run_turn(
-                        cfg,
+                        turn_cfg,
                         before,
                         text,
                         on_tool=on_tool,
@@ -2136,8 +2286,8 @@ def build_ui(cfg: dict) -> int:
                     "assistant",
                     {
                         "text": reply,
-                        "model": cfg["chat_model"],
-                        "thinking": cfg["thinking"],
+                        "model": turn_cfg["chat_model"],
+                        "thinking": turn_cfg["thinking"],
                         "tools": len(result["tools"]),
                         "seconds": round(time.perf_counter() - started, 3),
                         "spoken": spoken,
@@ -2586,7 +2736,9 @@ def build_ui(cfg: dict) -> int:
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.add_css_class("ff-panel")
-        window.set_child(box)
+        stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
+        stack.add_named(box, "main")
+        window.set_child(stack)
 
         # top bar: drag handle + title + speak toggle + collapse + close
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
@@ -2631,6 +2783,219 @@ def build_ui(cfg: dict) -> int:
             bar.append(grow)
         collapse = icon_button("pan-down-symbolic", "Hide or show the conversation")
         bar.append(collapse)
+
+        def leave_settings(*_args):
+            page = stack.get_child_by_name("preferences")
+            if page is None:
+                return
+            stack.set_visible_child(box)
+            stack.remove(page)
+            window.set_default_size(*previous_size)
+            entry.grab_focus()
+
+        def open_settings(*_args):
+            nonlocal previous_size
+            if stack.get_visible_child() != box or question_row.get_visible():
+                return
+            previous_size = (window.get_width(), window.get_height())
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            page.add_css_class("ff-panel")
+            page.add_css_class("ff-settings")
+            stack.add_named(page, "preferences")
+            header = Gtk.Box(spacing=8)
+            back = icon_button("go-previous-symbolic", "Cancel settings")
+            back.connect("clicked", leave_settings)
+            header.append(back)
+            heading = Gtk.Label(label="Settings", xalign=0, hexpand=True)
+            heading.add_css_class("ff-heading")
+            header.append(heading)
+            save = Gtk.Button(label="Save")
+            save.add_css_class("ff-save")
+            header.append(save)
+            handle = Gtk.WindowHandle(child=header)
+            page.append(handle)
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            scroll = Gtk.ScrolledWindow(child=body, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+            page.append(scroll)
+
+            def group(label):
+                caption = Gtk.Label(label=label, xalign=0)
+                caption.add_css_class("ff-caption")
+                body.append(caption)
+                rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+                rows.add_css_class("ff-group")
+                body.append(rows)
+                return rows
+
+            def row(parent, name, widget, description=""):
+                if parent.get_first_child():
+                    parent.append(Gtk.Separator())
+                line = Gtk.Box(spacing=8)
+                line.add_css_class("ff-row")
+                labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+                labels.append(Gtk.Label(label=name, xalign=0))
+                detail = Gtk.Label(label=description, xalign=0)
+                detail.add_css_class("ff-detail")
+                if description:
+                    labels.append(detail)
+                line.append(labels)
+                widget.set_valign(Gtk.Align.CENTER)
+                widget.update_property([Gtk.AccessibleProperty.LABEL], [name])
+                line.append(widget)
+                parent.append(line)
+                return detail
+
+            def slider(parent, name, value, lo, hi, step, unit):
+                controls = Gtk.Box(spacing=10)
+                scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
+                scale.set_size_request(136, -1)
+                scale.set_value(value)
+                scale.update_property([Gtk.AccessibleProperty.LABEL], [name])
+                number = Gtk.Label(xalign=1, width_chars=7)
+                number.add_css_class("ff-value")
+
+                def changed(*_):
+                    number.set_text(f"{round(scale.get_value())}{unit}")
+
+                changed()
+                scale.connect("value-changed", changed)
+                controls.append(scale)
+                controls.append(number)
+                row(parent, name, controls)
+                return scale
+
+            engine = group("Model")
+            current = cfg["chat_model"]
+            servers = cfg.get("servers") or {"": cfg}
+            active_server = cfg.get("server", "")
+            options = [
+                (name, current if name == active_server else profile["chat_model"]) for name, profile in servers.items()
+            ]
+            choices = Gtk.StringList.new([name or model for name, model in options])
+            picker = Gtk.DropDown(model=choices, selected=options.index((active_server, current)))
+            factory = Gtk.SignalListItemFactory()
+
+            def model_label(_factory, item):
+                from gi.repository import Pango
+
+                item.set_child(Gtk.Label(xalign=0, max_width_chars=19, ellipsize=Pango.EllipsizeMode.MIDDLE))
+
+            factory.connect("setup", model_label)
+            factory.connect("bind", lambda _f, item: item.get_child().set_text(item.get_item().get_string()))
+            picker.set_factory(factory)
+            controls = Gtk.Box(spacing=4)
+            controls.append(picker)
+            refresh = icon_button("view-refresh-symbolic", "Refresh models")
+            controls.append(refresh)
+            picker.update_property([Gtk.AccessibleProperty.LABEL], ["Model"])
+            detail = row(engine, "Local model", controls, "Checking connection…")
+            detail.set_max_width_chars(27)
+            from gi.repository import Pango
+
+            detail.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            online = set()
+
+            def selection(*_):
+                idx = picker.get_selected()
+                if idx >= len(options):
+                    return
+                name, model = options[idx]
+                picker.set_tooltip_text(model)
+                status = "Connected" if (name, model) in online else "Unavailable"
+                detail.set_text(f"{model} · {status}" if refresh.get_sensitive() else "Checking connection…")
+                save.set_sensitive((name, model) in online or (name, model) == (active_server, current))
+
+            picker.connect("notify::selected", selection)
+            thinking = Gtk.Switch(active=cfg.get("thinking", False))
+            row(engine, "Extra reasoning", thinking, "Takes more time on complex tasks")
+            audio = group("Voice")
+            speech = Gtk.Switch(active=speak_switch.get_active())
+            row(audio, "Speak replies", speech)
+            speed = slider(audio, "Speaking rate", cfg.get("say_speed", 170), 110, 240, 5, " wpm")
+            speed.set_sensitive(speech.get_active())
+            speech.connect("notify::active", lambda w, *_: speed.set_sensitive(w.get_active()))
+            appearance = group("Window")
+            opacity = slider(
+                appearance,
+                "Background opacity",
+                cfg.get("panel_opacity", round(100 * cfg.get("overlay", {}).get("opacity", 0.62))),
+                35,
+                95,
+                1,
+                "%",
+            )
+            note = Gtk.Label(label="Changes apply to your next request.", xalign=0, wrap=True)
+            note.add_css_class("ff-detail")
+            page.append(note)
+            save.set_tooltip_text("Save settings")
+
+            def reload_models(*_):
+                refresh.set_sensitive(False)
+                detail.set_text("Checking connection…")
+
+                def worker():
+                    found = []
+                    for server, profile in servers.items():
+                        preferred = current if server == active_server else profile["chat_model"]
+                        try:
+                            names = available_models(profile["chat_url"], preferred, profile.get("auth_provider"))
+                        except (ValueError, OSError, TypeError, AttributeError):
+                            names = []
+                        found.extend((server, model) for model in names)
+
+                    def finish():
+                        if page.get_parent() is None:
+                            return False
+                        selected = options[picker.get_selected()]
+                        online.clear()
+                        online.update(found)
+                        extras = [pair for pair in found if pair not in options]
+                        if extras:
+                            options.extend(extras)
+                            for name, model in extras:
+                                choices.append(f"{name} · {model}" if name else model)
+                        refresh.set_sensitive(True)
+                        picker.set_selected(options.index(selected))
+                        selection()
+                        return False
+
+                    GLib.idle_add(finish)
+
+                threading.Thread(target=worker, daemon=True).start()
+
+            def apply(*_):
+                name, model = options[picker.get_selected()]
+                values = {
+                    "server": name,
+                    "chat_model": model,
+                    "thinking": thinking.get_active(),
+                    "speak_default": speech.get_active(),
+                    "say_speed": round(speed.get_value()),
+                    "panel_opacity": round(opacity.get_value()),
+                }
+                try:
+                    apply_settings(cfg, config_path, values)
+                except OSError:
+                    note.set_text("Couldn’t save settings. Check your configuration folder.")
+                    return
+                speak_switch.set_active(cfg["speak_default"])
+                provider.load_from_string(overlay_css(cfg))
+                leave_settings()
+
+            refresh.connect("clicked", reload_models)
+            save.connect("clicked", apply)
+            stack.set_visible_child(page)
+            window.set_default_size(max(460, width), 486)
+            back.grab_focus()
+            reload_models()
+
+        previous_size = (width, height)
+        settings = icon_button("emblem-system-symbolic", "Settings (Ctrl+,)")
+        settings.connect("clicked", open_settings)
+        bar.append(settings)
+        minimize = icon_button("window-minimize-symbolic", "Minimize FreeFall")
+        minimize.connect("clicked", lambda *_: minimize_window(window))
+        bar.append(minimize)
         close = icon_button("window-close-symbolic", "Close FreeFall")
         close.connect("clicked", lambda *_a: close_desk(window) if desk_on else window.close())
         bar.append(close)
@@ -2667,6 +3032,7 @@ def build_ui(cfg: dict) -> int:
 
         question_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, visible=False)
         question_row.add_css_class("ff-question")
+        question_row.connect("notify::visible", lambda w, *_: leave_settings() if w.get_visible() else None)
         question_label = Gtk.Label(xalign=0, hexpand=True, wrap=True)
         question_row.append(question_label)
         for text, yes in (("No", False), ("Yes", True)):
@@ -2716,7 +3082,11 @@ def build_ui(cfg: dict) -> int:
         # GTK 4.22 has no window focus_next_widget/navigate_focus, and the entry keeps
         # focus in an inner text widget, so Tab walks an explicit chain here.
         def focus_chain() -> list:
-            return [widget for widget in (speak_switch, mic_button, entry, send_button) if widget is not None]
+            return [
+                widget
+                for widget in (speak_switch, settings, minimize, collapse, close, mic_button, entry, send_button)
+                if widget is not None
+            ]
 
         def chain_target(widget: object) -> object:
             depth = 0
@@ -2754,6 +3124,20 @@ def build_ui(cfg: dict) -> int:
             return True
 
         def on_key(_controller, keyval, _keycode, state_mask) -> bool:
+            if stack.get_visible_child() != box:
+                if keyval == Gdk.KEY_Escape:
+                    leave_settings()
+                    return True
+                return False
+            if (
+                keyval == Gdk.KEY_comma
+                and state_mask & Gdk.ModifierType.CONTROL_MASK
+                and not (desk_ui["picture"] and desk_ui["picture"].has_focus())
+            ):
+                open_settings()
+                return True
+            if focused_button() and keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+                return False
             if keyval == Gdk.KEY_Escape and double_escape.press():
                 stop_all()
                 return True
@@ -2879,7 +3263,7 @@ def main() -> int:
                 return done.returncode
             print(transcribe(cfg, wav))
         return 0
-    return build_ui(cfg)
+    return build_ui(cfg, args.config)
 
 
 if __name__ == "__main__":

@@ -569,6 +569,13 @@ class ShortWayTests(unittest.TestCase):
         self.assertIn("Unlock", self.text(FakeDesktop(windows=[win])))
         self.assertNotIn("Unlock", self.text(FakeDesktop(windows=[dict(self.FOX, title="Settings")])))
 
+    def test_calc_import_and_column_use_keyboard(self):
+        sheet = dict(self.TXT, wm_class="libreoffice-calc", focus=True)
+        text = self.text(FakeDesktop(windows=[sheet]))
+        self.assertIn("Text Import", text)
+        self.assertIn("ctrl+Home", text)
+        self.assertNotIn("Text Import", self.text(FakeDesktop(windows=[self.FOX])))
+
     def test_calc_save_as_chooses_format_before_typing_the_path(self):
         sheet = dict(self.TXT, wm_class="libreoffice-calc", title="data.csv - LibreOffice Calc")
         text = self.text(FakeDesktop(windows=[sheet]))
@@ -746,6 +753,13 @@ class ActionShapeTests(unittest.TestCase):
 
 
 class GroundingTests(unittest.TestCase):
+    def test_out_of_range_click_suggests_pixels_without_injecting(self):
+        desk = FakeDesktop()
+        a = agent(desk, None)
+        with self.assertRaisesRegex(ff_agent.AgentError, "1111,639"):
+            a.act(a.grab(), {"action": "click", "target": "file type", "x": 868, "y": 887})
+        self.assertFalse(any(c[0] == "Click" for c in desk.calls))
+
     def test_click_with_target_is_refined_on_a_zoomed_crop(self):
         desk = FakeDesktop(frames=[png("white"), png("gray")])
         # frame 1280x720 -> click (500, 616) = full (750, 924); crop 640x360 around it -> x0=430, y0=720

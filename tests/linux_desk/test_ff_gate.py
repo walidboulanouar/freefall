@@ -48,7 +48,6 @@ class GateTests(unittest.TestCase):
             {"action": "type", "text": "hello from freefall\nsecond line"},
             {"action": "key", "keys": "ctrl+s"},
             {"action": "type", "text": "note.txt\n"},
-            {"action": "key", "keys": "backspace"},
         )
         self.run_all(
             CHROME,
@@ -60,6 +59,13 @@ class GateTests(unittest.TestCase):
             {"action": "draw", "points": [1, 1, 9, 9]},
         )
         self.assertEqual(self.asked, [])
+
+    def test_backspace_after_save_with_unknown_focus_requires_confirmation(self):
+        self.run_all(EDITOR, {"action": "key", "keys": "ctrl+s"}, {"action": "type", "text": "note.txt\n"})
+        with self.assertRaises(ff_gate.Declined):
+            self.run_all(EDITOR, {"action": "key", "keys": "backspace"})
+        self.assertEqual(len(self.asked), 1)
+        self.assertIn("backspace", self.asked[0].lower())
 
     def test_a_click_without_a_name_is_refused_so_the_model_names_it(self):
         for action in (

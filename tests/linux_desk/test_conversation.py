@@ -454,5 +454,155 @@ class ModelHiccups(unittest.TestCase):
         self.assertEqual((out["content"], len(naps)), ("back", 2))
 
 
+class PreferencesTests(unittest.TestCase):
+    def test_only_supported_settings_persist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "assistant.json"
+            cfg.write_text('{"chat_model":"base","chat_url":"http://local/v1/chat/completions"}')
+            with mock.patch.dict("os.environ", XDG_CONFIG_HOME=tmp):
+                ffa.save_preferences(
+                    cfg,
+                    {
+                        "chat_model": "vision",
+                        "thinking": True,
+                        "say_speed": 180,
+                        "chat_url": "http://other",
+                        "safety_gate": False,
+                    },
+                )
+                loaded = ffa.load_config(cfg)
+                self.assertEqual(loaded["chat_model"], "vision")
+                self.assertEqual(loaded["chat_url"], "http://local/v1/chat/completions")
+                self.assertNotIn("safety_gate", loaded)
+                self.assertEqual(loaded["say_speed"], 180)
+                self.assertTrue(loaded["thinking"])
+                path = ffa.preferences_path(cfg)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                path.write_text('{"thinking":"yes","say_speed":999,"chat_model":""}')
+                self.assertEqual(ffa.load_config(cfg), json.loads(cfg.read_text()))
+                path.write_text("bad")
+                self.assertEqual(ffa.load_config(cfg), json.loads(cfg.read_text()))
+
+    def test_catalog_groups_aliases_and_filters_text_only(self):
+        rows = [
+            {"id": "vision", "aliases": ["flash", "legacy"]},
+            {"id": "flash"},
+            {"id": "legacy"},
+            {"id": "text", "architecture": {"input_modalities": ["text"]}},
+            {"id": "other"},
+            {},
+        ]
+        self.assertEqual(ffa.model_choices(rows, "flash"), ["flash", "other"])
+
+    def test_strata_clip_uses_ordered_images(self):
+        with mock.patch.object(ff_llm, "complete", return_value={"content": "ok"}) as send:
+            import ff_agent
+
+            chat = ff_agent.http_chat({"chat_url": "http://local", "chat_model": "vision", "clip_images": True})
+            chat(
+                [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "video_url", "video_url": {"url": "data:video/jpeg;base64,a,b"}},
+                            {"type": "image_url", "image_url": {"url": "now"}},
+                        ],
+                    }
+                ]
+            )
+            parts = send.call_args.args[1]["messages"][0]["content"]
+            self.assertEqual([p["image_url"]["url"].split(",")[-1] for p in parts], ["a", "b", "now"])
+
+    def test_settings_cancel_and_apply(self):
+        cfg = {"chat_model": "one", "speak_default": True}
+        with mock.patch.object(ffa, "save_preferences", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                ffa.apply_settings(cfg, Path("test"), {"chat_model": "two"})
+        self.assertEqual(cfg["chat_model"], "one")
+        with mock.patch.object(ffa, "save_preferences"):
+            ffa.apply_settings(cfg, Path("test"), {"chat_model": "two", "chat_url": "other"})
+        self.assertEqual(cfg, {"chat_model": "two", "speak_default": True})
+
+    def test_minimize_keeps_window_and_desk_alive(self):
+        window = mock.Mock()
+        ffa.minimize_window(window)
+        self.assertEqual(window.method_calls, [mock.call.minimize()])
+
+    def test_strata_queue_budget_reaches_the_screen_agent(self):
+        import ff_agent
+
+        seen = []
+        config = {"chat_timeout_seconds": 180, "clip_images": True}
+        with mock.patch.object(ff_agent, "http_chat", lambda cfg, **kw: seen.append(cfg)):
+            ScreenAgentIsPartOfTheConversation().agent(cfg={**CFG, **config})
+        self.assertGreaterEqual(seen[0]["chat_timeout_seconds"], 150)
+        self.assertTrue(seen[0]["clip_images"])
+
+    def test_clip_budget_keeps_first_and_last_transient_frames(self):
+        import ff_agent
+
+        out = ff_agent.clip_images(
+            [{"type": "video_url", "video_url": {"url": "data:video/jpeg;base64,1,2,3,4,5,6,7,8"}}]
+        )
+        self.assertLessEqual(len(out), 3)
+        self.assertEqual([out[i]["image_url"]["url"][-1] for i in (0, -1)], ["1", "8"])
+
+    def test_invalid_or_offline_models_are_not_offered(self):
+        rows = [
+            {"id": "stopped", "status": {"value": "offline"}},
+            {"id": "vision", "status": {"value": "loaded"}},
+            {"id": ""},
+            {"id": "broken", "architecture": 5},
+            None,
+        ]
+        self.assertEqual(ffa.model_choices(rows, "saved"), ["vision"])
+
+
+class LocalServerTests(unittest.TestCase):
+    def test_switch_and_reload_routes_chat_and_screen_without_copying_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", XDG_CONFIG_HOME=""):
+            path = Path(tmp) / "assistant.json"
+            base = {
+                "chat_url": "http://one/v1/chat/completions",
+                "chat_model": "m",
+                "thinking": False,
+                "max_tokens": 10,
+                "servers": {
+                    "First": {"chat_url": "http://one/v1/chat/completions", "chat_model": "m"},
+                    "Second": {
+                        "chat_url": "http://two/v1/chat/completions",
+                        "chat_model": "m",
+                        "auth_provider": "local",
+                    },
+                },
+            }
+            path.write_text(json.dumps(base))
+            with mock.patch.dict("os.environ", XDG_CONFIG_HOME=tmp):
+                cfg = ffa.load_config(path)
+                ffa.apply_settings(cfg, path, {"server": "Second", "chat_model": "m"})
+                for got in (cfg, ffa.load_config(path)):
+                    self.assertEqual(got["chat_url"], "http://two/v1/chat/completions")
+                    self.assertEqual(got["auth_provider"], "local")
+                    with mock.patch.object(ff_llm, "complete", return_value={"content": "ok"}) as send:
+                        ffa.chat_once(got, [], [], "auto")
+                        self.assertEqual(send.call_args.kwargs["auth_provider"], "local")
+                self.assertEqual(
+                    json.loads(ffa.preferences_path(path).read_text()), {"server": "Second", "chat_model": "m"}
+                )
+                ffa.apply_settings(cfg, path, {"server": "First", "chat_model": "m"})
+                self.assertFalse(cfg.get("auth_provider"))
+                self.assertEqual(cfg["chat_url"], base["chat_url"])
+
+    def test_key_stays_on_its_configured_server(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", HOME=tmp):
+            path = Path(tmp) / ".pi/agent/models.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"providers": {"local": {"baseUrl": "http://two/v1", "apiKey": "fixture"}}}))
+            self.assertTrue(ff_llm.auth_headers("http://two/v1/chat/completions", "local"))
+            with self.assertRaises(ValueError):
+                ff_llm.auth_headers("http://two.evil/v1/chat/completions", "local")
+            self.assertEqual(ff_llm.auth_headers("http://one/v1/chat/completions", None), {})
+
+
 if __name__ == "__main__":
     unittest.main()

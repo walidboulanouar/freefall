@@ -15,6 +15,7 @@ import re
 import socket
 import threading
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 
@@ -76,10 +77,34 @@ def _words(raw: bytes, status: int) -> str:
         return raw.decode("utf-8", "replace").strip()[:500] or f"HTTP {status}"
 
 
-def complete(url: str, payload: dict, idle: float = 90.0, cancel=lambda: False, on_text=None) -> dict:
+def auth_headers(endpoint, provider):
+    """Resolve a local Pi provider only when its exact API root matches this request."""
+    if not provider:
+        return {}
+    try:
+        entry = json.loads((Path.home() / ".pi/agent/models.json").read_text())["providers"][provider]
+        base = entry["baseUrl"].rstrip("/")
+        token = entry["apiKey"]
+        if (
+            endpoint not in (base + "/chat/completions", base + "/models")
+            or not isinstance(token, str)
+            or not token
+            or not token.isascii()
+            or not token.isprintable()
+        ):
+            raise ValueError
+    except (KeyError, TypeError, ValueError, AttributeError, OSError):
+        raise ValueError("Check the selected server's local credentials and API address.") from None
+    return {"Authorization": "Bearer " + token}
+
+
+def complete(
+    url: str, payload: dict, idle: float = 90.0, cancel=lambda: False, on_text=None, auth_provider=None
+) -> dict:
     """{"content", "tool_calls", "finish"}. on_text gets the whole text so far, or "" while a tool call is written."""
     if cancel():
         raise Interrupted
+    headers = auth_headers(url, auth_provider)
     at = urlsplit(url)
     kind = http.client.HTTPSConnection if at.scheme == "https" else http.client.HTTPConnection
     conn = kind(at.hostname, at.port, timeout=idle)
@@ -97,7 +122,7 @@ def complete(url: str, payload: dict, idle: float = 90.0, cancel=lambda: False, 
                 "POST",
                 at.path + (f"?{at.query}" if at.query else ""),
                 json.dumps({**payload, "stream": True}).encode(),
-                {"Content-Type": "application/json", "Accept": "text/event-stream"},
+                {"Content-Type": "application/json", "Accept": "text/event-stream", **headers},
             )
             resp = conn.getresponse()
             if resp.status != 200:

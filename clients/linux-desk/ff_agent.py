@@ -438,11 +438,33 @@ def held_clicks(acts: list[dict]) -> list[dict]:
     return out
 
 
+def clip_images(parts: list) -> list:
+    out = []
+    for part in parts:
+        url = part.get("video_url", {}).get("url", "")
+        if part.get("type") == "video_url" and url.startswith("data:video/jpeg;base64,"):
+            frames = [f for f in url.split(",")[1:] if f]
+            if len(frames) > 3:
+                frames = [frames[0], frames[len(frames) // 2], frames[-1]]
+            out.extend(
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + frame}} for frame in frames
+            )
+        else:
+            out.append(part)
+    return out
+
+
 def http_chat(cfg: dict, cancel=lambda: False):
     """chat(messages) -> text, against any OpenAI-compatible vision model. Interrupted when cancel()."""
 
     def chat(messages: list, temperature: float = 0.0, schema: dict | None = None, think: bool = False) -> str:
         think = think and bool(cfg.get("thinking", False))  # off in the settings = off, however hard the step is
+        if cfg.get("clip_images"):
+            # Strata accepts JPEG images. Keep the newest full-resolution frame last.
+            messages = [
+                dict(m, content=clip_images(m["content"])) if isinstance(m.get("content"), list) else m
+                for m in messages
+            ]
         body = {
             "model": cfg["chat_model"],
             "messages": messages,
@@ -452,9 +474,13 @@ def http_chat(cfg: dict, cancel=lambda: False):
         }
         if schema:  # vLLM structured output: the reply is valid JSON of this shape, never prose
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "schema": schema}}
-        return ff_llm.complete(cfg["chat_url"], body, idle=float(cfg.get("chat_timeout_seconds", 90)), cancel=cancel)[
-            "content"
-        ]
+        return ff_llm.complete(
+            cfg["chat_url"],
+            body,
+            idle=float(cfg.get("chat_timeout_seconds", 90)),
+            cancel=cancel,
+            auth_provider=cfg.get("auth_provider"),
+        )["content"]
 
     return chat
 
@@ -787,7 +813,12 @@ class Agent:
         except (KeyError, TypeError, ValueError) as exc:
             raise AgentError(f"{a['action']} needs numeric {kx} and {ky}") from exc
         if not (0 <= x < frame.width and 0 <= y < frame.height):
-            raise AgentError(f"({x:.0f},{y:.0f}) is outside the {frame.width}x{frame.height} screenshot")
+            hint = ""
+            if 0 <= x < 1000 and 0 <= y < 1000:
+                px = min(frame.width - 1, round(x * frame.width / 1000))
+                py = min(frame.height - 1, round(y * frame.height / 1000))
+                hint = f". On a 0–1000 grid this would be ({px},{py}) in pixels. Check BOTH coordinates visually first."
+            raise AgentError(f"({x:.0f},{y:.0f}) is outside the {frame.width}x{frame.height} screenshot{hint}")
         return round(x * frame.scale_x, 1), round(y * frame.scale_y, 1)
 
     def _refined(self, frame: Frame, a: dict, x: float, y: float) -> tuple[float, float]:
@@ -1129,11 +1160,18 @@ class Agent:
                 "Unlock only applies to disabled system controls. Leave it alone for personal preferences. "
                 "Stay in Settings, never run commands.\n"
             )
+        if active and "libreoffice-calc" in str(active.get("wm_class")).lower():
+            return (
+                "Calc: in Text Import, check the preview and press Enter to accept even if OK is offscreen. "
+                "To fill a column start at A1 with ctrl+Home, move right with arrow keys to its header, "
+                "then type the header and each value followed by Enter in one batch. Avoid guessing cell coordinates. "
+                "To convert formats use ctrl+shift+s and choose the file type before saving.\n"
+            )
         if not wins or active:
             return ""
         if any("libreoffice-calc" in str(w.get("wm_class")).lower() for w in wins):
             return (
-                "If this is Calc's Save As dialog, choose the requested file type BEFORE entering the path "
+                "In Calc Text Import press Enter if the preview is correct. In Save As choose the requested file type BEFORE entering the path "
                 "(ODF Spreadsheet for .ods). Renaming a CSV does not convert it. Then focus Name, "
                 "press ctrl+a and type the full path followed by Enter.\n"
             )

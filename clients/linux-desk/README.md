@@ -49,6 +49,38 @@ Your requests and what was done are logged in
 about 4 MB. What it types is not logged, only how long it was (a path in your home
 folder stays readable); your request is kept as you gave it, so do not dictate passwords.
 
+## Settings and minimize
+
+Open the gear or press **Ctrl+,**. Select a model, adjust reasoning, spoken
+replies, speaking rate or opacity, then choose **Save**. Escape discards edits.
+Minimize leaves the desktop and running task alive. Restore from the dock.
+
+![Floating desktop](docs/FreeFall-window.png)
+![Settings](docs/FreeFall-settings.png)
+
+The picker reads the configured server's OpenAI-compatible `/v1/models` list.
+For more than one server, add these fields to `assistant.json` alongside your
+normal settings, replacing the example model IDs with vision models you run.
+
+```json
+{
+  "server": "Workstation",
+  "servers": {
+    "Workstation": {"chat_url": "http://127.0.0.1:8000/v1/chat/completions", "chat_model": "vision-a"},
+    "Second GPU": {"chat_url": "http://127.0.0.1:8002/v1/chat/completions", "chat_model": "vision-b"}
+  }
+}
+```
+
+An optional `auth_provider` in a profile names a provider in
+`~/.pi/agent/models.json`. Its API base URL must match exactly. Use HTTPS
+for remote servers. Preferences under the user's XDG configuration directory
+store the selection without keys or URLs. A request already running keeps its
+model. Refresh checks availability again without switching servers automatically.
+
+For servers that take multiple images but no video, set `"clip_images": true`
+to send up to three ordered JPEG frames before the current screenshot.
+
 ## What is in the folder
 
 | File | Job |
