@@ -60,6 +60,9 @@ extension AppState {
     /// key's provider, so Demo never silently stays on; then the brain restarts.
     func keySaved(account: String) {
         AppState.keyPresence.clear()
+        if account == liveChoice.keyAccount, liveError?.hasPrefix("Live needs") == true, liveUsesKeychain {
+            liveError = nil
+        }
         if let name = ModelChoice.providerAfterSavingKey(current: provider, account: account) {
             provider = name
             model = ModelChoice.preselectedModel(provider: name)

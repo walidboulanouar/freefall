@@ -395,6 +395,41 @@ final class AppState: ObservableObject {
         }
     }
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+
+    var canChangeLiveProvider: Bool {
+        guard !live, !wantsLive, !needsDisclosure, !firstLook, demo != .running,
+              !listening, status != .connecting, pendingText.isEmpty,
+              !menuBarActivity.isActive, overlay.model.confirm == nil, session?.inputUnfinished != true else { return false }
+        // An unfinished run from a previous session must not lock the picker.
+        guard status == .connected, let brainSession else { return true }
+        let prefix = TaskBook.run(session: brainSession, task: "")
+        return !tasks.contains {
+            ($0.state == "active" || $0.state == "queued") && $0.run?.hasPrefix(prefix) == true
+        }
+    }
+
+    /// A server already listening on loopback can also be externally managed.
+    var liveUsesKeychain: Bool {
+        guard BrainLaunch.localEndpoint(brainURL) != nil else { return false }
+        if let session { return session.config.ownerToken != nil }
+        return autoStartBrain || brainIsRunning()
+    }
+
+    var liveChoice: LiveProviders.Choice {
+        get { LiveProviders.choice(for: liveProvider) ?? .gemini }
+        set {
+            // Reading Settings or selecting the same family preserves a custom model ID.
+            guard canChangeLiveProvider, newValue != liveChoice else { return }
+            let oldAccounts = keyAccountsForBrain
+            liveProvider = newValue.rawValue
+            liveError = nil
+            // live.start carries the model. Only our running brain needs a new key environment.
+            if oldAccounts != keyAccountsForBrain, liveUsesKeychain, brainIsRunning() {
+                applyBrainSettings()
+            }
+        }
+    }
+
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
