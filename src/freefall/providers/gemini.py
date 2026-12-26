@@ -7,7 +7,7 @@ from typing import Any, AsyncIterator, Mapping, Sequence
 
 from ..redact import redact_provider_text
 from ._http import sse_json
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec, key_required
 
 # Error text shown to the user is cut here (after scrubbing, never before).
 ERROR_TEXT_LIMIT = 400
@@ -140,10 +140,12 @@ class GeminiProvider:
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
-        if not self._key:
+        if not self._key and key_required("gemini", self.base_url):
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
         url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
-        headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
+        headers = {"content-type": "application/json"}
+        if self._key:
+            headers["x-goog-api-key"] = self._key
         self.timing = StreamTiming()
         payload = build_payload(messages, images, max_tokens, self.thinking)
         retried = False

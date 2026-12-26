@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from typing import AsyncIterator, Sequence
 
-from .base import Frame, Message, ProviderError, ToolSpec
+from .base import Frame, Message, ProviderError, ToolSpec, key_required
 from .openai_compatible import OpenAICompatibleProvider
 
 log = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ class OpenRouterProvider(OpenAICompatibleProvider):
     reasoning_required = False
 
     def headers(self) -> dict[str, str]:
-        if not self._key:
+        if not self._key and key_required("openrouter", self.base_url):
             raise ProviderError("no OpenRouter API key (set OPENROUTER_API_KEY)")
         h = super().headers()
         h["x-title"] = "Freefall"
