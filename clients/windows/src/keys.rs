@@ -429,6 +429,38 @@ pub fn require_on_target(
     Ok(())
 }
 
+/// Drive mode, full screen and Private mode, with `--exclude-app`: no point
+/// the pointer moves to, presses or scrolls at may lie over an excluded
+/// app's window (`excluded_at`, from WindowFromPoint), and no key or text
+/// goes out while one is in front (`front_excluded`), since keys go to the
+/// window in front. Checked for the whole batch before anything is sent;
+/// releasing is always allowed. `cursor` is where the pointer is now.
+pub fn require_not_excluded(
+    events: &[PlannedEvent],
+    cursor: (f64, f64),
+    excluded_at: &dyn Fn(f64, f64) -> bool,
+    front_excluded: bool,
+) -> Result<(), String> {
+    let refused = || Err(crate::winlist::EXCLUDED_APP.to_string());
+    let mut at = cursor;
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } => {
+                at = (*x, *y);
+                if excluded_at(*x, *y) {
+                    return refused();
+                }
+            }
+            PlannedEvent::MouseDown { .. } | PlannedEvent::Scroll { .. } if excluded_at(at.0, at.1) => {
+                return refused();
+            }
+            PlannedEvent::KeyDown { .. } | PlannedEvent::Unicode { .. } if front_excluded => return refused(),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Drive mode, pure. Plans every event's records first (an unknown key
 /// refuses the whole batch before anything is sent), then sends them in
 /// SendInput batches split at sleeps. `send` returns how many records
@@ -1818,5 +1850,44 @@ mod tests {
             let refused = records(&events, [0, 0, 1920, 1080]).expect_err(line);
             assert!(refused.contains("unsupported Windows key"), "{line}: {refused}");
         }
+    }
+
+    #[test]
+    fn drive_never_points_at_or_types_into_an_excluded_app() {
+        // An excluded app's window covers x >= 1000.
+        let excluded_at = |x: f64, _y: f64| x >= 1000.0;
+        let click = |x: f64| {
+            vec![
+                PlannedEvent::MouseMove { x, y: 10.0 },
+                PlannedEvent::MouseDown { button: Button::Left },
+                PlannedEvent::MouseUp { button: Button::Left },
+            ]
+        };
+        assert!(require_not_excluded(&click(10.0), (0.0, 0.0), &excluded_at, false).is_ok());
+        let e = require_not_excluded(&click(1200.0), (0.0, 0.0), &excluded_at, false).unwrap_err();
+        assert_eq!(e, crate::winlist::EXCLUDED_APP);
+        // A press or scroll where the pointer already is (over the app).
+        for e in [
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::Scroll { dx: 0, dy: -3 },
+        ] {
+            assert!(require_not_excluded(std::slice::from_ref(&e), (1500.0, 5.0), &excluded_at, false).is_err());
+            assert!(require_not_excluded(&[e], (5.0, 5.0), &excluded_at, false).is_ok());
+        }
+        // Keys and text while an excluded app is in front.
+        let keys = [
+            PlannedEvent::KeyDown { key: "a".into() },
+            PlannedEvent::Unicode { text: "x".repeat(50) },
+        ];
+        for k in &keys {
+            assert!(require_not_excluded(std::slice::from_ref(k), (0.0, 0.0), &excluded_at, true).is_err());
+            assert!(require_not_excluded(std::slice::from_ref(k), (0.0, 0.0), &excluded_at, false).is_ok());
+        }
+        // Letting go is always allowed.
+        let ups = [
+            PlannedEvent::MouseUp { button: Button::Left },
+            PlannedEvent::KeyUp { key: "shift".into() },
+        ];
+        assert!(require_not_excluded(&ups, (1500.0, 5.0), &excluded_at, true).is_ok());
     }
 }

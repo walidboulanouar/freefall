@@ -37,6 +37,14 @@ fn enabled() -> bool {
     true
 }
 
+/// The binary's defaults: password managers hidden, nothing excluded.
+fn e2e_options() -> win::Options {
+    win::Options {
+        hide_password_managers: true,
+        ..Default::default()
+    }
+}
+
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
@@ -195,7 +203,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let target = loop {
-        match win::find_target("freefall-fixture") {
+        match win::find_target("freefall-fixture", &Default::default()) {
             Ok(t) => break t,
             Err(e) if Instant::now() > deadline => panic!("{e}"),
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
@@ -205,7 +213,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
 
     // A Background session: focus-stealing UIA actions are refused (#747);
     // typing (SetValue) and pressing (Invoke) still run.
-    let mut b = win::backends(Some(target), true).unwrap();
+    let mut b = win::backends(Some(target), true, &e2e_options()).unwrap();
     let trees = Rc::new(RefCell::new(Vec::new()));
     let reads = Rc::new(RefCell::new(Vec::new()));
     let frames = Rc::new(RefCell::new(Vec::new()));
@@ -321,7 +329,7 @@ fn full_screen_capture_sends_the_primary_display() {
     // Each step is logged first, so a crash in native code names its call.
     eprintln!("capture e2e: backends");
     win::init().unwrap();
-    let mut b = win::backends(None, false).unwrap();
+    let mut b = win::backends(None, false, &e2e_options()).unwrap();
     let bounds = b.capture.display_bounds(1).unwrap();
     eprintln!("capture e2e: display 1 is {bounds:?}, grabbing");
     let plan = privacy::plan_capture(&CaptureScope::FullScreen { display: 1 }, bounds, &[]).unwrap();
@@ -345,7 +353,7 @@ fn the_capture_backend_can_be_made_again_after_its_first_thread_exits() {
     for _ in 0..2 {
         std::thread::spawn(|| {
             win::init().unwrap();
-            win::capture::WinCapture::new(None).map(drop)
+            win::capture::WinCapture::new(None, Default::default()).map(drop)
         })
         .join()
         .expect("the thread ended")
@@ -431,7 +439,7 @@ fn private_picture(capture: &mut dyn Capture, target: TargetBinding) -> Picture 
 fn fixture_target(fx: &Fixture) -> TargetBinding {
     let deadline = Instant::now() + Duration::from_secs(10);
     let target = loop {
-        match win::find_target("freefall-fixture") {
+        match win::find_target("freefall-fixture", &Default::default()) {
             Ok(t) => break t,
             Err(e) if Instant::now() > deadline => panic!("{e}"),
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
@@ -453,7 +461,7 @@ fn a_window_that_grows_is_captured_whole_without_waiting_for_a_redraw() {
     win::init().unwrap();
     let fx = fixture();
     let target = fixture_target(&fx);
-    let mut capture = win::capture::WinCapture::new(Some(target)).unwrap();
+    let mut capture = win::capture::WinCapture::new(Some(target), Default::default()).unwrap();
     let (hwnd, [left, top, right, bottom]) = fixture_window(target);
     private_picture(&mut capture, target); // the capture starts at this size
 
@@ -501,7 +509,7 @@ fn after_several_changes_the_frame_shows_the_last_one() {
     win::init().unwrap();
     let fx = fixture();
     let target = fixture_target(&fx);
-    let mut capture = win::capture::WinCapture::new(Some(target)).unwrap();
+    let mut capture = win::capture::WinCapture::new(Some(target), Default::default()).unwrap();
     let (hwnd, _) = fixture_window(target);
     let mut r = RECT::default();
     // SAFETY: reads the fixture's button (control id 3) and where it is.
@@ -594,14 +602,14 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     let fx = fixture();
     let deadline = Instant::now() + Duration::from_secs(10);
     let target = loop {
-        match win::find_target("freefall-fixture") {
+        match win::find_target("freefall-fixture", &Default::default()) {
             Ok(t) => break t,
             Err(e) if Instant::now() > deadline => panic!("{e}"),
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     };
     assert_eq!(target.pid, fx.pid);
-    let mut b = win::backends(Some(target), false).unwrap();
+    let mut b = win::backends(Some(target), false, &e2e_options()).unwrap();
     // SAFETY: reads key state only.
     let lshift_down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
 
@@ -804,7 +812,7 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         pid: me,
         start_time: win::probe::start_time(me).unwrap(),
     };
-    let mut b = win::backends(Some(target), true).unwrap();
+    let mut b = win::backends(Some(target), true, &e2e_options()).unwrap();
 
     let thread_focus = || {
         use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId};
