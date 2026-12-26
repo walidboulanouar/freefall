@@ -123,7 +123,9 @@ _RISKY_WORDS = (
     "envía|enviar|envia|manda|mandar|borra|borrar|elimina|eliminar|compra|comprar|paga|pagar|publica|publicar|"
     "transfiere|transferir|suprimir|pago|contraseña|iniciar sesión|darse de baja|darme de baja|"
     "cancelar (?:la )?suscripción|realizar pedido|enviando|envío|envíos|eliminando|eliminación|borrando|"
-    "pagando|pagos|comprando|contraseñas|suprime|suprimiendo|"  # es
+    "pagando|pagos|comprando|contraseñas|suprime|suprimiendo|"
+    "(?:confirmar|realizar|hacer) (?:la |una )?transferencia|mover a la papelera|vaciar (?:la )?papelera|"
+    "reenviar|responder|contratar|"  # es
     "envoie|envoyer|supprime|supprimer|efface|effacer|achète|acheter|paie|paye|payer|publie|publier|transfère|"
     "transférer|virement|soumettre|retirer|paiement|mot de passe|se connecter|connexion|se désabonner|"
     "désabonner|se désinscrire|désinscrire|commander|valider la commande|envoyez|envoyant|envoi|supprimez|"
