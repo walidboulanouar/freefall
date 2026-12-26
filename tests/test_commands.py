@@ -1,3 +1,5 @@
+import pytest
+
 from freefall.commands import Command, LineParser, Rejected, parse_all, parse_line
 
 
@@ -62,6 +64,63 @@ def test_prose_is_ignored():
     assert parse_line("Type the query into the box") is None
     assert parse_line("") is None
     assert parse_line("# comment") is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "move 10 20 click 30 40",
+        "double 10 20 click 30 40",
+        "drag 1 2 3 4 click 5 6",
+        "scroll 10 20 0 -5 click 30 40",
+        "wait 500 click 10 20",
+        'drag 10 16 70 74 (button "Open (PDF)" in dialog "Save") click 5 6',
+        "move 10 20 [release (where pressed)] HOTKEY cmd+t",
+        'wait 500 extra type"hello"',
+        "move 10 20 click 5 6 [note]",
+        "wait 500 [unfinished click 10 20",
+    ],
+)
+def test_a_second_command_on_the_same_line_is_rejected(line):
+    out = parse_line(line, width=1280, height=800)
+    assert isinstance(out, Rejected), line
+    assert "send one command per line" in out.reason
+
+
+def test_extra_word_is_not_a_command():
+    assert cmd("scroll 100 200 0 300 extra").args == {"x": 100, "y": 200, "dx": 0, "dy": 300}
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "[release where pressed]",
+        "(click 5 6)",
+        '(button "Open (PDF)" in dialog "Save")',
+        "[click (wait 500) then release]",
+        r'(button "Open \"click\" ) ]" in dialog "Save")',
+    ],
+)
+def test_command_words_in_annotations_are_ignored(note):
+    assert cmd(f"drag 10 16 70 74 {note}").args == {"x1": 10, "y1": 16, "x2": 70, "y2": 74}
+
+
+def test_separate_lines_keep_both_commands():
+    out = parse_all("move 10 20\nclick 30 40")
+    assert [(c.index, c.verb) for c in out] == [(0, "move"), (1, "click")]
+
+
+def test_command_words_in_text():
+    assert cmd('type "wait 500 click 5 6"').args == {"text": "wait 500 click 5 6"}
+    assert cmd("say wait 500 then click").args == {"text": "wait 500 then click"}
+
+
+def test_standalone_numeric_commands():
+    assert cmd("move 10 20").verb == "move"
+    assert cmd("scroll 100 200 0 300").args["dy"] == 300
+    assert cmd("wait 500").args == {"ms": 500}
+    # Commas between numbers are spacing, not a second command.
+    assert cmd("scroll 100, 200, 0, 300").args == {"x": 100, "y": 200, "dx": 0, "dy": 300}
 
 
 def test_rejections():
