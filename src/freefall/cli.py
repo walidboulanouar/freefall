@@ -88,6 +88,11 @@ def _apply_key_envs(cfg: Config, pairs: list[str] | None) -> None:
         cfg.set_key_env(vendor.strip().lower(), env.strip())
 
 
+def _cli_display_index(cfg: Config) -> int | None:
+    # Keep an explicit 0 from the CLI, environment or TOML distinct from omission.
+    return cfg.display if cfg.display != 0 or "display" in cfg.named else None
+
+
 def _config_from_args(args) -> Config:
     overrides = {
         "provider": getattr(args, "provider", None),
@@ -1160,7 +1165,7 @@ async def _run_async(args, cfg: Config) -> int:
     )
 
     try:
-        display = pick_display(cfg.display)
+        display = pick_display(_cli_display_index(cfg))
         backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
@@ -1751,7 +1756,7 @@ def cmd_bench(args) -> int:
 
     cfg = _config_from_args(args)
     try:
-        display = pick_display(cfg.display)
+        display = pick_display(_cli_display_index(cfg))
         backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
         print(f"capture unavailable: {exc}", file=sys.stderr)
@@ -1841,7 +1846,10 @@ def build_parser() -> argparse.ArgumentParser:
             metavar="VENDOR=ENV",
             help="read VENDOR's key from env var ENV (e.g. anthropic=MY_CLAUDE_KEY)",
         )
-        sp.add_argument("--display", type=int, help="0 = display under cursor (default), N = Nth display")
+        default_display = "primary display" if sys.platform == "win32" else "display under cursor"
+        sp.add_argument(
+            "--display", type=int, help=f"0 = display under cursor, N = Nth display (default: {default_display})"
+        )
         sp.add_argument(
             "--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)"
         )
