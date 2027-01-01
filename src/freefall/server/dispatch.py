@@ -138,12 +138,13 @@ def stale(cmd, frame, latest, now):
     if now - frame.t <= 1.5 or frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
-    u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
-    box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
+    # A drag acts where it starts and where it drops. What changes between
+    # the two (the pointer on its way to Allow) does not make it stale.
+    ends = {(x, y), (cmd.args.get("x2", x), cmd.args.get("y2", y))}
 
     def pixels(f):
         with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
+            return [im.crop((a - 8, b - 8, a + 9, b + 9)).tobytes() for a, b in ends]
 
     return pixels(frame) != pixels(latest)
 
@@ -480,8 +481,12 @@ class WireSink(Executor):
             # Drive was turned off (or went away) during a task on a Drive
             # ask's yes: nothing is sent, and the task ends (mode_unavailable).
             return ExecResult(cmd, error="mode_unavailable: Drive is no longer allowed")
-        if stale(cmd, frame, latest, s.clock.now()):
+        now = s.clock.now()
+        if stale(cmd, frame, latest, now):
             return ExecResult(cmd, error="stale_target")
+        # Both ends of an old drag look the same on the newest frame (stale):
+        # send that frame, or the client refuses it for a change elsewhere.
+        seen = latest if cmd.verb == "drag" and now - frame.t > 1.5 else frame
         if self.keys_elsewhere is not None and await self.keys_elsewhere(cmd):
             # Drive: another app is in front of the one this task types into
             # (it took focus, or the app opened is still launching). Never
@@ -492,8 +497,8 @@ class WireSink(Executor):
         item = dict(
             cmd_id=s.cmd_id,
             line=cmd.raw,  # a bare domain is its link already (as_sent)
-            seq=frame.seq,
-            frame_seq=frame.seq,
+            seq=seen.seq,
+            frame_seq=seen.seq,
             mode=mode,
         )
         if self.drive_task is not None:
