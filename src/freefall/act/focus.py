@@ -311,6 +311,20 @@ def _win32() -> SimpleNamespace:
     user32.IsIconic.argtypes = [wintypes.HWND]
     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.SendMessageTimeoutW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+    if hasattr(user32, "SwitchToThisWindow"):
+        user32.SwitchToThisWindow.argtypes = [wintypes.HWND, wintypes.BOOL]
+        user32.SwitchToThisWindow.restype = None
     user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
     kernel32.GetCurrentThreadId.restype = wintypes.DWORD
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -363,6 +377,7 @@ def _win32() -> SimpleNamespace:
 
 
 GW_OWNER = 4
+SW_MINIMIZE = 6
 SW_RESTORE = 9
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 GWL_STYLE = -16
@@ -374,6 +389,9 @@ GUI_INMENUMODE = 0x00000004
 GUI_POPUPMENUMODE = 0x00000010
 MENU_CLASS = "#32768"
 GA_ROOT = 2
+WM_NCHITTEST = 0x84
+HTCAPTION = 2
+SMTO_ABORTIFHUNG = 2
 # Public #3172: shell surfaces a click can land on that are not an app window
 # a line is planned for: the taskbars and the desktop.
 SHELL_CLASSES = frozenset({"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"})
@@ -577,25 +595,99 @@ class WindowsFrontApp:
             return False
 
     def activate_window(self, win: int, pid: int) -> bool:
-        """`activate` for one HWND: restored if minimized, then
-        SetForegroundWindow with the input thread attached for the call."""
+        """Escalate only if the requested HWND hasn't actually come forward."""
+        if sys.platform != "win32" or not self.window_alive(win, pid):
+            return False
         try:
             w = _win32()
+            user = w.user32
+
+            def in_front() -> bool:
+                for _ in range(6):  # up to 300 ms, even a zero-delay poll stays bounded
+                    if user.GetForegroundWindow() == win:
+                        return self.window_alive(win, pid)
+                    time.sleep(REFOCUS_POLL_S)
+                return user.GetForegroundWindow() == win and self.window_alive(win, pid)
+
+            if user.IsIconic(win):
+                user.ShowWindow(win, SW_RESTORE)
+                if in_front():
+                    return True
+            me = w.kernel32.GetCurrentThreadId()
+            for _ in range(2):
+                if not self.window_alive(win, pid):
+                    return False
+                front = user.GetForegroundWindow()
+                if front == win:
+                    return True
+                theirs = user.GetWindowThreadProcessId(front, None) if front else 0
+                attached = theirs and theirs != me and user.AttachThreadInput(me, theirs, True)
+                try:
+                    user.SetForegroundWindow(win)
+                finally:
+                    if attached:
+                        user.AttachThreadInput(me, theirs, False)
+                if in_front():
+                    return True
+
+            if hasattr(user, "SwitchToThisWindow") and self.window_alive(win, pid):
+                user.SwitchToThisWindow(win, True)
+                if in_front():
+                    return True
             if not self.window_alive(win, pid):
                 return False
-            if w.user32.IsIconic(win):
-                w.user32.ShowWindow(win, SW_RESTORE)
-            me = w.kernel32.GetCurrentThreadId()
-            front = w.user32.GetForegroundWindow()
-            theirs = w.user32.GetWindowThreadProcessId(front, None) if front else 0
-            attached = bool(theirs) and theirs != me and bool(w.user32.AttachThreadInput(me, theirs, True))
-            try:
-                return bool(w.user32.SetForegroundWindow(win))
-            finally:
-                if attached:
-                    w.user32.AttachThreadInput(me, theirs, False)
+            user.ShowWindow(win, SW_MINIMIZE)
+            user.ShowWindow(win, SW_RESTORE)
+            if in_front():
+                return True
+            return self._click_visible_caption(win, pid) and in_front()
         except Exception:
             return False
+
+    def _click_visible_caption(self, win: int, pid: int) -> bool:
+        """One tagged click at most. Never guess that a tab or button is a caption."""
+        from .windows import MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, WindowsBackend, _mouse_input
+
+        w = _win32()
+        user = w.user32
+        backend = WindowsBackend()  # establish DPI awareness before reading screen coordinates
+        rect = w.wintypes.RECT()
+        if not user.GetWindowRect(win, w.ctypes.byref(rect)):
+            return False
+
+        def visible(point) -> bool:
+            hit = user.WindowFromPoint(point)
+            return bool(hit) and user.GetAncestor(hit, GA_ROOT) == win
+
+        for offset in (16, 28, 40):
+            y = rect.top + offset
+            for quarter in (2, 1, 3):
+                x = rect.left + (rect.right - rect.left) * quarter // 4
+                # WM_NCHITTEST packs two signed 16-bit screen coordinates.
+                if y >= rect.bottom or not (-32768 <= x <= 32767 and -32768 <= y <= 32767):
+                    continue
+                point = w.wintypes.POINT(x, y)
+                if not visible(point):
+                    continue
+                result = w.ctypes.c_size_t()
+                coords = (y & 0xFFFF) << 16 | (x & 0xFFFF)
+                if (
+                    not user.SendMessageTimeoutW(
+                        win, WM_NCHITTEST, 0, coords, SMTO_ABORTIFHUNG, 50, w.ctypes.byref(result)
+                    )
+                    or result.value != HTCAPTION
+                ):
+                    continue
+                inputs = backend._move_inputs(x, y) + [
+                    _mouse_input(MOUSEEVENTF_LEFTDOWN),
+                    _mouse_input(MOUSEEVENTF_LEFTUP),
+                ]
+                if not self.window_alive(win, pid) or not visible(point):
+                    return False
+                if user.GetForegroundWindow() != win:
+                    backend._dispatch(inputs)
+                return True
+        return False
 
     def hosted_pid(self, win: int, pid: int) -> int | None:
         """#870: for a Store app's frame window (owned by a shared frame host,
@@ -656,8 +748,13 @@ def bring_window_to_front(
                 return True
         return False
 
-    if front.activate_window(*win) and read_back():
-        return "activate"
+    if front.activate_window(*win):
+        # Windows already waited for this HWND. Don't poll past a subsequent
+        # focus change (e.g. a credential prompt appearing before the send).
+        if isinstance(front, WindowsFrontApp):
+            return "activate" if front.front_window() == win else None
+        if read_back():
+            return "activate"
     if front.open_app(win[1]) and read_back():
         return "open"
     return None

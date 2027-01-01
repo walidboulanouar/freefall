@@ -942,6 +942,7 @@ def fake_windows(monkeypatch, desktop=DESKTOP, foreground=0x10):
         ctypes=ctypes, wintypes=wintypes, user32=user32, kernel32=FakeKernel32(), enum_proc=lambda f: f
     )
     monkeypatch.setattr(focus, "_win32", lambda: fake)
+    monkeypatch.setattr(focus, "sys", SimpleNamespace(platform="win32"))
     return user32
 
 
