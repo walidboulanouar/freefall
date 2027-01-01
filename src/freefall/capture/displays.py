@@ -78,11 +78,18 @@ def display_at(x: float, y: float, displays: list[DisplayGeometry] | None = None
     return None
 
 
-def pick_display(index: int = 0) -> DisplayGeometry:
-    """index 0 = display under the cursor; 1..N = sorted list (main first)."""
+def pick_display(index: int | None = None) -> DisplayGeometry:
+    """Default: primary on Windows, cursor on macOS. 0 = cursor; 1..N = sorted list."""
     displays = list_displays()
     if not displays:
         raise CaptureError("no active display: the screen is asleep or locked, wake it and retry")
+    if index is None:
+        if sys.platform == "win32":
+            for display in displays:
+                if display.is_main:
+                    return display
+            raise CaptureError("Windows did not report a primary display; select a display explicitly")
+        index = 0
     if index < 0:
         raise CaptureError(f"{index} is not a display number; 0 means the display under the cursor, 1..N the list")
     if index > 0:

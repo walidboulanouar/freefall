@@ -15,8 +15,10 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
-from freefall.capture import displays
+from freefall import cli
+from freefall.capture import backends, displays
 from freefall.capture.errors import CaptureError
 from freefall.types import DisplayGeometry
 
@@ -143,6 +145,7 @@ def test_the_list_is_main_first_then_left_to_right(monkeypatch):
 def test_the_cursor_picks_the_display_it_is_on(monkeypatch):
     install_quartz(monkeypatch, cursor=(-100.0, 40.0))
     assert displays.pick_display(0).display_id == 2
+    assert displays.pick_display().display_id == 2
 
 
 def test_a_retina_scale_is_the_pixel_ratio(monkeypatch):
@@ -220,6 +223,61 @@ def test_windows_lists_monitors_with_negative_origins(fake_user32):
     assert [d.display_id for d in found] == [1, 2]
     assert found[0].is_main and found[0].scale == 1.0
     assert (found[1].x, found[1].width_pt) == (-1920.0, 1920.0)
+
+
+def test_windows_defaults_to_the_primary_display_not_the_cursor(fake_user32):
+    state, _ = fake_user32
+    state["monitors"] = two_monitors()
+    state["cursor"] = (-1500, 200)
+    assert displays.pick_display().display_id == 1
+    assert displays.pick_display(0).display_id == 2
+
+
+def test_windows_primary_selection_does_not_read_the_cursor(fake_user32):
+    state, _ = fake_user32
+    state["monitors"] = two_monitors()
+    state["cursor_ok"] = False
+    assert displays.pick_display().is_main
+
+
+def test_windows_without_a_primary_display_requires_an_explicit_choice(fake_user32):
+    state, _ = fake_user32
+    state["monitors"] = two_monitors()[:1]
+    with pytest.raises(CaptureError, match="did not report a primary display"):
+        displays.pick_display()
+    assert displays.pick_display(1).display_id == 2
+
+
+@pytest.mark.parametrize(
+    ("config", "env", "flag", "expected"),
+    [
+        ("", None, [], 1),
+        ("", None, ["--display", "0"], 2),
+        ("display = 0", None, [], 2),
+        ("", "0", [], 2),
+        ("display = 0", "0", ["--display", "1"], 1),
+    ],
+    ids=["default", "explicit-zero", "toml-zero", "env-zero", "cli-wins"],
+)
+def test_cli_bench_keeps_explicit_display_overrides(tmp_path, fake_user32, monkeypatch, config, env, flag, expected):
+    state, _ = fake_user32
+    state["monitors"] = two_monitors()
+    state["cursor"] = (-1500, 200)
+    path = tmp_path / "freefall.toml"
+    path.write_text(config)
+    monkeypatch.delenv("FREEFALL_DISPLAY", raising=False)
+    if env is not None:
+        monkeypatch.setenv("FREEFALL_DISPLAY", env)
+    grabbed = []
+
+    def grab(display, _max_edge):
+        grabbed.append(display.display_id)
+        return Image.new("RGB", (8, 8))
+
+    monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="fake", grab=grab))
+    args = cli.build_parser().parse_args(["bench", "capture", "-n", "1", "--config", str(path), *flag])
+    assert cli.cmd_bench(args) == 0
+    assert grabbed == [expected]
 
 
 def test_windows_refuses_when_a_monitor_cannot_be_read(fake_user32):
