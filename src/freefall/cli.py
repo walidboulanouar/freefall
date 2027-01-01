@@ -1617,9 +1617,6 @@ def cmd_run(args) -> int:
                 "so it runs in dry-run only. Pick a real model for --live."
             )
             return 2
-        if sys.platform == "win32" and args.no_tap:
-            print("Windows live input requires the Esc and user-input hooks. Remove --no-tap.")
-            return 2
     # Before the live confirmation and before capture starts.
     if not (args.voice or args.voice_file or _task_texts(args)):
         print("nothing to do: pass --text or --voice/--voice-file")
@@ -1631,8 +1628,18 @@ def cmd_run(args) -> int:
         return 2
     if args.live:
         cfg.dry_run = False
+        windows_no_tap = sys.platform == "win32" and args.no_tap
+        if windows_no_tap:
+            print(
+                "warning: --no-tap: Esc x2 kill switch is disabled, and user input will not pause the agent. "
+                "Use Ctrl+C in this terminal to stop.",
+                file=sys.stderr,
+            )
         if not args.yes_live:
-            print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
+            print(
+                "LIVE mode moves your mouse and types on this computer."
+                + ("" if windows_no_tap else " Esc twice stops it.")
+            )
             from .safety.terminal import ask_line
 
             try:
@@ -1892,7 +1899,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-turns", type=int, help="turn limit (default: 10 with --live, 6 in dry-run)")
     r.add_argument("--fps", type=float)
     r.add_argument("--runs-dir")
-    r.add_argument("--no-tap", action="store_true", help="disable the input monitor (dry-run only on Windows)")
+    r.add_argument(
+        "--no-tap", action="store_true", help="disable the input monitor (no Esc x2 kill switch or stop-on-touch)"
+    )
     r.add_argument(
         "--no-confirm", action="store_true", help="never ask before sending, deleting, paying or entering credentials"
     )

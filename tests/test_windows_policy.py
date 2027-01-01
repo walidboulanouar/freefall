@@ -365,10 +365,11 @@ def test_cli_dry_run_on_secondary_monitor(monkeypatch, tmp_path, capsys):
     assert "mouse_move(-639.5,280.5)" in output
 
 
-def test_windows_cannot_disable_live_hooks(monkeypatch, capsys):
+def test_windows_live_no_tap_still_requires_a_task(monkeypatch, capsys):
     from freefall import cli
 
     monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(cli, "load_config", lambda *_: cli.Config(provider="ollama:test"))
     monkeypatch.setattr(cli, "_run_async", lambda *_: pytest.fail("unexpected live input"))
-    assert cli.main(["run", "--live", "--yes-live", "--provider", "ollama:test", "--no-tap"]) == 2
-    assert "requires the Esc" in capsys.readouterr().out
+    assert cli.main(["run", "--live", "--yes-live", "--no-tap"]) == 2
+    assert "nothing to do" in capsys.readouterr().out

@@ -23,11 +23,7 @@ class _CliSys:
 
 
 def pin_cli_platform(monkeypatch, platform="linux"):
-    """cli reads sys.platform as `platform` (as tests/test_windows_policy.py
-    pins it). On Windows cli refuses --live with --no-tap, since live input
-    there needs the Esc and user-input hooks. These tests check the acting
-    lock and the task rows, not that refusal, so they pin a platform cli has
-    no special case for and run the same on every host."""
+    """Keep these acting-lock and task-row tests on the same CLI platform on every host."""
     monkeypatch.setattr(cli, "sys", _CliSys(platform))
 
 
