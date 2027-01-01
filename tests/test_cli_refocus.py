@@ -1116,6 +1116,7 @@ def windows_brain(monkeypatch, *, target_visible=True, target_iconic=False, obey
         ctypes=ctypes, wintypes=wintypes, user32=user32, kernel32=FakeKernel32(WIN_EXES), enum_proc=lambda f: f
     )
     monkeypatch.setattr(focus, "_win32", lambda: fake)
+    monkeypatch.setattr(focus, "sys", SimpleNamespace(platform="win32"))
     desktop = WinDesktop(user32)
     brain, sink, ks, sent_front = cli_brain(desktop)
     brain.front_app = WindowsFrontApp()
@@ -1159,12 +1160,13 @@ def test_windows_refocus_failure_refuses_the_key_with_a_message(monkeypatch, why
     assert all(a for *_, a in user32.attached[::2]) and all(not a for *_, a in user32.attached[1::2])
 
 
-def test_windows_another_window_in_front_right_before_the_send_refuses_the_key(monkeypatch):
+@pytest.mark.parametrize("reads", [[TARGET, OTHER], [TARGET, TARGET, OTHER]])
+def test_windows_another_window_in_front_right_before_the_send_refuses_the_key(monkeypatch, reads):
     # The target is brought back and read back in front, then a credential
     # prompt comes forward before the key is sent: the last read, right
     # before the send, refuses it.
     brain, sink, ks, sent_front, user32, printed = windows_brain(monkeypatch)
-    user32.then = [TARGET, OTHER]  # bring_to_front's read back, then the read before the send
+    user32.then = reads  # focus stolen after activation or after bring_window_to_front's check
     t = dispatch(brain, 'type "hello"')
     assert user32.set_foreground == [T_HWND]
     assert sink.sent == [] and sent_front == []
