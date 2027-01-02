@@ -170,3 +170,57 @@ def test_add_inside_an_open_transaction_still_commits(tmp_path):
     with closing(TaskStore(path)) as reader:
         assert reader.list() == [task]
         assert reader.notes() == ["pending"]
+
+
+RESUME = (
+    "Tailor my resume for the Acme role\nJane Doe, 12 Privet Drive\nSkills: Python, Rust\n" + "Experience line. " * 40
+)
+
+
+def test_summary_keeps_only_the_first_line_of_a_pasted_task():
+    with closing(TaskStore()) as store:
+        store.add("first")
+        pasted = store.add(RESUME)
+        assert store.summary() == f"#1 [active] first\n#{pasted.id} [queued] Tailor my resume for the Acme role"
+        assert "Jane Doe" not in store.summary()
+        assert store.get(pasted.id).title == RESUME  # the full text stays in the store
+
+
+def test_summary_skips_leading_blank_lines_and_strips():
+    with closing(TaskStore()) as store:
+        store.add("\n  \r\n\t  Book a table  \nfor two")
+        assert store.summary() == "#1 [active] Book a table"
+
+
+def test_summary_truncates_a_long_first_line_to_80_characters():
+    with closing(TaskStore()) as store:
+        store.add("x" * 200 + "\nsecond")
+        line = store.summary().removeprefix("#1 [active] ")
+        assert line == "x" * 79 + "…"
+        assert len(line) == 80
+
+
+def test_summary_leaves_an_80_character_line_alone_and_cuts_81():
+    with closing(TaskStore()) as store:
+        store.add("a" * 80)
+        store.add("b" * 81)
+        first, second = store.summary().splitlines()
+        assert first == "#1 [active] " + "a" * 80
+        assert second == "#2 [queued] " + "b" * 79 + "…"
+
+
+def test_summary_of_a_blank_title_has_no_trailing_space():
+    with closing(TaskStore()) as store:
+        store.add("   \n\t\n")
+        store.add("")
+        assert store.summary() == "#1 [active]\n#2 [queued]"
+
+
+def test_activating_a_pasted_task_still_returns_its_full_title():
+    with closing(TaskStore()) as store:
+        store.add("first")
+        pasted = store.add(RESUME)
+        assert store.summary().count("\n") == 1
+        active = store.activate(pasted.id)
+        assert active is not None and active.title == RESUME
+        assert store.active().title == RESUME

@@ -34,3 +34,39 @@ def test_the_now_line_names_the_day_after_tomorrow_across_a_month_end():
     assert "tomorrow is Tuesday 29 December" in line
     assert "the day after is Wednesday 30 December" in line
     assert "the day after is Friday 01 January" in now_line(datetime(2026, 12, 30, 9, 0, tzinfo=timezone.utc))
+
+
+def _frame():
+    from freefall.types import Frame
+
+    return Frame(jpeg=b"", width=100, height=100, t=0.0)
+
+
+def _context(task, tasks_summary):
+    from freefall.brain.prompt import build_context
+
+    return build_context(
+        task=task, frame=_frame(), turn=1, max_turns=5, held="", confirmed=[], feedback=[], tasks_summary=tasks_summary
+    )
+
+
+def test_an_inactive_pasted_task_body_stays_out_of_the_tasks_block():
+    from freefall.tasks import TaskStore
+
+    resume = "Tailor my resume\nJane Doe, 12 Privet Drive\n" + "Experience line. " * 40
+    store = TaskStore()
+    mine = store.add(resume)  # active, with its body pasted
+    other = store.add("Book a table\nprivate pasted body")  # queued
+
+    # The other task is active: the Tasks: block shows the paste's first line only.
+    store.activate(other.id)
+    ctx = _context(other.title, store.summary())
+    assert f"#{mine.id} [queued] Tailor my resume" in ctx
+    assert "Jane Doe" not in ctx and "Privet Drive" not in ctx
+
+    # The active task's own body is kept whole in the Task: block.
+    store.activate(mine.id)
+    ctx = _context(store.active().title, store.summary())
+    assert ctx.startswith(f"Task: {resume}")
+    assert "Jane Doe, 12 Privet Drive" in ctx
+    assert f"#{other.id} [queued] Book a table" in ctx and "private pasted body" not in ctx
