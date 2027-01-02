@@ -37,6 +37,19 @@ CREATE TABLE IF NOT EXISTS history (
 """
 
 
+SUMMARY_TITLE_MAX = 80
+
+
+def _summary_line(task_id: int, title: str, status: str) -> str:
+    """One Tasks: line: the title's first non-empty line, at most 80 characters.
+    A pasted document in a title is not repeated in every prompt (public #3429);
+    the active task's full title still reaches the planner as the Task line."""
+    first = next((line.strip() for line in title.splitlines() if line.strip()), "")
+    if len(first) > SUMMARY_TITLE_MAX:
+        first = first[: SUMMARY_TITLE_MAX - 1].rstrip() + "…"
+    return f"#{task_id} [{status}] {first}" if first else f"#{task_id} [{status}]"
+
+
 @dataclass
 class Task:
     id: int
@@ -203,4 +216,4 @@ class TaskStore:
 
     def summary(self) -> str:
         rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status!='done' ORDER BY id")
-        return "\n".join(f"#{task_id} [{status}] {title}" for task_id, title, status in rows) or "none"
+        return "\n".join(_summary_line(*row) for row in rows) or "none"
