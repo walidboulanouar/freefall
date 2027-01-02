@@ -193,6 +193,7 @@ flowchart LR
 </p>
 
 - **Native macOS app.** A menu-bar app with push to talk (hold the talk shortcut, ⌃Space by default), an on-screen companion that shows where it is about to act, and four input modes: Drive (the guided default once allowed on first run), Background (works inside another app while your pointer stays put), Dry-run, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
+- **English and Korean.** The Mac app follows your Mac's language: English, or 한국어 when Korean is the preferred language. Adding another language is one folder of translated lines (`app/LOCALIZATION.md`).
 - **Faster, reliable execution.** On macOS, Freefall checks each step right after it runs by default so fewer runs report done before the task is actually finished.
 - **Answers written on screen.** The answer card shows the reply as it streams. Spoken replies are off in v0.6.0; voice input works as before.
 - **Any model, GPT-6.1 Terra by default.** The default planner is **GPT-6.1 Terra** (`openrouter:openai/gpt-6.1-terra`, or `openai:gpt-6.1-terra` with a direct OpenAI key). Switch anytime to **Claude Fable 5.2**, **Claude Opus 5.6**, **GPT-6.3 Astra**, **GPT-6 Luna**, Gemini, DeepSeek, Ollama, LM Studio, vLLM, any OpenAI-compatible server, or your ChatGPT plan through the Codex CLI. No vendor SDKs; every adapter is a thin HTTP client.

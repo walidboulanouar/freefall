@@ -45,13 +45,13 @@ struct ShareConsent: View {
                     .padding(.bottom, 12)
             }
             HStack(spacing: 10) {
-                Button(Disclosure.confirmButtonTitle(capture: state.captureMode)) {
+                Button(L10n.string(Disclosure.confirmButtonTitle(capture: state.captureMode))) {
                     state.acceptDisclosure()
                     accepted()
                 }
                 .buttonStyle(PrimaryButton())
                 .disabled(state.captureMode == .app && state.sharedApp == nil)
-                Button(Disclosure.switchModeButtonTitle(capture: state.captureMode)) {
+                Button(L10n.string(Disclosure.switchModeButtonTitle(capture: state.captureMode))) {
                     state.captureMode = state.captureMode == .screen ? .app : .screen
                 }
                 .buttonStyle(LinkButton())

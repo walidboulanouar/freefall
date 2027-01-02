@@ -402,7 +402,7 @@ final class AppState: ObservableObject {
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
     /// the picked voice. No microphone, no brain. The cloud voice sends only
     /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
-    static let testReplyText = "Hi, I'm Freefall. Hold the talk keys and tell me what to do."
+    static let testReplyText = L10n.string("Hi, I'm Freefall. Hold the talk keys and tell me what to do.")
     var testVoice: SpeechEngine?
 
     func playTestReply(_ text: String = AppState.testReplyText) {
@@ -1051,7 +1051,7 @@ final class AppState: ObservableObject {
         askWiderScopeOnce()
         let check = brainURLCheck
         guard case .ok(let url) = check else {
-            let why = BrainLaunch.refusal(check) ?? "Enter a valid ws:// or wss:// address in Settings > Brain."
+            let why = BrainLaunch.refusal(check) ?? L10n.string("Enter a valid ws:// or wss:// address in Settings > Brain.")
             status = .unreachable(why)
             brainNote = why
             failPending(why)
@@ -1073,7 +1073,7 @@ final class AppState: ObservableObject {
             openSession(at: url)
             return
         }
-        brainNote = brain.running ? nil : "Starting the brain"
+        brainNote = brain.running ? nil : L10n.string("Starting the brain")
         ensureBrain(url.absoluteString) { [weak self] outcome in
             // A newer connect() owns the session now; this completion is stale.
             guard let self, self.connectionAttempt == attempt else { return }
@@ -1120,7 +1120,7 @@ final class AppState: ObservableObject {
     private func endLiveWithoutSession() {
         guard live else { return }
         endLive(notify: false)
-        overlay.model.showError("No brain to talk to: Live is off")
+        overlay.model.showError(L10n.string("No brain to talk to: Live is off"))
     }
 
     /// A key or the model changed: restart the brain we started so it picks them up.
@@ -1644,7 +1644,7 @@ final class AppState: ObservableObject {
         demoSaid = ""
         demoTaskID = nil
         forcedMode = .dryRun
-        pendingText = ["Find the most obvious button on screen and say what it does. Dry run: do not change anything."]
+        pendingText = [L10n.string("Find the most obvious button on screen and say what it does. Dry run: do not change anything.")]
         connect()
     }
 
@@ -1743,7 +1743,7 @@ final class AppState: ObservableObject {
         let key = TaskBook.run(session: brainSession, task: t.task_id)
         let planned = tasks.first { $0.run == key }?.steps.count ?? 0
         demo = t.state == "done" ? .done(planned: planned, said: demoSaid)
-            : .failed(t.notes?.last ?? "The dry run stopped before it finished.")
+            : .failed(t.notes?.last ?? L10n.string("The dry run stopped before it finished."))
         forcedMode = nil
         connect()
     }
@@ -1910,11 +1910,11 @@ final class AppState: ObservableObject {
         beginAudioCapture(requiresLive: true)
         do { try mic.start() } catch {
             endAudioCapture()
-            overlay.model.showError("Microphone unavailable")
+            overlay.model.showError(L10n.string("Microphone unavailable"))
             return
         }
         live = true
-        liveDetail = "Starting"
+        liveDetail = L10n.string("Starting")
         liveRan = false
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
@@ -1972,7 +1972,7 @@ final class AppState: ObservableObject {
             listening = true
         } catch {
             endAudioCapture()
-            overlay.model.showError("Microphone unavailable")
+            overlay.model.showError(L10n.string("Microphone unavailable"))
         }
         recordStatus(permissions)
     }
@@ -2061,7 +2061,7 @@ final class AppState: ObservableObject {
 
     func copyAnswer() {
         guard let answer else { return }
-        answerNote = AnswerActions.copy(answer, to: pasteboard) ? "Copied" : "Could not copy"
+        answerNote = AnswerActions.copy(answer, to: pasteboard) ? L10n.string("Copied") : L10n.string("Could not copy")
     }
 
     /// Type the answer into the focused field of the app the user was in.
@@ -2071,7 +2071,7 @@ final class AppState: ObservableObject {
     func insertAnswer(after delay: TimeInterval = 0.35) {
         guard let answer else { return }
         guard let session, status == .connected else {
-            answerNote = "Not connected to the brain."
+            answerNote = L10n.string("Not connected to the brain.")
             return
         }
         // Taken at the click: Stop or Esc twice during the wait drops this Insert.
@@ -2080,7 +2080,7 @@ final class AppState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.session === session, let sent = insert() else { return }
             self.insertPending = sent
-            self.answerNote = self.insertPending ? "Inserting" : "Nothing to insert"
+            self.answerNote = self.insertPending ? L10n.string("Inserting") : L10n.string("Nothing to insert")
         }
     }
 
@@ -2090,7 +2090,7 @@ final class AppState: ObservableObject {
     func insertFinished(ok: Bool, dryRun: Bool) {
         guard insertPending else { return }
         insertPending = false
-        answerNote = !ok ? "Insert did not run" : dryRun ? "Dry run: planned, nothing typed" : "Inserted"
+        answerNote = !ok ? L10n.string("Insert did not run") : dryRun ? L10n.string("Dry run: planned, nothing typed") : L10n.string("Inserted")
     }
 
     /// Task ids of this session already in memory (ids restart per brain session).
@@ -2314,25 +2314,26 @@ extension Step {
     static func words(for line: String) -> String {
         guard let c = CommandParser.parse(line)?.command else { return line }
         switch c {
-        case .type(let t): return "Typed \"\(t)\""
-        case .click: return "Clicked"
-        case .double: return "Double-clicked"
-        case .press(let k): return "Pressed \(k.joined(separator: "+"))"
-        case .scroll: return "Scrolled"
-        case .drag: return "Dragged"
-        case .move: return "Moved"
-        case .wait(let ms): return "Waited \(ms) ms"
-        case .say(let t): return "Said \"\(t)\""
-        case .done(let t): return t.isEmpty ? "Done" : t
-        case .inspect: return "Looked closer"
-        case .pressElement: return "Pressed"
-        case .typeElement(_, let t): return "Typed \"\(t)\""
-        case .focusElement: return "Focused"
-        case .menu: return "Pressed menu item"
-        case .open(let name): return "Opened \(name)"
-        case .pointAt(_, _, let l), .pointElement(_, let l): return l.isEmpty ? "Pointed" : "Pointed at \"\(l)\""
+        case .type(let t): return L10n.format("Typed \"%@\"", t)
+        case .click: return L10n.string("Clicked")
+        case .double: return L10n.string("Double-clicked")
+        case .press(let k): return L10n.format("Pressed %@", k.joined(separator: "+"))
+        case .scroll: return L10n.string("Scrolled")
+        case .drag: return L10n.string("Dragged")
+        case .move: return L10n.string("Moved")
+        case .wait(let ms): return L10n.format("Waited %d ms", ms)
+        case .say(let t): return L10n.format("Said \"%@\"", t)
+        case .done(let t): return t.isEmpty ? L10n.string("Done") : t
+        case .inspect: return L10n.string("Looked closer")
+        case .pressElement: return L10n.string("Pressed")
+        case .typeElement(_, let t): return L10n.format("Typed \"%@\"", t)
+        case .focusElement: return L10n.string("Focused")
+        case .menu: return L10n.string("Pressed menu item")
+        case .open(let name): return L10n.format("Opened %@", name)
+        case .pointAt(_, _, let l), .pointElement(_, let l):
+            return l.isEmpty ? L10n.string("Pointed") : L10n.format("Pointed at \"%@\"", l)
         case .draw(let d): return DrawWords.done(d)
-        case .clearInk: return "Cleared the drawings"
+        case .clearInk: return L10n.string("Cleared the drawings")
         default: return line
         }
     }

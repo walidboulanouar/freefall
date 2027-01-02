@@ -92,7 +92,7 @@ final class CommandPanelFit {
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
         p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        p.setAccessibilityLabel("Freefall command box")
+        p.setAccessibilityLabel(L10n.string("Freefall command box"))
         p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: initial))
         panel = p
         let check: @Sendable (Notification) -> Void = { [weak self] _ in

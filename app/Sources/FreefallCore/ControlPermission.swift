@@ -36,9 +36,7 @@ public enum ControlPermission {
             return "On this macOS, System Settings shows this permission under \(deviceControlName). Turn on Freefall there."
         }
         guard movesToOverride(v) else { return nil }
-        return "On this macOS, Accessibility for apps like Freefall is called \(overrideName). "
-            + "You can choose only the apps Freefall may control (Ask First or At Any Time) "
-            + "instead of Bypass System Protections."
+        return L10n.format("On this macOS, Accessibility for apps like Freefall is called %1$@. You can choose only the apps Freefall may control (Ask First or At Any Time) instead of Bypass System Protections.", L10n.string(overrideName))
     }
 
     /// The VoiceOver hint of the button that opens System Settings for it.
