@@ -282,6 +282,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
         target: freefall_client_core::runner::FAKE_TARGET,
         consent: None,
         owner_token: None,
+        drive_ask: None,
         window_changed: None,
         user_events: Box::new(move || {
             polls += 1;
