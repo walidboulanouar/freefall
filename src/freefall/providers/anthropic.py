@@ -148,7 +148,10 @@ class AnthropicProvider:
                     if delta.get("type") == "input_json_delta":
                         if active is None or active[0] != ev.get("index"):
                             raise ProviderError("Unexpected planner arguments")
-                        partial += delta["partial_json"]
+                        partial_json = delta.get("partial_json")
+                        if not isinstance(partial_json, str):
+                            raise ProviderError("Anthropic sent an invalid content block delta")
+                        partial += partial_json
                         self.timing.mark_token()
                     continue
                 if delta.get("type") != "text_delta":

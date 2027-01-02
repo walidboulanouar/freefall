@@ -167,7 +167,7 @@ class OpenAICompatibleProvider:
             for choice in ev.get("choices") or []:
                 text = (choice.get("delta") or {}).get("content")
                 if planner:
-                    for part in (choice.get("delta") or {}).get("tool_calls", []):
+                    for part in (choice.get("delta") or {}).get("tool_calls") or []:
                         if finished or choice.get("index", 0) != 0 or part.get("index", 0) != 0:
                             raise ProviderError("Unexpected additional planner call")
                         if part.get("id"):
