@@ -17,6 +17,7 @@ from pathlib import Path
 import sys
 import time
 import unicodedata
+from collections import Counter
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import AsyncIterator, Callable, Iterable, Protocol, TextIO
@@ -1060,6 +1061,33 @@ def table_change_backs(cmd: Command | None, before: dict, after: dict) -> bool:
             for k in changed
         )
     return False
+
+
+def _task_result_changed(before: dict, after: dict, task: str) -> bool:
+    """A sibling result row can report the effect of a click or Return."""
+
+    def rows(elements: dict) -> Counter[tuple[tuple, str | None]]:
+        keys: Counter[tuple[tuple, str | None]] = Counter()
+        for element in elements.values():
+            row = _table_row(element)
+            names = tuple(row.get(key) for key in table_proof.NAME_KEYS)
+            if any(names):
+                identity = (row.get("role"), names, row.get("enabled"), row.get("layer"))
+                keys[identity, row.get("value")] += 1
+        return keys
+
+    old, new = rows(before), rows(after)
+    previous = {identity for identity, _ in old - new}
+
+    def outcome_words(text: str | None) -> set[str]:
+        return {
+            word[:-1] if len(word) > 3 and word.endswith("s") else word
+            for word in table_proof.words(text)
+            if word not in table_proof.STEP_VERBS and (word not in table_proof.SKIP or word in {"result", "results"})
+        }
+
+    terms = outcome_words(task)
+    return any(identity in previous and terms & outcome_words(value) for identity, value in new - old)
 
 
 def pointer_after(cmd: Command, at: tuple[int, int] | None) -> tuple[int, int] | None:
@@ -12166,11 +12194,11 @@ class Brain:
         change, an `unchanged` update, an older table, one for another frame
         size, or no table before the action: False, the refusal stands.
 
-        As reviewed: only a change that touches
-        what the line acted on counts (table_change_backs): the clicked
-        element, the elements inside it, or a menu, popover, sheet or dialog
-        it opened. A change elsewhere (a clock, a list refreshing, a
-        notification) backs nothing: the done is refused as on main."""
+        The acted-on element, its contents and newly opened layers can
+        back the line directly (table_change_backs). In Background mode,
+        a click or Return can also update an existing named result row
+        elsewhere. That row's new value must match an outcome word in
+        the task."""
         if not self.cfg.verify_done or self._table_at_mutation is None or self._seq_at_mutation is None:
             return False
         frame = self.ring.newest()
@@ -12193,8 +12221,18 @@ class Brain:
             return False
         if self._table_key() == self._table_at_mutation:
             return False
-        before, after = self._table_at_mutation[3], dict(t.elements)
-        return table_change_backs(self._last_mutating_cmd, before, after)
+        _, width, height, before = self._table_at_mutation
+        after = dict(t.elements)
+        cmd = self._last_mutating_cmd
+        if table_change_backs(cmd, before, after):
+            return True
+        return (
+            self.cfg.background
+            and t.fits(width, height)
+            and cmd is not None
+            and (cmd.verb in ("click", "double") or (cmd.verb == "press" and "return" in cmd.args.get("keys", ())))
+            and _task_result_changed(before, after, self.task)
+        )
 
     def _frames_since_unchanged(self) -> bool:
         """True only when at least one frame captured after the last line came

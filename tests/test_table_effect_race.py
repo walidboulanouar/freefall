@@ -1,8 +1,9 @@
 """Public #3394 and #3409 (hariom-hp), inside table_change_backs' rule: a line whose effect
 shows only in the element table, read for a frame after the line, lets
 step_done judge the done; the table update may arrive before the client's
-acknowledgement. Only a change to the acted element's own row (or inside it)
-or a newly opened menu, popover, sheet or dialog counts (table_change_backs).
+acknowledgement. A change to the acted element's row, its contents or a
+new layer counts directly. In Background mode a sibling result row can
+also report the effect of a click.
 A clock that ticks, a capped table, a frame whose split metadata has not come,
 a toast that appears, or a badge elsewhere never lifts the no-change refusal.
 
@@ -115,6 +116,20 @@ def test_a_click_on_a_named_element_whose_own_row_changes_before_the_ack_lets_th
     result, planner, second, judged = run()
     assert result.status == "done" and result.summary == "opened" and len(planner.calls) == 1, result
     assert judged and "3 results" in judged[-1]
+
+
+def test_a_click_can_be_verified_from_a_sibling_result_row():
+    search = dict(n=2, role="AXButton", title="Search", id="search-button", x=700, y=500, w=100, h=40)
+    result_row = dict(LABEL, x=400, y=450)
+    result, planner, _, judged = run(before=(search, result_row), after=(search, dict(result_row, value="3 results")))
+    assert result.status == "done" and result.summary == "opened" and len(planner.calls) == 1, result
+    assert judged and "3 results" in judged[-1]
+
+
+def test_a_search_history_count_is_not_the_result_of_a_click():
+    search = dict(n=2, role="AXButton", title="Search", id="search-button", x=700, y=500, w=100, h=40)
+    history = dict(LABEL, id="search-history", title="Search history", value="2", x=400, y=450)
+    assert refused(*run(before=(search, history), after=(search, dict(history, value="3"))))
 
 
 def test_a_legacy_jpeg_only_stream_still_counts():
